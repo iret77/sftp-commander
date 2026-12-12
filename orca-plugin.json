@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sftp-commander",
   "name": "SFTP Commander",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",

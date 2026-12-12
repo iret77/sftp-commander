@@ -53,7 +53,7 @@ import {
 import { commandTask, type RunningCommand, type RunningTask } from './running-command.ts'
 import { decodeEditorText } from './editor-text.ts'
 import { AlreadyExistsError } from './no-overwrite.ts'
-import { HostKeyVerificationError, hostKeyDecision, prepareHostKeyCheck } from './known-hosts.ts'
+import { HostKeyVerificationError, hostKeyDecision, type KnownHostsFiles, prepareHostKeyCheck } from './known-hosts.ts'
 import {
   effectiveHostKeyPolicy,
   type HostKeyPolicy,
@@ -142,7 +142,8 @@ interface OpenSshTarget {
 }
 
 /**
- * Thrown when the user's `StrictHostKeyChecking yes` refuses a host that is not in known_hosts.
+ * Thrown when the user's `StrictHostKeyChecking yes`, or `UserKnownHostsFile none` (no file to
+ * record a new key in), refuses a host that is not in known_hosts.
  * Another candidate (e.g. the ~/.ssh/config alias instead of a VPN IP) may still be known, so the
  * caller tries the remaining candidates but reports this error if none of them connects.
  */
@@ -506,14 +507,18 @@ async function createSsh2Session(
   if (username) sshArgs.push('-l', username)
   const sshConfig = await resolveSshConfig(sshArgs, host)
   const policy: HostKeyPolicy = effectiveHostKeyPolicy(sshConfig?.strictHostKeyChecking, identity.primaryStrict)
-  const knownHostsFiles = sshConfig?.userKnownHostsFiles.length
-    ? [...sshConfig.userKnownHostsFiles, ...sshConfig.globalKnownHostsFiles]
-    : undefined
+  // Without `ssh -G` output the plugin's default file applies. `UserKnownHostsFile none` is an
+  // empty user list: keys are then checked against the global files only and nothing is recorded.
+  const knownHostsFiles: KnownHostsFiles | undefined =
+    sshConfig?.userKnownHostsFiles !== undefined
+      ? { user: sshConfig.userKnownHostsFiles, global: sshConfig.globalKnownHostsFiles }
+      : undefined
   const passwordAuth = profile.authMethod === 'password'
 
   // Verify the server's host key against known_hosts before any credentials are sent.
   const hostKeyCheck = await prepareHostKeyCheck(host, port, DEFAULT_SERVER_HOST_KEY as string[], knownHostsFiles, {
-    hashNames: sshConfig?.hashKnownHosts === true
+    hashNames: sshConfig?.hashKnownHosts === true,
+    hostKeyAlias: sshConfig?.hostKeyAlias
   })
   let hostKeyError: Error | null = null
 
@@ -525,7 +530,7 @@ async function createSsh2Session(
     keepaliveInterval: 20_000,
     algorithms: { serverHostKey: hostKeyCheck.serverHostKeyAlgorithms as ServerHostKeyAlgorithm[] },
     hostVerifier: (key: Buffer, verify: (valid: boolean) => void): void => {
-      const decision = hostKeyDecision(hostKeyCheck.verify(key), policy, passwordAuth)
+      const decision = hostKeyDecision(hostKeyCheck.verify(key), policy, passwordAuth, hostKeyCheck.path !== null)
       if (decision.accept) {
         if (!decision.record) {
           verify(true)
@@ -538,19 +543,23 @@ async function createSsh2Session(
         return
       }
       const terminalTarget = username ? `${username}@${host}` : host
-      hostKeyError =
-        decision.reason === 'unknown'
-          ? new UnknownHostKeyError(
-              t('worker.ssh.hostKeyUnknownStrict', {
-                host: hostKeyCheck.name,
-                command: terminalSshCommand(terminalTarget, port)
-              })
-            )
-          : new HostKeyVerificationError(
-              decision.reason === 'revoked'
-                ? t('worker.ssh.hostKeyRevoked', { host: hostKeyCheck.name })
-                : t('worker.ssh.hostKeyChanged', { host: hostKeyCheck.name })
-            )
+      if (decision.reason === 'unknownNoUserFile') {
+        // A terminal `ssh` would refuse this host too, so the message names the files instead.
+        hostKeyError = new UnknownHostKeyError(t('worker.ssh.hostKeyUnknownNoUserFile', { host: hostKeyCheck.name }))
+      } else if (decision.reason === 'unknown') {
+        hostKeyError = new UnknownHostKeyError(
+          t('worker.ssh.hostKeyUnknownStrict', {
+            host: hostKeyCheck.name,
+            command: terminalSshCommand(terminalTarget, port)
+          })
+        )
+      } else {
+        hostKeyError = new HostKeyVerificationError(
+          decision.reason === 'revoked'
+            ? t('worker.ssh.hostKeyRevoked', { host: hostKeyCheck.name })
+            : t('worker.ssh.hostKeyChanged', { host: hostKeyCheck.name })
+        )
+      }
       verify(false)
     }
   }

@@ -10,7 +10,10 @@ import type { HostKeyPolicy } from './ssh-config.ts'
  * The verdict (`checkHostKey`) is turned into a decision by `hostKeyDecision`, which mirrors
  * OpenSSH's `StrictHostKeyChecking` (see ssh_config(5) and sshconnect.c):
  * - key listed for the host                       -> accept
- * - host not listed: `yes` -> reject; `accept-new`/`no` -> accept and record the key
+ * - host not listed: `yes` -> reject; `accept-new`/`no` -> accept and record the key. Without a
+ *   user file (`UserKnownHostsFile none`) OpenSSH treats the check as read-only and refuses an
+ *   unknown host under every policy (sshconnect.c check_host_key: `num_user_hostfiles == 0` makes
+ *   it `readonly`, and `HOST_NEW` with `readonly` goes to `fail`).
  * - known host with another key, or key `@revoked`: `yes`/`accept-new` -> reject;
  *   `no` -> OpenSSH continues but disables password and keyboard-interactive authentication, so
  *   the plugin accepts only when it does not authenticate with a password, and records nothing.
@@ -47,8 +50,12 @@ export function defaultKnownHostsPath(): string {
   return join(homedir(), '.ssh', 'known_hosts')
 }
 
-/** The name OpenSSH looks up and records: `host`, or `[host]:port` for a non-default port. */
-export function knownHostsName(host: string, port: number = DEFAULT_SSH_PORT): string {
+/**
+ * The name OpenSSH looks up and records: `host`, or `[host]:port` for a non-default port. A
+ * `HostKeyAlias` replaces both, without a port suffix (sshconnect.c get_hostfile_hostname_ipaddr).
+ */
+export function knownHostsName(host: string, port: number = DEFAULT_SSH_PORT, hostKeyAlias?: string): string {
+  if (hostKeyAlias) return hostKeyAlias.toLowerCase()
   const h = host.toLowerCase()
   return port && port !== DEFAULT_SSH_PORT ? `[${h}]:${port}` : h
 }
@@ -199,14 +206,23 @@ export async function appendKnownHost(path: string, name: string, keyBlob: Buffe
 
 export type HostKeyDecision =
   | { accept: true; record: boolean }
-  | { accept: false; reason: 'unknown' | 'changed' | 'revoked' }
+  | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked' }
 
-/** Applies the effective `StrictHostKeyChecking` policy to a verdict (see the header comment). */
-export function hostKeyDecision(verdict: HostKeyVerdict, policy: HostKeyPolicy, passwordAuth: boolean): HostKeyDecision {
+/**
+ * Applies the effective `StrictHostKeyChecking` policy to a verdict (see the header comment).
+ * `canRecord` is false when there is no user known_hosts file (`UserKnownHostsFile none`).
+ */
+export function hostKeyDecision(
+  verdict: HostKeyVerdict,
+  policy: HostKeyPolicy,
+  passwordAuth: boolean,
+  canRecord = true
+): HostKeyDecision {
   switch (verdict.status) {
     case 'match':
       return { accept: true, record: false }
     case 'unknown':
+      if (!canRecord) return { accept: false, reason: 'unknownNoUserFile' }
       return policy === 'yes' ? { accept: false, reason: 'unknown' } : { accept: true, record: true }
     default:
       if (policy === 'no' && !passwordAuth) return { accept: true, record: false }
@@ -215,10 +231,10 @@ export function hostKeyDecision(verdict: HostKeyVerdict, policy: HostKeyPolicy, 
 }
 
 export interface HostKeyCheck {
-  /** Name as looked up in known_hosts (`host` or `[host]:port`). */
+  /** Name as looked up in known_hosts (`host`, `[host]:port`, or the `HostKeyAlias`). */
   name: string
-  /** File new keys are recorded in (the first `UserKnownHostsFile`). */
-  path: string
+  /** File new keys are recorded in (the first `UserKnownHostsFile`); null without a user file. */
+  path: string | null
   /** Host key algorithms to offer, known key types first. */
   serverHostKeyAlgorithms: string[]
   /** Checks the presented key against all known_hosts files. */
@@ -227,19 +243,31 @@ export interface HostKeyCheck {
   record(keyBlob: Buffer): Promise<void>
 }
 
+/** The known_hosts files of one connection, as `ssh -G` reports them. */
+export interface KnownHostsFiles {
+  /** `UserKnownHostsFile` entries; new keys go to the first. Empty for `none`: nothing is recorded. */
+  user: readonly string[]
+  /** `GlobalKnownHostsFile` entries, only looked up. */
+  global: readonly string[]
+}
+
 /**
- * Reads the known_hosts files for a connection. `files` lists every file to look keys up in
- * (user files first, then global ones); new keys go to the first one, like OpenSSH.
+ * Reads the known_hosts files for a connection: a single user file (the default), or the user and
+ * global files from `ssh -G`. Keys are looked up in the user files, then the global ones; new keys
+ * go to the first user file, like OpenSSH. With `hostKeyAlias` the key is looked up and recorded
+ * under the alias instead of `host`/`[host]:port`.
  */
 export async function prepareHostKeyCheck(
   host: string,
   port: number,
   availableAlgorithms: readonly string[],
-  files: string | readonly string[] = defaultKnownHostsPath(),
-  options: { hashNames?: boolean } = {}
+  files: string | KnownHostsFiles = defaultKnownHostsPath(),
+  options: { hashNames?: boolean; hostKeyAlias?: string } = {}
 ): Promise<HostKeyCheck> {
-  const paths = typeof files === 'string' ? [files] : files.length ? [...files] : [defaultKnownHostsPath()]
-  const name = knownHostsName(host, port)
+  const userFiles = typeof files === 'string' ? [files] : [...files.user]
+  const paths = typeof files === 'string' ? userFiles : [...userFiles, ...files.global]
+  const recordPath = userFiles.length ? userFiles[0] : null
+  const name = knownHostsName(host, port, options.hostKeyAlias)
   const entries: KnownHostEntry[] = []
   for (const file of paths) {
     let text = ''
@@ -248,18 +276,19 @@ export async function prepareHostKeyCheck(
     } catch (err) {
       // An unreadable additional file (e.g. a global one without permission) only lacks entries,
       // as in OpenSSH; the file new keys are written to must be readable.
-      if (file === paths[0]) throw err
+      if (file === recordPath) throw err
     }
     entries.push(...parseKnownHosts(text))
   }
   return {
     name,
-    path: paths[0],
+    path: recordPath,
     serverHostKeyAlgorithms: orderHostKeyAlgorithms(knownKeyTypes(entries, name), availableAlgorithms),
     verify: (keyBlob) => checkHostKey(entries, name, keyBlob),
     async record(keyBlob) {
+      if (!recordPath) return
       try {
-        await appendKnownHost(paths[0], name, keyBlob, options.hashNames === true)
+        await appendKnownHost(recordPath, name, keyBlob, options.hashNames === true)
       } catch {
         // Like OpenSSH ("Failed to add the host to the list of known hosts"), a key that
         // cannot be recorded does not block a first connection.
