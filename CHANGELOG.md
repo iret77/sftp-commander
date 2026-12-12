@@ -19,6 +19,7 @@
 - Archives and extracted `.gz` files are published on the server without ever replacing an entry that appears meanwhile, also on file systems without hard links; cancelling removes only the job's own placeholder (#12).
 - Local renames of folders and on volumes without hard links use an atomic no-replace rename where Linux and GNU coreutils provide one, never copying across file systems (#12).
 - A transfer whose target could not be opened no longer leaves its source file open.
+- Follow workspace: right after Orca starts, a focused workspace Orca has not listed yet is looked up again instead of being reported as on an unknown host.
 
 ## 0.5.3
 

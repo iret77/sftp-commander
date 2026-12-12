@@ -21,6 +21,9 @@ export interface WorkspaceFollowDeps {
  * workspace changes. `workspace.changed` also fires when the workspace's terminals change, and Orca
  * replays the current context to a new subscriber; neither moves a pane.
  */
+/** Delays between the lookups of a focused workspace Orca has not listed yet. */
+const RETRY_DELAYS_MS = [1000, 3000, 8000]
+
 export class WorkspaceFollower {
   private lastKey: string | null | undefined = undefined
   private current: WorkspaceFollowTarget | null = null
@@ -38,7 +41,10 @@ export class WorkspaceFollower {
   async onChanged(context: FocusedWorkspaceContext): Promise<void> {
     const key = workspaceKey(context)
     const baseline = this.lastKey === undefined
-    if (!baseline && key === this.lastKey) return
+    // The same workspace again (its terminals changed, or Orca replays the context) only matters
+    // while its place is still unknown: Orca may not have listed it yet.
+    if (!baseline && key === this.lastKey && this.current?.kind !== 'unknown') return
+    const sameWorkspace = !baseline && key === this.lastKey
     this.lastKey = key
     const seq = ++this.seq
     const run = (async () => {
@@ -46,10 +52,32 @@ export class WorkspaceFollower {
       // A newer change arrived while this one was resolved: it decides.
       if (seq !== this.seq) return
       this.current = target
-      this.deps.post({ target, jump: !baseline && target !== null })
+      this.deps.post({ target, jump: !baseline && !sameWorkspace && target !== null })
+      this.retryWhileUnknown(context, seq)
     })()
     this.inflight = run
     await run
+  }
+
+  /**
+   * Right after Orca starts, `workspace.list` may not list the focused workspace yet, so its place
+   * stays unknown. Ask again a few times (it only updates the status; no pane moves), until the
+   * focus changes or the workspace is found.
+   */
+  private retryWhileUnknown(context: FocusedWorkspaceContext, seq: number, attempt = 0): void {
+    if (this.current?.kind !== 'unknown' || this.current.orcaHostId || attempt >= RETRY_DELAYS_MS.length) return
+    setTimeout(() => {
+      if (seq !== this.seq) return
+      void this.resolve(context).then((target) => {
+        if (seq !== this.seq) return
+        if (target?.kind !== 'unknown') {
+          this.current = target
+          this.deps.post({ target, jump: false })
+          return
+        }
+        this.retryWhileUnknown(context, seq, attempt + 1)
+      })
+    }, RETRY_DELAYS_MS[attempt]).unref?.()
   }
 
   private async settled(): Promise<WorkspaceFollowTarget | null> {
@@ -72,6 +100,7 @@ export class WorkspaceFollower {
     if (this.lastKey !== undefined) return this.settled()
     this.lastKey = workspaceKey(context)
     this.current = target
+    this.retryWhileUnknown(context, this.seq)
     return target
   }
 

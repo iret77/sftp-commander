@@ -235,10 +235,17 @@ async function startServer(mode: 'any' | 'password', opts: { alsoEd25519?: boole
   const usernames: string[] = []
   let authAttempts = 0
   const clients = new Set<{ end: () => void }>()
-  // With alsoEd25519 the server offers an Ed25519 key too, which ssh2 prefers by default.
+  // With alsoEd25519 the server offers a second, non-RSA key too (ECDSA), which ssh2 prefers to RSA
+  // by default. ECDSA from node:crypto, because keys from ssh2's own generator sometimes fail to parse.
   const hostKeys: string[] = [privateKey]
   if (opts.alsoEd25519) {
-    hostKeys.unshift((utils as unknown as { generateKeyPairSync: (t: string) => { private: string } }).generateKeyPairSync('ed25519').private)
+    hostKeys.unshift(
+      generateKeyPairSync('ec', {
+        namedCurve: 'prime256v1',
+        privateKeyEncoding: { type: 'sec1', format: 'pem' },
+        publicKeyEncoding: { type: 'spki', format: 'pem' }
+      }).privateKey
+    )
   }
   const server = new Ssh2Server({ hostKeys }, (client) => {
     clients.add(client)
@@ -958,7 +965,7 @@ test('E2E ssh2 (#7): an RSA key an earlier version recorded for the address is n
           password: srv.password
         })
         const res = await worker.request('connection.connect', { hostId: saved.host.id })
-        assert.equal(res.connection.transportMode, 'ssh2-sftp', 'the server presents the pinned RSA key, not its Ed25519 key')
+        assert.equal(res.connection.transportMode, 'ssh2-sftp', 'the server presents the pinned RSA key, not its ECDSA key')
       })
       assert.equal(
         await readFile(kh, 'utf8'),
