@@ -24,8 +24,8 @@ export interface EffectiveSshConfig {
    * recorded); undefined when `ssh -G` did not print the option (the plugin's default file applies).
    */
   userKnownHostsFiles: string[] | undefined
-  /** `GlobalKnownHostsFile` entries; empty for `none`. */
-  globalKnownHostsFiles: string[]
+  /** `GlobalKnownHostsFile` entries; empty for `none`; undefined when `ssh -G` did not print it. */
+  globalKnownHostsFiles: string[] | undefined
   /** `HashKnownHosts`: record new known_hosts names hashed. */
   hashKnownHosts: boolean
   /**
@@ -80,7 +80,7 @@ export function parseSshG(output: string): EffectiveSshConfig {
     user: values.get('user') || undefined,
     strictHostKeyChecking: parseStrictHostKeyChecking(values.get('stricthostkeychecking')),
     userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile')) : undefined,
-    globalKnownHostsFiles: fileList(values.get('globalknownhostsfile')),
+    globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile')) : undefined,
     hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes',
     // Printed only when set. OpenSSH lower-cases it (ssh.c) and has no "none" value for it.
     hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined

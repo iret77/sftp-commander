@@ -55,6 +55,7 @@ import { decodeEditorText } from './editor-text.ts'
 import { AlreadyExistsError } from './no-overwrite.ts'
 import { HostKeyVerificationError, hostKeyDecision, type KnownHostsFiles, prepareHostKeyCheck } from './known-hosts.ts'
 import {
+  type EffectiveSshConfig,
   effectiveHostKeyPolicy,
   type HostKeyPolicy,
   localUserName,
@@ -207,6 +208,13 @@ interface SshIdentity {
   user: string | undefined
   /** `StrictHostKeyChecking` of the host's primary entry (its alias, else its hostname). */
   primaryStrict: StrictHostKeyChecking | undefined
+  /**
+   * The host key settings of the primary entry (known_hosts files, HostKeyAlias, HashKnownHosts),
+   * or null when `ssh -G` could not evaluate it. A `Host` block in ~/.ssh/config applies to the
+   * name it matches only, so connecting to the alias's direct or VPN address would lose these
+   * settings; every candidate and the ssh2 fallback carry them instead.
+   */
+  primaryHostKeys: EffectiveSshConfig | null
 }
 
 async function resolveSshIdentity(profile: HostProfile): Promise<SshIdentity> {
@@ -223,8 +231,29 @@ async function resolveSshIdentity(profile: HostProfile): Promise<SshIdentity> {
   return {
     // `ssh -G` already falls back to the local account name; without ssh, do the same.
     user: profile.username || primary?.user || localUserName(),
-    primaryStrict: primary?.strictHostKeyChecking
+    primaryStrict: primary?.strictHostKeyChecking,
+    primaryHostKeys: primary
   }
+}
+
+/**
+ * `-o` options that give a direct target the primary entry's known_hosts files, HostKeyAlias and
+ * HashKnownHosts (command-line options override ~/.ssh/config). Only options `ssh -G` printed for
+ * the primary entry are passed; `none` is passed as `none`.
+ */
+function primaryHostKeyArgs(hostKeys: EffectiveSshConfig | null): string[] {
+  if (!hostKeys) return []
+  const args: string[] = []
+  const files = (list: string[]) => (list.length ? list.join(' ') : 'none')
+  if (hostKeys.userKnownHostsFiles !== undefined) {
+    args.push('-o', `UserKnownHostsFile=${files(hostKeys.userKnownHostsFiles)}`)
+  }
+  if (hostKeys.globalKnownHostsFiles !== undefined) {
+    args.push('-o', `GlobalKnownHostsFile=${files(hostKeys.globalKnownHostsFiles)}`)
+  }
+  if (hostKeys.hostKeyAlias) args.push('-o', `HostKeyAlias=${hostKeys.hostKeyAlias}`)
+  args.push('-o', `HashKnownHosts=${hostKeys.hashKnownHosts ? 'yes' : 'no'}`)
+  return args
 }
 
 /**
@@ -234,8 +263,16 @@ async function resolveSshIdentity(profile: HostProfile): Promise<SshIdentity> {
  * - Falls back to the ~/.ssh/config alias (which handles ProxyJump / custom Match rules).
  * - Direct targets always log in as the resolved user; no other account names are tried.
  */
-function buildOpenSshCandidates(profile: HostProfile, user: string | undefined): OpenSshTarget[] {
+function buildOpenSshCandidates(profile: HostProfile, identity: SshIdentity): OpenSshTarget[] {
+  const { user } = identity
   const candidates: OpenSshTarget[] = []
+  // A direct target reaches the host under another name than its ~/.ssh/config alias: give it the
+  // alias's host key settings, so the key is checked against the same files and name.
+  const hostKeyArgs = profile.sshAlias ? primaryHostKeyArgs(identity.primaryHostKeys) : []
+  const direct = (host: string, timeoutSec: number): OpenSshTarget => {
+    const t = buildDirectOpenSshTarget(host, user, profile.port, profile.identityFile, timeoutSec)
+    return { target: t.target, extraArgs: [...t.extraArgs, ...hostKeyArgs] }
+  }
   const seen = new Set<string>()
   const pushUnique = (t: OpenSshTarget) => {
     const key = `${t.target}|${t.extraArgs.join(' ')}`
@@ -247,7 +284,7 @@ function buildOpenSshCandidates(profile: HostProfile, user: string | undefined):
 
   // 1. Live VPN IP directly from Orca's connected environment endpoint (highest reliability behind VPN)
   if (profile.orcaVpnHost) {
-    pushUnique(buildDirectOpenSshTarget(profile.orcaVpnHost, user, profile.port, profile.identityFile, 8))
+    pushUnique(direct(profile.orcaVpnHost, 8))
   }
 
   // 2. ~/.ssh/config alias (supports ProxyJump, ProxyCommand, custom IdentityFile)
@@ -258,24 +295,40 @@ function buildOpenSshCandidates(profile: HostProfile, user: string | undefined):
   // 3. Explicit hostname fallback (if different from alias/vpnHost; the alias already reaches a
   //    hostname equal to it, with the same user)
   if (profile.hostname && profile.hostname !== profile.orcaVpnHost && profile.hostname !== profile.sshAlias) {
-    pushUnique(buildDirectOpenSshTarget(profile.hostname, user, profile.port, profile.identityFile, 10))
+    pushUnique(direct(profile.hostname, 10))
   }
 
   return candidates
 }
 
 /**
- * Applies the user's effective `StrictHostKeyChecking` for this exact invocation (`ssh -G` with
- * the same options and target). The option is only passed when the plugin's policy differs from
- * the user's own setting: `ask` cannot prompt here and becomes `accept-new`, and a direct target
- * inherits `yes` from the host's alias.
+ * The host key policy for one connection target, from its own `StrictHostKeyChecking` and the
+ * host's primary entry. `yes` from either always wins. Beyond that, a host defined by a
+ * ~/.ssh/config alias follows the alias, so its direct and VPN addresses cannot weaken it; a host
+ * without an alias follows the target's own setting.
+ */
+function candidateHostKeyPolicy(
+  own: StrictHostKeyChecking | undefined,
+  profile: HostProfile,
+  identity: SshIdentity
+): HostKeyPolicy {
+  return profile.sshAlias
+    ? effectiveHostKeyPolicy(identity.primaryStrict ?? own, own)
+    : effectiveHostKeyPolicy(own, identity.primaryStrict)
+}
+
+/**
+ * Applies the host key policy (see candidateHostKeyPolicy) to this exact invocation (`ssh -G` with
+ * the same options and target). The option is only passed when the policy differs from what ssh
+ * would use anyway: `ask` cannot prompt here and becomes `accept-new`.
  */
 async function applyHostKeyPolicy(
   candidate: OpenSshTarget,
-  primaryStrict: StrictHostKeyChecking | undefined
+  profile: HostProfile,
+  identity: SshIdentity
 ): Promise<OpenSshTarget> {
   const own = (await resolveSshConfig(candidate.extraArgs, candidate.target))?.strictHostKeyChecking
-  const policy = effectiveHostKeyPolicy(own, primaryStrict)
+  const policy = candidateHostKeyPolicy(own, profile, identity)
   if (policy === own) return candidate
   return { target: candidate.target, extraArgs: [...candidate.extraArgs, '-o', `StrictHostKeyChecking=${policy}`] }
 }
@@ -505,13 +558,16 @@ async function createSsh2Session(
   // Host key policy and known_hosts files as OpenSSH would use them for this host, port and user.
   const sshArgs = port !== 22 ? ['-p', String(port)] : []
   if (username) sshArgs.push('-l', username)
-  const sshConfig = await resolveSshConfig(sshArgs, host)
-  const policy: HostKeyPolicy = effectiveHostKeyPolicy(sshConfig?.strictHostKeyChecking, identity.primaryStrict)
+  const own = await resolveSshConfig(sshArgs, host)
+  // A host defined by a ~/.ssh/config alias keeps the alias's host key settings when ssh2 connects
+  // to its direct or VPN address, as the OpenSSH candidates do (see buildOpenSshCandidates).
+  const sshConfig = (profile.sshAlias && identity.primaryHostKeys) || own
+  const policy = candidateHostKeyPolicy(own?.strictHostKeyChecking, profile, identity)
   // Without `ssh -G` output the plugin's default file applies. `UserKnownHostsFile none` is an
   // empty user list: keys are then checked against the global files only and nothing is recorded.
   const knownHostsFiles: KnownHostsFiles | undefined =
     sshConfig?.userKnownHostsFiles !== undefined
-      ? { user: sshConfig.userKnownHostsFiles, global: sshConfig.globalKnownHostsFiles }
+      ? { user: sshConfig.userKnownHostsFiles, global: sshConfig.globalKnownHostsFiles ?? [] }
       : undefined
   const passwordAuth = profile.authMethod === 'password'
 
@@ -763,10 +819,10 @@ export class SshSftpTransport implements RemoteTransport {
     const identity = await resolveSshIdentity(profile)
 
     if (useOpenSsh) {
-      const candidates = buildOpenSshCandidates(profile, identity.user)
+      const candidates = buildOpenSshCandidates(profile, identity)
       for (const candidate of candidates) {
         try {
-          const session = await createOpenSshSftpSession(await applyHostKeyPolicy(candidate, identity.primaryStrict))
+          const session = await createOpenSshSftpSession(await applyHostKeyPolicy(candidate, profile, identity))
           return new SshSftpTransport({
             hostId: profile.id,
             hostName: profile.name,

@@ -738,3 +738,129 @@ test('E2E ssh2: HostKeyAlias from ssh -G: the key is looked up and recorded unde
     await freshSrv.close()
   }
 })
+
+// ---------------------------------------------------------------- #7: host key settings of a ~/.ssh/config alias
+// The worker caches `ssh -G` per alias for its process lifetime, so each test uses its own alias.
+
+test('E2E ssh2 (#7): known_hosts files set only under the alias apply when ssh2 connects to its address; a foreign key gets no password', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const global = join(home, 'etc', 'ssh_known_hosts')
+      const userFile = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'etc'))
+      await mkdir(join(home, 'kh'))
+      const pinned = `[127.0.0.1]:${srv.port} ssh-ed25519 ${foreignKeyBase64()}\n`
+      await writeFile(global, pinned)
+      await writeFile(userFile, '')
+      // Only the alias pins the global file and has no user file; the bare address has neither.
+      await fake.setConfig('deploy-files', [
+        'user tester',
+        'stricthostkeychecking accept-new',
+        'userknownhostsfile none',
+        `globalknownhostsfile ${global}`
+      ])
+      await fake.setConfig('default', [
+        'user tester',
+        'stricthostkeychecking accept-new',
+        `userknownhostsfile ${userFile}`,
+        `globalknownhostsfile ${join(home, 'etc', 'empty')}`
+      ])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-files',
+          authMethod: 'password',
+          password: srv.password
+        })
+        await assert.rejects(() => worker.request('connection.connect', { hostId: saved.host.id }), /man-in-the-middle/i)
+      })
+      assert.equal(srv.authAttempts(), 0, 'the password never reaches a key the alias does not pin')
+      assert.equal(await readFile(userFile, 'utf8'), '', 'nothing is recorded in the address\'s user file')
+      assert.equal(await readFile(global, 'utf8'), pinned)
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E ssh2 (#7): HostKeyAlias set only under the alias is used when ssh2 connects to its address', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      const pinned = `${srv.hostKeyLine('pinned')}\n`
+      await writeFile(kh, pinned)
+      await fake.setConfig('deploy-alias', [
+        'user tester',
+        'stricthostkeychecking true',
+        `userknownhostsfile ${kh}`,
+        'hostkeyalias pinned'
+      ])
+      await fake.setConfig('default', ['user tester', 'stricthostkeychecking true', `userknownhostsfile ${kh}`])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy alias',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-alias',
+          authMethod: 'password',
+          password: srv.password
+        })
+        const res = await worker.request('connection.connect', { hostId: saved.host.id })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp', 'the key known under "pinned" is accepted under yes')
+      })
+      assert.equal(await readFile(kh, 'utf8'), pinned, 'nothing new is recorded')
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E OpenSSH (#7): a direct address gets the alias\'s known_hosts files, HostKeyAlias, HashKnownHosts and policy', async () => {
+  await withEnv({}, async (home) => {
+    const port = await closedPort()
+    const global = join(home, 'pinned_hosts')
+    await fake.setConfig('deploy-openssh', [
+      'user tester',
+      'stricthostkeychecking accept-new',
+      'userknownhostsfile none',
+      `globalknownhostsfile ${global}`,
+      'hostkeyalias pinned',
+      'hashknownhosts yes'
+    ])
+    // The bare address has weaker settings of its own, which must not apply.
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking false', 'hashknownhosts no'])
+    await withWorker(async (worker) => {
+      const saved = await worker.request('hosts.save', {
+        name: 'Deploy agent',
+        hostname: '127.0.0.1',
+        port,
+        username: 'tester',
+        sshAlias: 'deploy-openssh',
+        authMethod: 'agent'
+      })
+      await assert.rejects(() => worker.request('connection.connect', { hostId: saved.host.id }))
+    })
+    const calls = await connectionCalls()
+    assert.deepEqual(calls.map(targetOf), ['deploy-openssh', 'tester@127.0.0.1'])
+    const direct = calls[1]
+    const options = direct.filter((_, i) => direct[i - 1] === '-o')
+    for (const expected of [
+      'UserKnownHostsFile=none',
+      `GlobalKnownHostsFile=${global}`,
+      'HostKeyAlias=pinned',
+      'HashKnownHosts=yes',
+      'StrictHostKeyChecking=accept-new'
+    ]) {
+      assert.ok(options.includes(expected), `direct address gets ${expected} (got ${options.join(', ')})`)
+    }
+    assert.equal(strictOption(calls[0]), undefined, 'the alias itself keeps its own configuration')
+    assert.ok(!calls[0].some((a) => a.startsWith('HostKeyAlias=')), 'no options are added to the alias')
+  })
+})
