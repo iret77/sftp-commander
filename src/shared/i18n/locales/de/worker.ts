@@ -78,6 +78,14 @@ export default {
   'worker.error.noFreeStagingName': 'Neben „{name}“ wurde kein freier temporärer Name gefunden.',
   'worker.error.renameSourceReplaced':
     '„{name}“ existiert bereits, und ein anderes Programm hat „{source}“ inzwischen neu angelegt. Nichts wurde ersetzt; die umbenannte Datei liegt jetzt unter „{kept}“.',
+  'worker.error.renameFailed': '„{name}“ konnte nicht umbenannt werden: {reason}',
+  'worker.error.toolExited': '{tool} wurde mit Status {code} beendet.',
+  'worker.error.renameNotRestored':
+    '„{source}“ konnte nicht in „{name}“ umbenannt und auch nicht unter den alten Namen zurückgelegt werden. Nichts wurde gelöscht; die Datei liegt unter „{kept}“.',
+  'worker.error.renameRefusedLeftStaged':
+    '„{source}“ wurde nicht umbenannt und liegt wieder unter dem alten Namen, aber der temporäre Name „{path}“ ließ sich nicht entfernen; er ist ein zweiter Name derselben Datei. Nichts wurde gelöscht.',
+  'worker.error.renameDoneLeftStaged':
+    '„{name}“ wurde umbenannt, aber der temporäre Name „{path}“ ließ sich nicht entfernen; er ist ein zweiter Name derselben Datei. Nichts wurde gelöscht.',
   'worker.error.noFreeBackupName': 'Für das Backup von „{name}“ wurde kein freier Name gefunden.',
   'worker.error.unsafeTargetName': '„{name}“ abgelehnt: Dieser Name würde außerhalb des Zielordners schreiben.',
   'worker.error.deleteRootBlocked': 'Aus Sicherheitsgründen blockiert: „/“ darf nicht gelöscht werden.',
@@ -126,6 +134,8 @@ export default {
   'worker.archive.outputIsInput': 'Das Archiv „{name}“ würde eines der Elemente ersetzen, die du komprimierst. Wähle einen anderen Namen.',
   'worker.archive.targetExists': '„{name}“ existiert bereits und wurde nicht verändert.',
   'worker.archive.targetIsFolder': '„{name}“ ist ein Ordner und kann nicht ersetzt werden.',
+  'worker.archive.keptInFolder':
+    'Ein Ordner hat den Namen „{name}“ inzwischen belegt; nichts wurde ersetzt. Die neue Datei wurde in diesen Ordner verschoben und liegt unter „{path}“.',
   'worker.archive.invalidFolderName': 'Ungültiger Ordnername: „{name}“',
   'worker.archive.commandFailed': 'Der Archivbefehl ist fehlgeschlagen.',
   'worker.archive.keptWithErrors': 'Vorhandene Dateien blieben unverändert; tar hat die Probleme oben gemeldet.',

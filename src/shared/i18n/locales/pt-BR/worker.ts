@@ -78,6 +78,14 @@ export default {
   'worker.error.noFreeStagingName': 'Nenhum nome temporário livre foi encontrado ao lado de "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" já existe e outro programa criou "{source}" de novo nesse meio-tempo. Nada foi substituído; o arquivo que você renomeou foi mantido como "{kept}".',
+  'worker.error.renameFailed': 'Não foi possível renomear "{name}": {reason}',
+  'worker.error.toolExited': '{tool} terminou com o status {code}.',
+  'worker.error.renameNotRestored':
+    '"{source}" não pôde ser renomeado para "{name}" nem voltar ao nome antigo. Nada foi apagado; o arquivo foi mantido como "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" não foi renomeado e voltou ao nome antigo, mas o nome temporário "{path}" não pôde ser removido; ele é um segundo nome do mesmo arquivo. Nada foi apagado.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" foi renomeado, mas o nome temporário "{path}" não pôde ser removido; ele é um segundo nome do mesmo arquivo. Nada foi apagado.',
   'worker.error.noFreeBackupName': 'Nenhum nome livre encontrado para o backup de "{name}".',
   'worker.error.unsafeTargetName': 'Recusado "{name}": esse nome gravaria fora da pasta de destino.',
   'worker.error.deleteRootBlocked': 'Operação bloqueada por segurança: não é permitido excluir "/".',
@@ -127,6 +135,8 @@ export default {
   'worker.archive.outputIsInput': 'O arquivo compactado "{name}" substituiria um dos itens que você está compactando. Escolha outro nome.',
   'worker.archive.targetExists': '"{name}" já existe e não foi alterado.',
   'worker.archive.targetIsFolder': '"{name}" é uma pasta e não pode ser substituída.',
+  'worker.archive.keptInFolder':
+    'Uma pasta ocupou o nome "{name}" nesse meio-tempo; nada foi substituído. O arquivo novo foi movido para essa pasta e foi mantido como "{path}".',
   'worker.archive.invalidFolderName': 'Nome de pasta inválido: "{name}"',
   'worker.archive.commandFailed': 'O comando de compactação/descompactação falhou.',
   'worker.archive.keptWithErrors': 'Os arquivos existentes não foram alterados; o tar relatou os problemas acima.',

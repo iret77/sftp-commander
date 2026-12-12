@@ -1,20 +1,27 @@
 import './helpers/isolated-home.ts'
-import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
+import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
 import { ArchiveJobs } from '../src/worker/archive-jobs.ts'
 import {
+  buildRemoteKillScript,
   collectLinesWithBudget,
   type ExecChannel,
   type ExecOpener,
   openSshExecOpener,
   startRemoteCommand
 } from '../src/worker/remote-exec.ts'
-import { CancelledError, type RunningTask } from '../src/worker/running-command.ts'
+import {
+  CancelledError,
+  type ClaimPath,
+  type RunningTask,
+  startLocalCommand
+} from '../src/worker/running-command.ts'
 import { waitForJob } from './helpers/archive-jobs.ts'
 import { writeFakeSsh } from './helpers/exec-ssh-server.ts'
 import { assertAllGone, isRunning, readPids, waitUntil } from './helpers/processes.ts'
@@ -529,4 +536,69 @@ test('ArchiveJobs: wait slices, panel close (aborted wait) and an unattended job
   await jobs.cancelAll()
   assert.equal(b.cancels, 1)
   assert.equal(jobs.cancel('job-unknown'), false)
+})
+
+// ---- Cancel removes a name the command claimed (a symlink) only while it is still the command's own ----
+
+async function withClaims(
+  fn: (paths: { dir: string; mine: string; theirs: string; claims: ClaimPath[] }) => Promise<void>
+): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-claim-'))
+  try {
+    const mine = join(dir, 'out.tar.gz')
+    const theirs = join(dir, 'other.tar.gz')
+    // `theirs` names the same path in the claim list, but another job's symlink is there now
+    await symlink('.sftpc-claim-n1/sftpc-claim-n1', mine)
+    await symlink('.sftpc-claim-n2/sftpc-claim-n2', theirs)
+    const target = '.sftpc-claim-n1/sftpc-claim-n1'
+    await fn({ dir, mine, theirs, claims: [{ path: mine, target }, { path: theirs, target }] })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('local cancel removes a claimed name only while it is still the command\'s own symlink', async () => {
+  await withClaims(async ({ dir, claims }) => {
+    // The command never runs its own cleanup (as after SIGKILL): cancel has to do it
+    const command = startLocalCommand('exec sleep 300', { claims })
+    await new Promise((r) => setTimeout(r, 100))
+    await command.cancel()
+    assert.equal((await command.outcome).cancelled, true)
+    assert.deepEqual(await readdir(dir), ['other.tar.gz'], 'the own claim is removed, the foreign one kept')
+  })
+})
+
+test('the remote kill helper removes a claimed name only while it is still the command\'s own symlink', async () => {
+  await withClaims(async ({ dir, claims }) => {
+    const sleeper = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' })
+    const closed = new Promise((r) => sleeper.on('close', r))
+    try {
+      // Asynchronously, so Node reaps the stopped sleeper and the helper sees it gone at once
+      await new Promise((done) =>
+        execFile('/bin/sh', ['-c', buildRemoteKillScript(sleeper.pid as number, [], claims)], done)
+      )
+      await closed
+      assert.deepEqual(await readdir(dir), ['other.tar.gz'], 'the own claim is removed, the foreign one kept')
+    } finally {
+      if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill('SIGKILL')
+    }
+  })
+})
+
+test('archive plans list the claim their command creates, so cancel can remove it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-claim-'))
+  try {
+    await writeFile(join(dir, 'data.txt'), 'payload')
+    const plan = buildCompressCommand(dir, ['data.txt'], 'out', 'tar.gz', { nonce: 'n1' })
+    // No hard links; the job is killed (no trap runs) right before it moves the archive over its claim
+    const wrappers = ['link() { return 1; }', 'ln() { [ "$1" = -s ] || return 1; command ln "$@"; }']
+    wrappers.push('mv() { if [ "$1" != --help ]; then kill -KILL $$; fi; command mv "$@"; }')
+    spawnSync('/bin/sh', ['-c', [...wrappers, plan.command].join('\n')])
+    assert.deepEqual(plan.claims, [{ path: join(dir, 'out.tar.gz'), target: await readlink(join(dir, 'out.tar.gz')) }])
+    const gz = buildExtractCommand(join(dir, 'x.gz'), dir, false, { mode: 'keep', nonce: 'n2' })
+    assert.deepEqual(gz.claims, [{ path: join(dir, 'x'), target: '.sftpc-claim-n2/sftpc-claim-n2' }])
+    assert.deepEqual(buildCompressCommand(dir, ['data.txt'], 'out', 'tar.gz', { replace: true }).claims, [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

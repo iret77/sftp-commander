@@ -1604,7 +1604,11 @@ export class SshSftpTransport implements RemoteTransport {
     replace = false
   ): { archivePath: string; task: RunningTask<void> } {
     const plan = buildCompressCommand(cwd, names, archiveName, format, { replace })
-    const command = this.run(plan.command, { maxBuffer: 4 * 1024 * 1024, tempPaths: plan.tempPaths })
+    const command = this.run(plan.command, {
+      maxBuffer: 4 * 1024 * 1024,
+      tempPaths: plan.tempPaths,
+      claims: plan.claims
+    })
     return { archivePath: plan.outputPath, task: commandTask(command, () => undefined, remoteFailure) }
   }
 
@@ -1636,7 +1640,11 @@ export class SshSftpTransport implements RemoteTransport {
     options: { mode?: ExtractMode; subfolderName?: string } = {}
   ): { extractedTo: string; task: RunningTask<void> } {
     const plan = buildExtractCommand(archivePath, destinationDir, createSubfolder, options)
-    const command = this.run(plan.command, { maxBuffer: 4 * 1024 * 1024, tempPaths: plan.tempPaths })
+    const command = this.run(plan.command, {
+      maxBuffer: 4 * 1024 * 1024,
+      tempPaths: plan.tempPaths,
+      claims: plan.claims
+    })
     return { extractedTo: plan.destinationDir, task: commandTask(command, () => undefined, remoteFailure) }
   }
 

@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
-import { renameLocalNoOverwrite, type RenameNoOverwriteHooks } from '../src/worker/local-fs.ts'
+import { t } from '../src/shared/i18n/index.ts'
+import {
+  hasNoReplaceRename,
+  mvNoReplace,
+  renameLocalNoOverwrite,
+  type RenameNoOverwriteHooks
+} from '../src/worker/local-fs.ts'
 import { isAlreadyExists, moveAsideAsBackup } from '../src/worker/no-overwrite.ts'
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -32,14 +38,46 @@ async function expectAlreadyExists(promise: Promise<unknown>, what: string): Pro
 const HARD_LINK = { label: 'hard link', hooks: {} as RenameNoOverwriteHooks }
 const NO_HARD_LINKS = { label: 'no hard links', hooks: { noHardLinks: true } as RenameNoOverwriteHooks }
 
-for (const variant of [HARD_LINK]) {
-  test(`local rename (${variant.label}) refuses a file that appears at the target before the rename`, async () => {
+/** GNU mv with renameat2(RENAME_NOREPLACE) is available (the no-hard-link race tests need it). */
+const NO_REPLACE = await hasNoReplaceRename()
+const testWithNoReplace: typeof test = NO_REPLACE ? test : async () => undefined
+
+/**
+ * Hooks that let `competitor` act on `to` right at the file system operation that claims it: the
+ * `link()` to the new name, or the no-replace rename of the fallback path. A check-then-rename has
+ * already checked by then, so it would replace what the competitor created.
+ */
+function competitorAtClaim(
+  variant: typeof HARD_LINK,
+  to: string,
+  competitor: () => Promise<unknown>
+): RenameNoOverwriteHooks {
+  if (variant.hooks.noHardLinks) {
+    return {
+      ...variant.hooks,
+      renameNoReplace: async (oldPath, newPath) => {
+        await competitor()
+        return mvNoReplace(oldPath, newPath)
+      }
+    }
+  }
+  return {
+    ...variant.hooks,
+    link: async (existing, created) => {
+      if (created === to) await competitor()
+      await link(existing, created)
+    }
+  }
+}
+
+for (const variant of NO_REPLACE ? [HARD_LINK, NO_HARD_LINKS] : [HARD_LINK]) {
+  test(`local rename (${variant.label}) refuses a file that appears at the target right at the rename`, async () => {
     await withTempDir(async (dir) => {
       const from = join(dir, 'a.txt')
       const to = join(dir, 'b.txt')
       await writeFile(from, 'mine')
       await expectAlreadyExists(
-        renameLocalNoOverwrite(from, to, { ...variant.hooks, beforeClaim: () => writeFile(to, 'competitor') }),
+        renameLocalNoOverwrite(from, to, competitorAtClaim(variant, to, () => writeFile(to, 'competitor'))),
         variant.label
       )
       assert.equal(await readFile(to, 'utf8'), 'competitor', 'the competing file is kept')
@@ -92,13 +130,14 @@ for (const variant of [HARD_LINK]) {
       const to = join(dir, 'b.txt')
       await writeFile(from, 'v1')
       let error: unknown
-      await renameLocalNoOverwrite(from, to, {
-        ...variant.hooks,
-        beforeClaim: async () => {
+      await renameLocalNoOverwrite(
+        from,
+        to,
+        competitorAtClaim(variant, to, async () => {
           await writeFile(to, 'competitor')
           await writeFile(from, 'v2')
-        }
-      }).catch((err) => {
+        })
+      ).catch((err) => {
         error = err
       })
       assert.ok(error instanceof Error && !isAlreadyExists(error), `a specific error is reported: ${String(error)}`)
@@ -210,29 +249,174 @@ test('local rename never deletes the staged file when the staging rename reports
   })
 })
 
-test('local rename of a folder refuses an empty folder that appears at the target', async () => {
+testWithNoReplace('local rename of a folder refuses an empty folder that appears at the target right at the rename', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'src')
     const to = join(dir, 'dst')
     await mkdir(from)
     await writeFile(join(from, 'f.txt'), 'x')
-    await expectAlreadyExists(renameLocalNoOverwrite(from, to, { beforeClaim: () => mkdir(to) }), 'empty folder')
+    await expectAlreadyExists(
+      renameLocalNoOverwrite(from, to, competitorAtClaim(NO_HARD_LINKS, to, () => mkdir(to))),
+      'empty folder'
+    )
     assert.deepEqual(await readdir(to), [], 'the competing folder is kept')
     assert.equal(await readFile(join(from, 'f.txt'), 'utf8'), 'x', 'the source folder is untouched')
   })
 })
 
-test('local rename of a folder refuses a file that appears at the target', async () => {
+testWithNoReplace('local rename of a folder refuses a file that appears at the target right at the rename', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'src')
     const to = join(dir, 'dst')
     await mkdir(from)
     await expectAlreadyExists(
-      renameLocalNoOverwrite(from, to, { beforeClaim: () => writeFile(to, 'competitor') }),
+      renameLocalNoOverwrite(from, to, competitorAtClaim(NO_HARD_LINKS, to, () => writeFile(to, 'competitor'))),
       'file at folder target'
     )
     assert.equal(await readFile(to, 'utf8'), 'competitor')
     assert.ok((await lstat(from)).isDirectory())
+  })
+})
+
+/** Turns `fn` into a failure of the given errno code. */
+function failWith(code: string, what: string): never {
+  throw Object.assign(new Error(`${code}: simulated, ${what}`), { code })
+}
+
+test('local rename reports a staging reservation it cannot remove, with its full path and both errors', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        // The staging rename fails without moving anything, and the folder no longer lets us delete
+        rename: async () => {
+          await chmod(dir, 0o555)
+          failWith('EIO', 'rename')
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const left = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(left.length, 1, 'the reservation is left (it could not be deleted)')
+    assert.ok(error instanceof Error, 'the failure is reported')
+    assert.ok((error as Error).message.includes(join(dir, left[0])), `the error names it with its full path: ${error}`)
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+    assert.equal(await readFile(from, 'utf8'), 'mine', 'the source is untouched')
+  })
+})
+
+test('local rename that can neither publish nor restore says so, keeps both errors and the file', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    await renameLocalNoOverwrite(from, to, {
+      link: async (existing, created) => {
+        if (created === to || created === from) failWith('ENOSPC', `link to ${basename(created)}`)
+        await link(existing, created)
+      }
+    }).catch((err) => {
+      error = err
+    })
+    const kept = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(kept.length, 1, 'the file is kept under its staging name')
+    assert.equal(await readFile(join(dir, kept[0]), 'utf8'), 'mine')
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameNotRestored', { name: 'b.txt', source: 'a.txt', kept: join(dir, kept[0]) }),
+      'the message does not claim that the names were taken'
+    )
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+  })
+})
+
+test('local rename refused by a taken name says so when its temporary name cannot be removed', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        link: async (existing, created) => {
+          if (created === to) await writeFile(to, 'competitor')
+          await link(existing, created)
+          if (created === from) await chmod(dir, 0o555)
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const staged = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(staged.length, 1)
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameRefusedLeftStaged', { source: 'a.txt', path: join(dir, staged[0]) }),
+      'the message says the file was not renamed and names the temporary name'
+    )
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+    assert.ok(isAlreadyExists(cause.errors[0]), 'the first error is the taken name')
+    assert.equal(await readFile(from, 'utf8'), 'mine', 'the file is back under its old name')
+    assert.equal(await readFile(to, 'utf8'), 'competitor', 'the competing file is kept')
+  })
+})
+
+test('local rename that succeeded says so when its temporary name cannot be removed', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        link: async (existing, created) => {
+          await link(existing, created)
+          if (created === to) await chmod(dir, 0o555)
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const staged = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(staged.length, 1)
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameDoneLeftStaged', { name: 'b.txt', path: join(dir, staged[0]) })
+    )
+    assert.equal(await readFile(to, 'utf8'), 'mine', 'the file is renamed')
+  })
+})
+
+test('local rename without hard links reports a failed no-replace rename in the user\'s language', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    await renameLocalNoOverwrite(from, join(dir, 'b.txt'), {
+      noHardLinks: true,
+      renameNoReplace: async () => ({ code: 3, stderr: '' })
+    }).catch((err) => {
+      error = err
+    })
+    assert.equal(
+      (error as Error)?.message,
+      t('worker.error.renameFailed', { name: 'a.txt', reason: t('worker.error.toolExited', { tool: 'mv', code: '3' }) })
+    )
+    assert.deepEqual(await readdir(dir), ['a.txt'], 'nothing was moved')
   })
 })
 
@@ -292,16 +476,22 @@ test('backup never replaces a backup name that is taken after the check', async 
 /** Absolute path of busybox, or '' when it is not installed (the busybox variants are then skipped). */
 const BUSYBOX = spawnSync('/bin/sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).stdout.trim()
 
+/** Shell code per wrapped tool; runs before the real tool (`$1`... are the tool's arguments). */
+type Competitor = { link?: string; ln?: string; mv?: string }
+
+/** A file system without hard links: `link` and `ln` without `-s` fail, symlinks still work. */
+const NO_HARD_LINKS_SH: Competitor = { link: 'return 1', ln: '[ "$1" = -s ] || return 1' }
+
 /**
- * Runs a compress command with `ln` and `mv` wrapped in shell functions: before the real tool runs,
- * the wrapper lets a competitor act on the target (create a file or a folder, or fail `ln` as on a
+ * Runs a compress command with `link`, `ln` and `mv` wrapped in shell functions: before the real tool
+ * runs, the wrapper lets a competitor act on the target (create a file or a folder, or fail as on a
  * file system without hard links). Functions, not PATH wrappers, because busybox sh runs its own
  * applets without a PATH lookup. `userland` 'busybox' runs busybox sh with only busybox applets.
  */
 async function runCompressRace(
   root: string,
   userland: 'host' | 'busybox',
-  competitor: { ln?: string; mv?: string }
+  competitor: Competitor
 ): Promise<{ status: number | null; stderr: string; work: string }> {
   const work = join(root, 'work')
   await mkdir(work)
@@ -314,7 +504,7 @@ async function runCompressRace(
 function runRace(
   root: string,
   userland: 'host' | 'busybox',
-  competitor: { ln?: string; mv?: string },
+  competitor: Competitor,
   command: string,
   out: string
 ): { status: number | null; stderr: string } {
@@ -328,14 +518,17 @@ function runRace(
     pathEnv = applets
     shell = [BUSYBOX, 'sh']
   }
-  const wrappers = (['ln', 'mv'] as const)
+  // The competitor never acts on a `--help` feature probe.
+  const wrappers = (['link', 'ln', 'mv'] as const)
     .filter((tool) => competitor[tool] !== undefined)
-    .map((tool) => `${tool}() { ${competitor[tool]}; command ${tool} "$@"; }`)
+    .map((tool) => `${tool}() { if [ "$1" != --help ]; then ${competitor[tool]}; fi; command ${tool} "$@"; }`)
+  // A timeout, so a job that blocks (e.g. on a FIFO) fails the test instead of hanging the suite.
   const result = spawnSync(shell[0], [...shell.slice(1), '-c', [...wrappers, command].join('\n')], {
     env: { PATH: pathEnv, OUT: out, LC_ALL: 'C' },
-    encoding: 'utf8'
+    encoding: 'utf8',
+    timeout: 15_000
   })
-  return { status: result.status, stderr: result.stderr }
+  return { status: result.status, stderr: result.stderr + (result.error ? ` [${result.error.message}]` : '') }
 }
 
 for (const userland of ['host', 'busybox'] as const) {
@@ -344,7 +537,7 @@ for (const userland of ['host', 'busybox'] as const) {
   test(`compress (${userland}) keeps a file that appears at the archive name right before the move`, async () => {
     await withTempDir(async (root) => {
       const create = '[ -e "$OUT" ] || printf competitor > "$OUT"'
-      const { status, stderr, work } = await runCompressRace(root, userland, { ln: create, mv: create })
+      const { status, stderr, work } = await runCompressRace(root, userland, { link: create, ln: create, mv: create })
       assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
       assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
       assert.equal(await readFile(join(work, 'out.tar.gz'), 'utf8'), 'competitor', 'the competing file is kept')
@@ -355,7 +548,11 @@ for (const userland of ['host', 'busybox'] as const) {
   test(`compress (${userland}) does not move the archive into a folder that appears at its name`, async () => {
     await withTempDir(async (root) => {
       const createDir = '[ -e "$OUT" ] || mkdir "$OUT"'
-      const { status, stderr, work } = await runCompressRace(root, userland, { ln: createDir, mv: createDir })
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        link: createDir,
+        ln: createDir,
+        mv: createDir
+      })
       assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
       assert.deepEqual(await readdir(join(work, 'out.tar.gz')), [], 'nothing is left inside the competing folder')
       assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz'], 'the temp archive is removed')
@@ -364,7 +561,7 @@ for (const userland of ['host', 'busybox'] as const) {
 
   test(`compress (${userland}) without hard links claims the name with a placeholder and finishes`, async () => {
     await withTempDir(async (root) => {
-      const { status, stderr, work } = await runCompressRace(root, userland, { ln: 'return 1' })
+      const { status, stderr, work } = await runCompressRace(root, userland, NO_HARD_LINKS_SH)
       assert.equal(status, 0, `compress succeeds (stderr: ${stderr})`)
       const listing = spawnSync('tar', ['-tzf', join(work, 'out.tar.gz')], { encoding: 'utf8' })
       assert.equal(listing.stdout.trim(), 'data.txt', 'the placeholder was replaced by the real archive')
@@ -375,11 +572,107 @@ for (const userland of ['host', 'busybox'] as const) {
   test(`compress (${userland}) without hard links keeps a file that took the name before the placeholder`, async () => {
     await withTempDir(async (root) => {
       const { status, stderr, work } = await runCompressRace(root, userland, {
-        ln: 'printf competitor > "$OUT"; return 1'
+        link: 'printf competitor > "$OUT"; return 1',
+        ln: '[ "$1" = -s ] || { printf competitor > "$OUT"; return 1; }'
       })
       assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
       assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
       assert.equal(await readFile(join(work, 'out.tar.gz'), 'utf8'), 'competitor')
+    })
+  })
+}
+
+/** The competitor acts only on the symlink claim (`ln -s`); hard links stay unavailable. */
+const AT_CLAIM = (action: string): Competitor => ({
+  link: 'return 1',
+  ln: `if [ "$1" = -s ]; then ${action}; else return 1; fi`
+})
+
+for (const userland of ['host', 'busybox'] as const) {
+  if (userland === 'busybox' && !BUSYBOX) continue
+
+  test(`compress (${userland}) without hard links keeps a file that appears after the existence check`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, AT_CLAIM('printf competitor > "$OUT"'))
+      assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
+      assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
+      assert.equal(await readFile(join(work, 'out.tar.gz'), 'utf8'), 'competitor', 'the competing file is kept')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz'], 'the temp archive is removed')
+    })
+  })
+
+  test(`compress (${userland}) without hard links neither hangs on nor replaces a FIFO that appears after the check`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, AT_CLAIM('mkfifo "$OUT"'))
+      assert.equal(status, 1, `the command ends and reports the conflict (stderr: ${stderr})`)
+      assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
+      assert.ok((await lstat(join(work, 'out.tar.gz'))).isFIFO(), 'the FIFO is kept')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz'], 'the temp archive is removed')
+    })
+  })
+
+  test(`compress (${userland}) without hard links never moves the archive into a folder that replaced the claim`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        ...NO_HARD_LINKS_SH,
+        mv: 'rm -f "$OUT"; mkdir "$OUT"'
+      })
+      assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
+      assert.ok(stderr.includes('is a folder'), `stderr names the folder: ${stderr}`)
+      assert.deepEqual(await readdir(join(work, 'out.tar.gz')), [], 'nothing is moved into the folder')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz'], 'the temp archive is removed')
+    })
+  })
+
+  test(`compress (${userland}) without hard links leaves nothing under the name when the move is interrupted`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        ...NO_HARD_LINKS_SH,
+        mv: 'kill -TERM $$'
+      })
+      assert.notEqual(status, 0, `the interrupted command fails (stderr: ${stderr})`)
+      assert.deepEqual(await readdir(work), ['data.txt'], 'neither the claim nor the temp archive is left')
+    })
+  })
+
+  test(`compress (${userland}) without hard links reports a failed move and removes only its own claim`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        ...NO_HARD_LINKS_SH,
+        mv: 'echo "mv: simulated I/O error" >&2; return 1'
+      })
+      assert.equal(status, 1, `the failure is reported (stderr: ${stderr})`)
+      assert.ok(stderr.includes('simulated I/O error'), `the mv error is shown: ${stderr}`)
+      assert.deepEqual(await readdir(work), ['data.txt'], 'neither the claim nor the temp archive is left')
+    })
+  })
+
+  test(`compress (${userland}) without symlinks either keeps a file that appears right before the move`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        link: 'return 1',
+        ln: 'return 1',
+        mv: 'rm -f "$OUT"; printf competitor > "$OUT"'
+      })
+      assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
+      assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
+      assert.equal(await readFile(join(work, 'out.tar.gz'), 'utf8'), 'competitor', 'the competing file is kept')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz'], 'the temp archive is removed')
+    })
+  })
+
+  test(`compress (${userland}) leaves no link in a folder that takes the name and is moved away`, async () => {
+    await withTempDir(async (root) => {
+      // The folder appears right before the hard link and is moved away right after it
+      const moveAway = (tool: string) =>
+        `if [ "$1" != -s ] && [ ! -e "$OUT.moved" ]; then mkdir "$OUT"; command ${tool} "$@"; r=$?; command mv "$OUT" "$OUT.moved"; return $r; fi`
+      const { status, stderr, work } = await runCompressRace(root, userland, {
+        link: moveAway('link'),
+        ln: moveAway('ln')
+      })
+      assert.deepEqual(await readdir(join(work, 'out.tar.gz.moved')), [], 'nothing is left in the moved folder')
+      assert.equal(status, 0, `the archive is written under its free name (stderr: ${stderr})`)
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'out.tar.gz', 'out.tar.gz.moved'])
     })
   })
 }
@@ -389,7 +682,7 @@ for (const userland of ['host', 'busybox'] as const) {
 async function runGzKeepRace(
   root: string,
   userland: 'host' | 'busybox',
-  competitor: { ln?: string; mv?: string }
+  competitor: Competitor
 ): Promise<{ status: number | null; stderr: string; work: string }> {
   const work = join(root, 'work')
   await mkdir(work)
@@ -405,7 +698,7 @@ for (const userland of ['host', 'busybox'] as const) {
   test(`extract .gz keep (${userland}) keeps a file that appears while gzip runs and reports it`, async () => {
     await withTempDir(async (root) => {
       const create = '[ -e "$OUT" ] || printf competitor > "$OUT"'
-      const { status, stderr, work } = await runGzKeepRace(root, userland, { ln: create, mv: create })
+      const { status, stderr, work } = await runGzKeepRace(root, userland, { link: create, ln: create, mv: create })
       assert.equal(status, 1, `the lost race is reported, not silent (stderr: ${stderr})`)
       assert.ok(stderr.includes('already exists'), `stderr names the kept file: ${stderr}`)
       assert.equal(await readFile(join(work, 'data.txt'), 'utf8'), 'competitor', 'the existing file is kept')
@@ -415,10 +708,18 @@ for (const userland of ['host', 'busybox'] as const) {
 
   test(`extract .gz keep (${userland}) without hard links still writes the file`, async () => {
     await withTempDir(async (root) => {
-      const { status, stderr, work } = await runGzKeepRace(root, userland, { ln: 'return 1' })
+      const { status, stderr, work } = await runGzKeepRace(root, userland, NO_HARD_LINKS_SH)
       assert.equal(status, 0, `extract succeeds (stderr: ${stderr})`)
       assert.equal(await readFile(join(work, 'data.txt'), 'utf8'), 'extracted')
       assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'data.txt.gz'])
+    })
+  })
+
+  test(`extract .gz keep (${userland}) without hard links leaves no empty file when the move is interrupted`, async () => {
+    await withTempDir(async (root) => {
+      const { status, work } = await runGzKeepRace(root, userland, { ...NO_HARD_LINKS_SH, mv: 'kill -TERM $$' })
+      assert.notEqual(status, 0, 'the interrupted command fails')
+      assert.deepEqual(await readdir(work), ['data.txt.gz'], 'nothing is left under the name, so a later run extracts it')
     })
   })
 }
