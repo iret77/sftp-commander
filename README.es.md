@@ -24,6 +24,11 @@ SFTP Bridge, el plugin del que este es continuación, no se actualiza desde el 1
 
 ## Funciones
 
+- **Sigue tu workspace de Orca:** al cambiar de workspace en Orca, el panel salta al host y la carpeta de ese workspace: uno local en el panel izquierdo, uno en un host SSH o servidor Orca remoto en el derecho. La casilla «Seguir espacio de trabajo» de cada panel lo desactiva.
+- **Favoritos por host:** la estrella de la cabecera de cada panel muestra la carpeta del workspace activo, tus favoritos de ese host y tus sincronizaciones guardadas; «Añadir carpeta a favoritos» también está en el menú contextual.
+- **Sincronizar carpetas con vista previa:** «Sincronizar carpetas» compara las carpetas de ambos paneles por tamaño y fecha de modificación y muestra lo nuevo, lo cambiado y lo que solo está en el destino antes de transferir nada. Las transferencias usan la cola normal; borrar los archivos que solo están en el destino queda desactivado hasta que lo actives. Las sincronizaciones se pueden guardar y repetir desde los favoritos.
+- **Abrir terminal aquí:** abre un terminal en el workspace activo de Orca, por SSH directamente en la carpeta que estás viendo.
+- **Pasar a un agente:** inicia un agente de Orca en el workspace activo con una tarea sobre un archivo, con sus últimas líneas en la tarea, el archivo completo como copia local privada fuera del workspace o solo host y ruta.
 - **Local ⇄ Remoto y Remoto A ⇄ Remoto B (varias sesiones):**
   - Se abre por defecto como **`Local × Remoto`**; desde la cabecera de cualquier panel (`LOCAL ⌄` o `REMOTO ⌄`) cambias su origen a otro servidor y transfieres archivos directamente **entre dos servidores remotos** (SSH, servidor Orca remoto por VPN/túnel o manual, en ambos sentidos).
   - Las transferencias **Remoto ⇄ Remoto** pasan directamente por memoria (bloques de 64 KB), sin archivos temporales en el disco local, y mantienen **pausa/reanudación exacta**, **diff visual** y **copia de seguridad `.bak`**.
