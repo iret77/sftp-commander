@@ -73,6 +73,9 @@ export default {
   'worker.error.invalidFileName': 'Nombre de archivo no válido.',
   'worker.error.invalidNewName': 'Nombre nuevo no válido.',
   'worker.error.alreadyExists': '"{name}" ya existe. Elige otro nombre.',
+  'worker.error.renameStagingLeft':
+    '"{name}" se renombró, pero no se pudo quitar su segundo nombre temporal "{path}".',
+  'worker.error.noFreeStagingName': 'No se encontró ningún nombre temporal libre junto a "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" ya existe y otro programa volvió a crear "{source}" mientras tanto. No se reemplazó nada; el archivo que renombraste se conserva como "{kept}".',
   'worker.error.noFreeBackupName': 'No se encontró un nombre libre para la copia de seguridad de "{name}".',

@@ -12,7 +12,6 @@ import {
   realpath,
   rename,
   rm,
-  rmdir,
   stat,
   unlink,
   writeFile
@@ -164,43 +163,71 @@ export async function createFileLocal(parentPath: string, name: string, content 
 
 /** Test seam for the no-overwrite rename; production callers never pass it. */
 export interface RenameNoOverwriteHooks {
-  /** Runs right before the target name is claimed (for a file: after the source was detached). */
+  /** Runs right before the target name is claimed (hard-link path: after the source was staged). */
   beforeClaim?: () => Promise<void>
-  /** Runs after the target name was claimed and before the old name is let go. */
+  /** Hard-link path: runs after the target name was claimed and before the staging name is removed. */
   beforeRelease?: () => Promise<void>
-  /** Behaves as on a file system without hard links, so the placeholder path runs. */
+  /** Behaves as on a volume without hard links, so the plain check-then-rename path runs. */
   noHardLinks?: boolean
 }
 
-/** `link()` errors that mean "no hard link possible here", not "the rename would fail too". */
-const HARD_LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK', 'EINVAL'])
+/** `link()` errors that mean "no hard link possible on this volume". */
+const HARD_LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK', 'EINVAL', 'EXDEV'])
 
 /** Errors a rename returns when its target is taken (a non-empty folder, or a file vs. folder clash). */
 const TARGET_TAKEN = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'])
+
+const MAX_STAGING_ATTEMPTS = 16
 
 function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
 }
 
-/** A hidden, random name next to `path` that only this process uses. */
-function privateTempName(path: string): string {
-  return join(dirname(path), `.${basename(path).slice(0, 100)}.${randomBytes(8).toString('hex')}.sftp-commander-mv`)
+/**
+ * Reserves a short staging name (`.sftpc-<12 hex>`, independent of the source name, so a long valid
+ * name never becomes too long) next to `path` by creating it exclusively (O_EXCL), retrying on a
+ * collision. Returns null when the volume has no hard links (checked with a link of the reservation).
+ */
+async function reserveStagingName(path: string): Promise<string | null> {
+  for (let attempt = 0; attempt < MAX_STAGING_ATTEMPTS; attempt++) {
+    const staging = join(dirname(path), `.sftpc-${randomBytes(6).toString('hex')}`)
+    try {
+      await (await open(staging, 'wx', 0o600)).close()
+    } catch (err) {
+      if (errorCode(err) === 'EEXIST') continue
+      throw err
+    }
+    const probe = `${staging}-l`
+    try {
+      await link(staging, probe)
+    } catch (err) {
+      await unlink(staging).catch(() => undefined)
+      const code = errorCode(err)
+      if (code && HARD_LINK_UNSUPPORTED.has(code)) return null
+      if (code === 'EEXIST') continue
+      throw err
+    }
+    await unlink(probe)
+    return staging
+  }
+  throw new Error(t('worker.error.noFreeStagingName', { name: basename(path) }))
 }
 
 /**
  * Renames without replacing an existing entry (fs.rename would replace it silently), and without
- * ever deleting what another process writes under the old or the new name meanwhile. A target that
- * is the source itself (a case-only rename on a case-insensitive file system, or a hard link) is allowed.
+ * deleting what another process writes under the old or the new name meanwhile. A target that is the
+ * source itself (a case-only rename on a case-insensitive file system, or a hard link) is allowed.
  *
- * Node exposes no `renameat2(RENAME_NOREPLACE)`, so the target name is claimed with an operation the
- * OS refuses atomically when the name is taken, and a lost race surfaces as AlreadyExistsError:
- * - file or symlink: `rename()` to a private temp name first (atomic; takes the entry that is under
- *   the old name right now, like a plain rename), then `moveNoReplace` to the new name. Unlinking
- *   the old name after a `link()` instead would delete a version an editor saved there meanwhile.
- *   On a conflict the entry goes back to the old name the same way; if another program created the
- *   old name again meanwhile, it stays under the temp name and the error names it.
- * - folder: an exclusive `mkdir()` placeholder, then `rename()`, which replaces only an empty folder.
- * - folder on Windows: plain `rename()` after a check (see `renameWindowsFolder`).
+ * Node exposes no `renameat2(RENAME_NOREPLACE)`. Where the volume has hard links, a file or symlink
+ * is renamed to a reserved staging name first (atomic; takes whatever is under the old name right
+ * now, like a plain rename), then hard-linked to the new name (`link()` fails atomically on a taken
+ * name), then the staging name is removed. On a taken name it is linked back to the old name the same
+ * way; a lost race surfaces as AlreadyExistsError.
+ *
+ * Folders, volumes without hard links, and symlinks outside Linux (where `link()` may follow them)
+ * keep the plain behaviour: check that the new name is free, then `rename()`. Remaining window: an
+ * entry created under the new name between the check and the rename is replaced if it is a file, or
+ * an empty folder when a folder is renamed. Nothing else closes it without renameat2.
  */
 export async function renameLocalNoOverwrite(
   oldPath: string,
@@ -208,162 +235,71 @@ export async function renameLocalNoOverwrite(
   hooks: RenameNoOverwriteHooks = {}
 ): Promise<void> {
   const source = await lstat(oldPath, { bigint: true })
-  if (source.isDirectory()) {
-    await hooks.beforeClaim?.()
-    if (process.platform === 'win32') return renameWindowsFolder(oldPath, newPath, source)
-    return renameFolderOverPlaceholder(oldPath, newPath, source)
-  }
-  // link() does not follow a symlink on Linux; other systems may, so a symlink takes the placeholder path.
-  const useLink = !hooks.noHardLinks && (!source.isSymbolicLink() || process.platform === 'linux')
-  const temp = privateTempName(oldPath)
-  // The random temp name is not claimed exclusively: only a process guessing it could lose an entry here.
-  await rename(oldPath, temp)
-  let outcome: 'moved' | 'taken'
+  const linkable =
+    !hooks.noHardLinks && !source.isDirectory() && (!source.isSymbolicLink() || process.platform === 'linux')
+  const staging = linkable ? await reserveStagingName(oldPath) : null
+  if (!staging) return renameCheckThenAct(oldPath, newPath, source, hooks)
+
   try {
-    await hooks.beforeClaim?.()
-    outcome = await moveNoReplace(temp, newPath, useLink, hooks.beforeRelease)
+    await rename(oldPath, staging)
   } catch (err) {
-    await putBack(temp, oldPath, newPath, useLink)
+    await unlink(staging).catch(() => undefined)
     throw err
   }
-  if (outcome === 'moved') return
-  const existing = await lstatIfExists(newPath).catch(() => null)
-  const moved = await lstat(temp, { bigint: true })
-  await putBack(temp, oldPath, newPath, useLink)
-  // The new name is another hard link of the same file: as with rename(), nothing to do.
-  if (existing && sameEntry(existing, moved)) return
-  throw new AlreadyExistsError(newPath, basename(newPath))
-}
-
-/** Moves the detached entry back to its old name without replacing anything created there meanwhile. */
-async function putBack(temp: string, oldPath: string, newPath: string, useLink: boolean): Promise<void> {
-  if ((await moveNoReplace(temp, oldPath, useLink)) === 'moved') return
-  throw new Error(
-    t('worker.error.renameSourceReplaced', { name: basename(newPath), source: basename(oldPath), kept: basename(temp) })
-  )
-}
-
-/**
- * Moves the private temp entry `from` to `to` unless `to` is taken ('taken'; `from` stays).
- * - With hard links: `link()` (fails atomically on a taken name), then `unlink()` of the private
- *   name. Should that unlink fail, the file keeps a second, hidden name; nothing is deleted.
- * - Without (FAT, some network or FUSE mounts, protected_hardlinks, symlinks outside Linux): an
- *   exclusive (O_EXCL) empty placeholder, then `rename()` over it. Remaining window: a process that
- *   deletes this placeholder and creates its own entry under the name between the two steps has that
- *   entry replaced. No atomic primitive closes it without hard links.
- */
-async function moveNoReplace(
-  from: string,
-  to: string,
-  useLink: boolean,
-  beforeRelease?: () => Promise<void>
-): Promise<'moved' | 'taken'> {
-  if (useLink) {
+  let claimError: unknown
+  try {
+    await hooks.beforeClaim?.()
+    await link(staging, newPath)
+  } catch (err) {
+    claimError = err
+  }
+  if (claimError === undefined) {
+    await hooks.beforeRelease?.()
     try {
-      await link(from, to)
+      await unlink(staging)
     } catch (err) {
-      const code = errorCode(err)
-      if (code === 'EEXIST') return 'taken'
-      if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
-      return moveOverPlaceholder(from, to, beforeRelease)
+      throw new Error(t('worker.error.renameStagingLeft', { name: basename(newPath), path: staging }), { cause: err })
     }
-    await beforeRelease?.()
-    await unlink(from).catch(() => undefined)
-    return 'moved'
-  }
-  return moveOverPlaceholder(from, to, beforeRelease)
-}
-
-async function moveOverPlaceholder(
-  from: string,
-  to: string,
-  beforeRelease?: () => Promise<void>
-): Promise<'moved' | 'taken'> {
-  let placeholder: BigIntStats
-  try {
-    const fh = await open(to, 'wx', 0o600)
-    try {
-      placeholder = await fh.stat({ bigint: true })
-    } finally {
-      await fh.close()
-    }
-  } catch (err) {
-    if (errorCode(err) === 'EEXIST') return 'taken'
-    throw err
-  }
-  await beforeRelease?.()
-  try {
-    await rename(from, to)
-  } catch (err) {
-    await removeOwnPlaceholder(to, placeholder)
-    if (TARGET_TAKEN.has(errorCode(err) ?? '')) return 'taken'
-    throw err
-  }
-  return 'moved'
-}
-
-/**
- * Removes the empty placeholder this process created under `path`, but nothing another process put
- * there: the entry is first renamed to a private name (atomic), and only deleted when it is still the
- * placeholder; anything else goes back without replacing, or stays under the private name.
- */
-async function removeOwnPlaceholder(path: string, placeholder: BigIntStats): Promise<void> {
-  const aside = privateTempName(path)
-  try {
-    await rename(path, aside)
-  } catch {
     return
   }
-  const current = await lstat(aside, { bigint: true }).catch(() => null)
-  if (current && sameEntry(current, placeholder) && current.size === 0n) {
-    await unlink(aside).catch(() => undefined)
-    return
+
+  let reported = claimError
+  if (errorCode(claimError) === 'EEXIST') {
+    const existing = await lstatIfExists(newPath).catch(() => null)
+    const staged = await lstat(staging, { bigint: true }).catch(() => null)
+    // The new name is another hard link of the same file: as with rename(), nothing to do.
+    const same = existing !== null && staged !== null && sameEntry(existing, staged)
+    reported = same ? null : new AlreadyExistsError(newPath, basename(newPath))
   }
-  await moveNoReplace(aside, path, true).catch(() => undefined)
+  try {
+    await link(staging, oldPath)
+  } catch (err) {
+    throw new Error(
+      t('worker.error.renameSourceReplaced', { name: basename(newPath), source: basename(oldPath), kept: staging }),
+      { cause: reported ?? err }
+    )
+  }
+  await unlink(staging).catch((err) => {
+    throw new Error(t('worker.error.renameStagingLeft', { name: basename(oldPath), path: staging }), { cause: err })
+  })
+  if (reported) throw reported
 }
 
-/** The target name exists: allowed only when it is the source itself, else a conflict. */
-async function renameOntoExisting(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
+/** The 0.5.1 behaviour: refuse a taken name, then rename (see the window described above). */
+async function renameCheckThenAct(
+  oldPath: string,
+  newPath: string,
+  source: BigIntStats,
+  hooks: RenameNoOverwriteHooks
+): Promise<void> {
+  await hooks.beforeClaim?.()
   const existing = await lstatIfExists(newPath)
-  if (!existing || !sameEntry(source, existing)) throw new AlreadyExistsError(newPath, basename(newPath))
-  await rename(oldPath, newPath)
-}
-
-/**
- * Claims the name with an exclusive empty folder, then renames the folder over it: a folder rename
- * replaces an empty folder, but fails on a file or a non-empty folder. Remaining window: a process
- * that removes this placeholder and creates its own empty folder under the name between the two
- * steps has that empty folder replaced; nothing with content can be lost.
- */
-async function renameFolderOverPlaceholder(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
-  try {
-    await mkdir(newPath)
-  } catch (err) {
-    if (errorCode(err) === 'EEXIST') return renameOntoExisting(oldPath, newPath, source)
-    throw err
-  }
+  if (existing && !sameEntry(source, existing)) throw new AlreadyExistsError(newPath, basename(newPath))
   try {
     await rename(oldPath, newPath)
   } catch (err) {
-    // rmdir removes the placeholder only while it is still empty
-    await rmdir(newPath).catch(() => undefined)
-    if (TARGET_TAKEN.has(errorCode(err) ?? '')) throw new AlreadyExistsError(newPath, basename(newPath))
-    throw err
-  }
-}
-
-/**
- * Windows: a folder rename onto an existing folder fails instead of replacing it, so the placeholder
- * would block the rename. Remaining window (unverified on Windows): an entry created between the
- * check and `rename()`; the OS is expected to refuse it rather than replace it.
- */
-async function renameWindowsFolder(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
-  if (await lstatIfExists(newPath)) return renameOntoExisting(oldPath, newPath, source)
-  try {
-    await rename(oldPath, newPath)
-  } catch (err) {
-    if (TARGET_TAKEN.has(errorCode(err) ?? '') || errorCode(err) === 'EPERM') {
-      if (await lstatIfExists(newPath)) throw new AlreadyExistsError(newPath, basename(newPath))
+    if (TARGET_TAKEN.has(errorCode(err) ?? '') && (await lstatIfExists(newPath).catch(() => null))) {
+      throw new AlreadyExistsError(newPath, basename(newPath))
     }
     throw err
   }

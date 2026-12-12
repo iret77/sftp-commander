@@ -29,10 +29,10 @@ async function expectAlreadyExists(promise: Promise<unknown>, what: string): Pro
 
 // ---- Local rename: a competitor claims the target name after the source was inspected ----
 
-for (const variant of [
-  { label: 'hard link', hooks: {} },
-  { label: 'placeholder (no hard links)', hooks: { noHardLinks: true } }
-] as Array<{ label: string; hooks: RenameNoOverwriteHooks }>) {
+const HARD_LINK = { label: 'hard link', hooks: {} as RenameNoOverwriteHooks }
+const NO_HARD_LINKS = { label: 'no hard links', hooks: { noHardLinks: true } as RenameNoOverwriteHooks }
+
+for (const variant of [HARD_LINK]) {
   test(`local rename (${variant.label}) refuses a file that appears at the target before the rename`, async () => {
     await withTempDir(async (dir) => {
       const from = join(dir, 'a.txt')
@@ -48,6 +48,9 @@ for (const variant of [
     })
   })
 
+}
+
+for (const variant of [HARD_LINK, NO_HARD_LINKS]) {
   test(`local rename (${variant.label}) moves a file and keeps its inode`, async () => {
     await withTempDir(async (dir) => {
       const from = join(dir, 'a.txt')
@@ -65,10 +68,7 @@ for (const variant of [
   })
 }
 
-for (const variant of [
-  { label: 'hard link', hooks: {} },
-  { label: 'placeholder (no hard links)', hooks: { noHardLinks: true } }
-] as Array<{ label: string; hooks: RenameNoOverwriteHooks }>) {
+for (const variant of [HARD_LINK]) {
   test(`local rename (${variant.label}) never deletes a version an editor saves at the source meanwhile`, async () => {
     await withTempDir(async (dir) => {
       const from = join(dir, 'a.txt')
@@ -111,6 +111,60 @@ for (const variant of [
     })
   })
 }
+
+test('local rename (hard link) handles a long name whose staging variant would exceed 255 bytes', async () => {
+  await withTempDir(async (dir) => {
+    // 83 x "€" (3 bytes each) + ".t" = 251 bytes, valid on a 255-byte name limit
+    const from = join(dir, `${'€'.repeat(83)}.t`)
+    const to = join(dir, `${'€'.repeat(83)}.u`)
+    await writeFile(from, 'long')
+    await renameLocalNoOverwrite(from, to)
+    assert.equal(await readFile(to, 'utf8'), 'long')
+    assert.deepEqual(await readdir(dir), [`${'€'.repeat(83)}.u`], 'no staging name is left')
+  })
+})
+
+test('local rename without hard links behaves like 0.5.1: source stays in place, a free name is renamed to', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    const before = await lstat(from)
+    let seen: string[] = []
+    await renameLocalNoOverwrite(from, to, {
+      noHardLinks: true,
+      beforeClaim: async () => {
+        seen = (await readdir(dir)).sort()
+      }
+    })
+    assert.deepEqual(seen, ['a.txt'], 'nothing is moved away or published before the rename')
+    assert.equal((await lstat(to)).ino, before.ino)
+    assert.deepEqual(await readdir(dir), ['b.txt'])
+  })
+})
+
+test('local rename without hard links behaves like 0.5.1: an existing target is refused untouched', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    await writeFile(to, 'theirs')
+    let seen: string[] = []
+    await expectAlreadyExists(
+      renameLocalNoOverwrite(from, to, {
+        noHardLinks: true,
+        beforeClaim: async () => {
+          seen = (await readdir(dir)).sort()
+        }
+      }),
+      'no hard links'
+    )
+    assert.deepEqual(seen, ['a.txt', 'b.txt'], 'the source is never moved away from its name')
+    assert.equal(await readFile(from, 'utf8'), 'mine')
+    assert.equal(await readFile(to, 'utf8'), 'theirs')
+    assert.deepEqual((await readdir(dir)).sort(), ['a.txt', 'b.txt'])
+  })
+})
 
 test('local rename of a folder refuses an empty folder that appears at the target', async () => {
   await withTempDir(async (dir) => {
