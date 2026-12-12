@@ -1,6 +1,6 @@
 {
   "name": "sftp-commander",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "author": "Christian Wendler <https://github.com/iret77>",
   "homepage": "https://github.com/iret77/sftp-commander#readme",
   "repository": {
@@ -9,7 +9,7 @@
   },
   "private": true,
   "type": "module",
-  "description": "SFTP Commander plugin for Orca IDE (based on SFTP Bridge by Hygor Fragas)",
+  "description": "SFTP file manager plugin for Orca IDE, a maintained continuation of SFTP Bridge by Hygor Fragas",
   "license": "MIT",
   "scripts": {
     "build": "node scripts/build.mjs",
