@@ -23,6 +23,7 @@ import type {
   TransferSnapshot,
   WorkspaceHint
 } from './shared/types.ts'
+import type { SyncEndpoint, SyncJobState, SyncPair } from './shared/sync-types.ts'
 
 export {}
 
@@ -315,6 +316,42 @@ declare module 'orca' {
     'bookmarks.toggle': {
       input: { side: Side; path: string; label: string; hostId?: string }
       output: { bookmarks: BookmarkEntry[] }
+    }
+
+    // Folder sync (compare two folders, preview, apply through the transfer queue)
+    /** Starts comparing; answers at once with a job id. Poll `sync.status` for progress and the preview. */
+    'sync.preview': {
+      input: { source: SyncEndpoint; target: SyncEndpoint; excludes: string[] }
+      output: { jobId: string }
+    }
+    /** A sync job's current state; answers at once. A preview job nobody polls for 30 s is cancelled. */
+    'sync.status': {
+      input: { jobId: string }
+      output: SyncJobState
+    }
+    'sync.cancel': {
+      input: { jobId: string }
+      output: { found: boolean }
+    }
+    /**
+     * Enqueues the preview's transfers at once. With `deleteTargetOnly`, the returned job deletes the
+     * target-only entries after every transfer of this sync has completed (none if one fails).
+     */
+    'sync.apply': {
+      input: { previewId: string; backupBeforeOverwrite: boolean; deleteTargetOnly: boolean }
+      output: { jobId: string; enqueued: number; deleting: number; snapshot: TransferSnapshot }
+    }
+    'sync.pairs.list': {
+      output: { pairs: SyncPair[] }
+    }
+    /** Saves a pair; the same folders and direction update the existing pair. */
+    'sync.pairs.save': {
+      input: { pair: Omit<SyncPair, 'id' | 'label'> & { id?: string; label?: string } }
+      output: { pair: SyncPair; pairs: SyncPair[] }
+    }
+    'sync.pairs.delete': {
+      input: { id: string }
+      output: { pairs: SyncPair[] }
     }
   }
 

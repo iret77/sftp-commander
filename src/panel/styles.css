@@ -2323,3 +2323,188 @@ textarea {
   gap: 4px;
   flex-shrink: 0;
 }
+
+/* Folder sync: top bar button and preview dialog */
+.sync-open-btn {
+  height: 26px;
+  padding: 0 9px;
+  margin-right: 3px;
+  font-weight: 600;
+}
+.modal-card.sync-dialog {
+  max-width: 700px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.sync-dialog > * {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.sync-dialog > *:last-child {
+  border-bottom: 0;
+}
+.sync-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 13px;
+}
+.sync-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg);
+}
+.sync-route > span:not(.sync-route-arrow) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-route-arrow {
+  color: color-mix(in srgb, var(--primary) 70%, var(--fg));
+  flex: none;
+}
+.sync-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+@media (max-width: 520px) {
+  .sync-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sync-options .field select,
+.sync-options .field input {
+  height: 28px;
+  font-size: 12px;
+}
+.sync-danger input[type='checkbox'] {
+  accent-color: var(--danger);
+}
+.sync-danger.on {
+  color: color-mix(in srgb, var(--danger) 70%, var(--fg));
+}
+.sync-summary,
+.sync-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sync-summary-spacer {
+  flex: 1;
+}
+.sync-basis,
+.sync-scanning {
+  color: var(--muted-fg);
+  font-size: 11.5px;
+}
+.sync-scanning {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.sync-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--secondary);
+  color: var(--fg);
+}
+.sync-chip.new {
+  background: color-mix(in srgb, var(--success) 26%, transparent);
+  color: color-mix(in srgb, var(--success) 45%, #fff);
+}
+.sync-chip.changed {
+  background: color-mix(in srgb, var(--warning) 26%, transparent);
+  color: color-mix(in srgb, var(--warning) 45%, #fff);
+}
+.sync-chip.deleted {
+  background: color-mix(in srgb, var(--danger) 26%, transparent);
+  color: color-mix(in srgb, var(--danger) 40%, #fff);
+}
+.sync-chip.muted {
+  color: var(--muted-fg);
+}
+.sync-dialog > .sync-changes {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  max-height: 250px;
+  min-height: 60px;
+  overflow: auto;
+}
+.sync-change {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.sync-change:hover {
+  background: var(--accent);
+}
+.sync-change-kind {
+  flex: none;
+  width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-change-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.sync-change-detail {
+  flex: none;
+  color: var(--muted-fg);
+}
+.sync-change-new .sync-change-kind {
+  color: color-mix(in srgb, var(--success) 45%, #fff);
+}
+.sync-change-changed .sync-change-kind {
+  color: color-mix(in srgb, var(--warning) 45%, #fff);
+}
+.sync-change-stays .sync-change-kind,
+.sync-change-stays .sync-change-path {
+  color: var(--muted-fg);
+}
+.sync-change-deleted .sync-change-kind {
+  color: color-mix(in srgb, var(--danger) 55%, #fff);
+}
+.sync-change-deleted .sync-change-path {
+  text-decoration: line-through;
+}
+.sync-more,
+.sync-empty {
+  padding: 6px 8px;
+  color: var(--muted-fg);
+  font-size: 12px;
+}
+.sync-error,
+.sync-apply-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  color: var(--danger);
+  font-size: 12px;
+}
+.sync-dialog > .sync-apply-error {
+  padding: 8px 14px;
+}
+.sync-foot .btn {
+  height: 32px;
+  padding: 0 14px;
+}
