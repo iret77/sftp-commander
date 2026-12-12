@@ -1,5 +1,5 @@
 import './helpers/isolated-home.ts'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -76,10 +76,10 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
     // Same size, target newer (a copy made by the queue): equal
     await put(src, 'copied.txt', 'abc', BASE_SEC)
     await put(dst, 'copied.txt', 'abc', BASE_SEC + 600)
-    // A new folder without excluded entries is one queue entry
+    // A new folder is one queue entry that names exactly its compared entries
     await put(src, 'fresh/a.txt', 'a')
     await put(src, 'fresh/deep/b.txt', 'bb')
-    // A new folder with an excluded entry below: its files are queued one by one
+    // A new folder with an excluded entry below: the entry is not part of its queue entry
     await put(src, 'mixed/keep.txt', 'k')
     await put(src, 'mixed/.DS_Store', 'x')
     await put(src, 'node_modules/pkg/index.js', 'module')
@@ -113,12 +113,21 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
       .sort()
     assert.deepEqual(transfers, [
       `dir ${join(src, 'fresh')} -> ${join(dst, 'fresh')}`,
-      `file ${join(src, 'mixed', 'keep.txt')} -> ${join(dst, 'mixed', 'keep.txt')}`,
+      `dir ${join(src, 'mixed')} -> ${join(dst, 'mixed')}`,
       `file ${join(src, 'newer.txt')} -> ${join(dst, 'newer.txt')}`,
       `file ${join(src, 'size.txt')} -> ${join(dst, 'size.txt')}`
     ])
-    // A target-only folder with an excluded entry below is never deleted as a whole
-    assert.deepEqual(plan.deletes.sort(), [join(dst, 'keepdir', 'stale.txt'), join(dst, 'old.html'), join(dst, 'olddir')])
+    const entriesOf = (name: string) => plan.transfers.find((i) => i.name === name)?.entries
+    assert.deepEqual(entriesOf('fresh'), { files: ['a.txt', 'deep/b.txt'], dirs: [] })
+    assert.deepEqual(entriesOf('mixed'), { files: ['keep.txt'], dirs: [] })
+    // Target-only entries: files one by one, then folders (removed only when empty afterwards)
+    assert.deepEqual(plan.deletes, [
+      { path: join(dst, 'keepdir', 'stale.txt'), isDirectory: false },
+      { path: join(dst, 'old.html'), isDirectory: false },
+      { path: join(dst, 'olddir', 'z.txt'), isDirectory: false },
+      { path: join(dst, 'keepdir'), isDirectory: true },
+      { path: join(dst, 'olddir'), isDirectory: true }
+    ])
 
     // A missing target folder is an empty one
     const toMissing = await planFor(src, join(root, 'missing'), ['.git', 'node_modules', '.DS_Store'])
@@ -185,7 +194,8 @@ test('sync: preview over SFTP, apply enqueues the transfers, deletes only with t
       })
       assert.equal(kept.enqueued, 2)
       assert.equal(kept.deleting, 0)
-      const mine = kept.snapshot.items
+      assert.deepEqual(Object.keys(kept).sort(), ['deleting', 'enqueued', 'jobId'], 'the reply carries no queue snapshot')
+      const mine = (await worker.request('transfers.list')).snapshot.items
         .filter((i) => i.direction === 'download')
         .map((i) => `${i.isDirectory ? 'dir' : 'file'} ${i.sourcePath} -> ${i.targetPath}`)
         .sort()
@@ -365,3 +375,203 @@ async function waitForQueue(worker: Worker, timeoutMs = 20_000): Promise<void> {
     await new Promise((r) => setTimeout(r, 25))
   }
 }
+
+async function exists(p: string): Promise<boolean> {
+  return lstat(p).then(
+    () => true,
+    () => false
+  )
+}
+
+test('sync: a new folder copies exactly the previewed entries, never an excluded or later entry', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-newdir-'))
+  try {
+    const src = join(root, 'server')
+    const dst = join(root, 'local')
+    await put(src, 'app/a.txt', 'A')
+    await put(src, 'app/deep/b.txt', 'B')
+    await mkdir(join(src, 'app', 'empty'), { recursive: true })
+    await put(src, 'lib/keep.txt', 'K')
+    await put(src, 'lib/.git/HEAD', 'excluded')
+    await mkdir(dst, { recursive: true })
+    await withRemote(false, root, async (worker, remote) => {
+      const preview = await previewOf(worker, {
+        source: { side: 'remote', hostId: remote.hostId, path: src },
+        target: { side: 'local', path: dst },
+        excludes: ['.git', 'node_modules']
+      })
+      assert.deepEqual(
+        preview.changes.map((c) => c.relPath).sort(),
+        ['app/a.txt', 'app/deep/b.txt', 'app/empty', 'lib/keep.txt']
+      )
+      // Appear after the comparison: the preview never showed them
+      await put(src, 'app/node_modules/pkg/index.js', 'excluded and unseen')
+      await put(src, 'app/late.txt', 'unseen')
+      await put(src, 'app/empty/late.txt', 'unseen')
+      const applied = await worker.request('sync.apply', {
+        previewId: preview.previewId,
+        backupBeforeOverwrite: false,
+        deleteTargetOnly: false
+      })
+      assert.equal(applied.enqueued, 2)
+      await waitForQueue(worker)
+      assert.equal(await readFile(join(dst, 'app', 'a.txt'), 'utf8'), 'A')
+      assert.equal(await readFile(join(dst, 'app', 'deep', 'b.txt'), 'utf8'), 'B')
+      assert.equal(await exists(join(dst, 'app', 'node_modules')), false, 'an unseen excluded entry is never copied')
+      assert.equal(await exists(join(dst, 'app', 'late.txt')), false, 'an entry the preview did not show is never copied')
+      assert.equal(await exists(join(dst, 'lib', '.git')), false, 'an excluded entry is never copied')
+      assert.deepEqual(await readdir(join(dst, 'app', 'empty')), [], 'the empty folder is created, empty')
+      assert.equal(await readFile(join(dst, 'lib', 'keep.txt'), 'utf8'), 'K')
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sync: a target-only folder loses only its previewed files; folders go only when empty', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-deldir-'))
+  try {
+    const src = join(root, 'server')
+    const dst = join(root, 'local')
+    const outside = join(root, 'outside')
+    await put(src, 'same.txt', 'same')
+    await put(dst, 'same.txt', 'same')
+    await put(dst, 'old/a.txt', 'a')
+    await put(dst, 'old/deep/b.txt', 'b')
+    await put(dst, 'gone/sub/c.txt', 'c')
+    await put(dst, 'linked/f.txt', 'f')
+    await put(outside, 'precious.txt', 'must survive')
+    await symlink(outside, join(dst, 'linked', 'out'))
+    await withRemote(false, root, async (worker, remote) => {
+      const preview = await previewOf(worker, {
+        source: { side: 'remote', hostId: remote.hostId, path: src },
+        target: { side: 'local', path: dst },
+        excludes: ['.git']
+      })
+      assert.deepEqual(
+        preview.changes.filter((c) => c.kind === 'targetOnly').map((c) => c.relPath).sort(),
+        ['gone/sub/c.txt', 'linked/f.txt', 'old/a.txt', 'old/deep/b.txt']
+      )
+      // Appear after the comparison: an excluded entry and one the preview never showed
+      await put(dst, 'old/.git/config', 'excluded')
+      await put(dst, 'old/deep/unseen.txt', 'unseen')
+      const applied = await worker.request('sync.apply', {
+        previewId: preview.previewId,
+        backupBeforeOverwrite: false,
+        deleteTargetOnly: true
+      })
+      const state = await waitJob(worker, applied.jobId)
+      assert.equal(state.status, 'done')
+      assert.equal(await exists(join(dst, 'old', 'a.txt')), false)
+      assert.equal(await exists(join(dst, 'old', 'deep', 'b.txt')), false)
+      assert.equal(await readFile(join(dst, 'old', '.git', 'config'), 'utf8'), 'excluded')
+      assert.equal(await readFile(join(dst, 'old', 'deep', 'unseen.txt'), 'utf8'), 'unseen')
+      assert.equal(await exists(join(dst, 'gone')), false, 'a folder left empty is removed')
+      assert.equal(await exists(join(dst, 'linked', 'f.txt')), false)
+      assert.ok(await exists(join(dst, 'linked', 'out')), 'a symlink inside keeps its folder')
+      assert.equal(await readFile(join(outside, 'precious.txt'), 'utf8'), 'must survive')
+      assert.equal(await readFile(join(dst, 'same.txt'), 'utf8'), 'same')
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sync: an entry the scan cannot read fails the preview instead of authorizing deletions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-strict-'))
+  const locked = join(root, 'local', 'sub')
+  try {
+    const src = join(root, 'local')
+    const dst = join(root, 'server')
+    await put(src, 'sub/f.txt', 'source copy')
+    await put(dst, 'sub/f.txt', 'target copy')
+    // Readable but not searchable: readdir lists f.txt, its lstat fails (EACCES)
+    await chmod(locked, 0o444)
+    await withRemote(false, root, async (worker, remote) => {
+      const { jobId } = await worker.request('sync.preview', {
+        source: { side: 'local', path: src },
+        target: { side: 'remote', hostId: remote.hostId, path: dst },
+        excludes: []
+      })
+      const state = await waitJob(worker, jobId)
+      assert.equal(state.status, 'failed', `an incomplete scan must not produce a preview: ${JSON.stringify(state)}`)
+      if (state.status === 'failed') assert.match(state.error, /Cannot read .*f\.txt/)
+    })
+  } finally {
+    await chmod(locked, 0o755).catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sync: a target-only name that differs only in case from another name is never deleted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-case-'))
+  try {
+    const src = join(root, 'server')
+    const dst = join(root, 'local')
+    await put(src, 'README.md', 'copied')
+    await put(dst, 'readme.md', 'would be the copied file on a case-insensitive target')
+    await put(src, 'docs/y.txt', 'y')
+    await put(dst, 'Docs/x.txt', 'x')
+    await put(dst, 'stale.txt', 'stale')
+    await withRemote(false, root, async (worker, remote) => {
+      const preview = await previewOf(worker, {
+        source: { side: 'remote', hostId: remote.hostId, path: src },
+        target: { side: 'local', path: dst },
+        excludes: []
+      })
+      assert.deepEqual(preview.counts, { new: 2, changed: 0, targetOnly: 1, equal: 0, skipped: 2 })
+      assert.deepEqual(
+        preview.changes.filter((c) => c.kind === 'skipped').map((c) => `${c.relPath} ${c.skipReason}`).sort(),
+        ['Docs caseCollision', 'readme.md caseCollision']
+      )
+      const applied = await worker.request('sync.apply', {
+        previewId: preview.previewId,
+        backupBeforeOverwrite: false,
+        deleteTargetOnly: true
+      })
+      assert.equal(applied.deleting, 1)
+      assert.deepEqual(await waitJob(worker, applied.jobId), { status: 'done', deleted: 1 })
+      assert.equal(await readFile(join(dst, 'README.md'), 'utf8'), 'copied')
+      assert.ok(await exists(join(dst, 'readme.md')), 'the colliding name is not deleted')
+      assert.ok(await exists(join(dst, 'Docs', 'x.txt')), 'the colliding folder is not deleted')
+      assert.equal(await exists(join(dst, 'stale.txt')), false)
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sync: preview rows and the apply reply stay far below the 1 MiB panel reply limit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-size-'))
+  try {
+    const src = join(root, 'local')
+    // Long relative paths: 500 rows of ~2.6 KB would be over 1 MiB
+    const deep = join(src, ...Array.from({ length: 12 }, (_, i) => `${String(i).padStart(2, '0')}${'d'.repeat(190)}`))
+    await mkdir(deep, { recursive: true })
+    await Promise.all(Array.from({ length: 600 }, (_, i) => writeFile(join(deep, `${String(i).padStart(4, '0')}${'f'.repeat(190)}`), 'x')))
+    await withRemote(false, root, async (worker, remote) => {
+      const { jobId } = await worker.request('sync.preview', {
+        source: { side: 'local', path: src },
+        target: { side: 'remote', hostId: remote.hostId, path: join(root, 'missing-target') },
+        excludes: []
+      })
+      const state = await waitJob(worker, jobId)
+      assert.equal(state.status, 'done')
+      if (state.status !== 'done' || !state.preview) return
+      assert.equal(state.preview.totalChanges, 600)
+      const replyBytes = Buffer.byteLength(JSON.stringify(state))
+      assert.ok(replyBytes <= 512 * 1024, `preview reply of ${replyBytes} bytes`)
+      assert.ok(state.preview.changes.length > 0 && state.preview.changes.length < 600)
+
+      const applied = await worker.request('sync.apply', {
+        previewId: state.preview.previewId,
+        backupBeforeOverwrite: false,
+        deleteTargetOnly: false
+      })
+      assert.deepEqual(Object.keys(applied).sort(), ['deleting', 'enqueued', 'jobId'])
+      assert.ok(Buffer.byteLength(JSON.stringify(applied)) < 1024)
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

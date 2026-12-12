@@ -340,7 +340,7 @@ declare module 'orca' {
      */
     'sync.apply': {
       input: { previewId: string; backupBeforeOverwrite: boolean; deleteTargetOnly: boolean }
-      output: { jobId: string; enqueued: number; deleting: number; snapshot: TransferSnapshot }
+      output: { jobId: string; enqueued: number; deleting: number }
     }
     'sync.pairs.list': {
       output: { pairs: SyncPair[] }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { rmdir, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import type { JsonValue, PanelRequestContext } from 'orca/worker'
 import '../protocol.ts'
@@ -15,7 +15,7 @@ import type {
   SyncPreview
 } from '../shared/sync-types.ts'
 import type { FileEntry, HostProfile, Side, TransferDirection, TransferItem } from '../shared/types.ts'
-import { deleteLocal, listLocalDir } from './local-fs.ts'
+import { listLocalDir } from './local-fs.ts'
 import type { EnqueueTransferItemInput, TransferManager } from './transfer-manager.ts'
 import type { RemoteTransport } from './transport-types.ts'
 
@@ -25,6 +25,8 @@ export const MTIME_TOLERANCE_MS = 2000
 export const MAX_SYNC_ENTRIES = 200_000
 /** At most this many changes travel to the panel; the counts cover all of them. */
 export const MAX_PREVIEW_CHANGES = 500
+/** The serialized changes sent to the panel stay below this, far under Orca's 1 MiB reply limit. */
+export const MAX_PREVIEW_BYTES = 256 * 1024
 export const DEFAULT_SYNC_EXCLUDES = ['.git', 'node_modules', '.DS_Store']
 /** A preview job nobody polls for this long (the panel closed) is cancelled. */
 const UNATTENDED_PREVIEW_MS = 30_000
@@ -104,7 +106,8 @@ export interface DirLister {
 export function localLister(): DirLister {
   return {
     side: 'local',
-    list: (p) => listLocalDir(p),
+    // Strict: an entry that cannot be read fails the comparison instead of looking absent
+    list: (p) => listLocalDir(p, { strict: true }),
     join: (dir, name) => join(dir, name),
     isMissing: async (p) =>
       stat(p).then(
@@ -184,7 +187,10 @@ export async function walkTree(
     ctx.onProgress?.(ctx.scanned)
     const subdirs: Array<{ child: TreeNode; path: string; rel: string }> = []
     for (const e of entries) {
-      if (!isSafeEntryName(e.name)) continue
+      if (!isSafeEntryName(e.name)) {
+        node.hasSkipped = true
+        continue
+      }
       const rel = relDir ? `${relDir}/${e.name}` : e.name
       if (isExcluded(e.name, rel)) {
         node.hasSkipped = true
@@ -226,15 +232,25 @@ export async function walkTree(
 
 // --- Comparison ----------------------------------------------------------------------------------
 
+/** A target entry to delete: files one by one, folders only when empty afterwards (never recursive). */
+export interface SyncDelete {
+  path: string
+  isDirectory: boolean
+}
+
 export interface SyncPlan {
   counts: SyncCounts
   /** Every change, in the order the panel shows them. */
   changes: SyncChange[]
+  /** New folders carry the exact entries the preview showed; nothing else of them is copied. */
   transfers: EnqueueTransferItemInput[]
   transferFiles: number
   transferBytes: number
-  /** Target paths to delete when deleting is on; each lies strictly inside the target folder. */
-  deletes: string[]
+  /**
+   * Target entries to delete when deleting is on, each strictly inside the target folder: every
+   * file first, then the folders deepest first (removed only when nothing is left in them).
+   */
+  deletes: SyncDelete[]
 }
 
 /** A file differs when the sizes differ or the source is newer by at least the tolerance. */
@@ -263,6 +279,11 @@ function byName(a: TreeNode, b: TreeNode): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 }
 
+/** The key under which two names would be the same entry on a case-insensitive file system. */
+function caseKey(name: string): string {
+  return name.normalize('NFC').toLowerCase()
+}
+
 /**
  * Compares two listed trees. `source`/`target` are the listed roots with their paths; a missing
  * target (`null`) is an empty folder at `targetPath`.
@@ -275,13 +296,30 @@ export function buildSyncPlan(
   const added: SyncChange[] = []
   const changed: SyncChange[] = []
   const targetOnly: SyncChange[] = []
+  const collisions: SyncChange[] = []
   const transfers: EnqueueTransferItemInput[] = []
-  const deletes: string[] = []
+  const fileDeletes: SyncDelete[] = []
+  const dirDeletes: SyncDelete[] = []
   let transferFiles = 0
   let transferBytes = 0
 
+  /** Every file of a target-only subtree, then its folders deepest first; symlinks stay. */
+  const collectDeletes = (node: TreeNode, path: string): void => {
+    if (node.isSymlink) return
+    if (!node.isDirectory) {
+      fileDeletes.push({ path, isDirectory: false })
+      return
+    }
+    for (const c of [...node.children!.values()].sort(byName)) collectDeletes(c, target.join(path, c.name))
+    dirDeletes.push({ path, isDirectory: true })
+  }
+
   const visit = (src: TreeNode, dst: TreeNode | null, srcDir: string, dstDir: string, relDir: string): void => {
     const names = new Set<string>([...src.children!.keys(), ...(dst?.children?.keys() ?? [])])
+    // Names of this folder (either side) that differ only in case: on a case-insensitive target a
+    // copy and a deletion of such names would hit the same file.
+    const perKey = new Map<string, number>()
+    for (const name of names) perKey.set(caseKey(name), (perKey.get(caseKey(name)) ?? 0) + 1)
     for (const name of [...names].sort()) {
       const s = src.children!.get(name) ?? null
       const d = dst?.children?.get(name) ?? null
@@ -332,22 +370,39 @@ export function buildSyncPlan(
             transferBytes += f.node.size
           }
         }
-        if (!s.isDirectory || !s.hasSkipped) {
-          // One queue entry for the file or the whole folder (nothing below it is excluded)
+        if (!s.isDirectory) {
+          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size })
+        } else if (files.length) {
+          // One queue entry for the folder, limited to exactly the entries listed above: excluded
+          // entries and whatever appears in the folder after the comparison are never copied.
+          const inside = (r: string): string => r.slice(rel.length + 1)
           transfers.push({
             sourcePath: srcPath,
             targetDir: dstDir,
-            isDirectory: s.isDirectory,
+            isDirectory: true,
             name,
-            size: s.isDirectory ? undefined : s.size
+            entries: {
+              files: files.filter((f) => !f.node.isDirectory).map((f) => inside(f.rel)),
+              dirs: files.filter((f) => f.node.isDirectory && f.rel !== rel).map((f) => inside(f.rel))
+            }
           })
-        } else {
-          // Excluded entries below: queue the remaining files one by one, never the whole folder
-          addFilesOneByOne(s, srcPath, dstPath)
         }
         continue
       }
       if (d) {
+        if ((perKey.get(caseKey(name)) ?? 0) > 1) {
+          // Never deleted: on a case-insensitive target it may be the very file a copy writes.
+          counts.skipped++
+          collisions.push({
+            kind: 'skipped',
+            relPath: rel,
+            isDirectory: d.isDirectory,
+            targetSize: d.size,
+            targetMtimeMs: d.mtimeMs,
+            skipReason: 'caseCollision'
+          })
+          continue
+        }
         const files: Array<{ rel: string; node: TreeNode }> = []
         subtreeFiles(d, rel, files)
         for (const f of files) {
@@ -360,27 +415,8 @@ export function buildSyncPlan(
             targetMtimeMs: f.node.mtimeMs
           })
         }
-        if (!d.isDirectory || !d.hasSkipped) deletes.push(dstPath)
-        else deleteFilesOneByOne(d, dstPath)
+        collectDeletes(d, dstPath)
       }
-    }
-  }
-
-  const addFilesOneByOne = (dir: TreeNode, srcDir: string, dstDir: string): void => {
-    for (const c of [...dir.children!.values()].sort(byName)) {
-      if (c.isSymlink) continue
-      const srcPath = source.join(srcDir, c.name)
-      if (c.isDirectory && c.hasSkipped) addFilesOneByOne(c, srcPath, target.join(dstDir, c.name))
-      else transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: c.isDirectory, name: c.name, size: c.isDirectory ? undefined : c.size })
-    }
-  }
-
-  const deleteFilesOneByOne = (dir: TreeNode, dstDir: string): void => {
-    for (const c of [...dir.children!.values()].sort(byName)) {
-      if (c.isSymlink) continue
-      const p = target.join(dstDir, c.name)
-      if (c.isDirectory && c.hasSkipped) deleteFilesOneByOne(c, p)
-      else deletes.push(p)
     }
   }
 
@@ -407,12 +443,25 @@ export function buildSyncPlan(
 
   return {
     counts,
-    changes: [...changed, ...added, ...targetOnly],
+    changes: [...changed, ...added, ...collisions, ...targetOnly],
     transfers,
     transferFiles,
     transferBytes,
-    deletes
+    deletes: [...fileDeletes, ...dirDeletes]
   }
+}
+
+/** The changes sent to the panel: at most MAX_PREVIEW_CHANGES and MAX_PREVIEW_BYTES serialized. */
+export function previewRows(changes: SyncChange[]): SyncChange[] {
+  const rows: SyncChange[] = []
+  let bytes = 0
+  for (const c of changes) {
+    if (rows.length >= MAX_PREVIEW_CHANGES) break
+    bytes += Buffer.byteLength(JSON.stringify(c)) + 1
+    if (bytes > MAX_PREVIEW_BYTES) break
+    rows.push(c)
+  }
+  return rows
 }
 
 /** True when `candidate` lies strictly inside `root` (local: resolved; remote: POSIX-normalized). */
@@ -558,6 +607,32 @@ export function shutdownFolderSync(): void {
   activeJobs = null
 }
 
+/**
+ * Deletes one planned entry: a file by unlink, a folder by rmdir only. A folder that still holds
+ * something (an excluded entry, a symlink, anything the preview did not show) stays; so does an
+ * entry that is already gone. Resolves true when the entry was deleted.
+ */
+async function deleteEntry(transport: RemoteTransport | null, entry: SyncDelete): Promise<boolean> {
+  if (entry.isDirectory) {
+    try {
+      if (transport) await transport.rmdir(entry.path)
+      else await rmdir(entry.path)
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    if (transport) await transport.unlink(entry.path)
+    else await unlink(entry.path)
+    return true
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code
+    if (code === 'ENOENT' || code === 2) return false
+    throw err
+  }
+}
+
 function directionOf(source: SyncEndpoint, target: SyncEndpoint): TransferDirection {
   if (source.side === 'local') return 'upload'
   if (target.side === 'local') return 'download'
@@ -640,7 +715,7 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
           counts: plan.counts,
           transferFiles: plan.transferFiles,
           transferBytes: plan.transferBytes,
-          changes: plan.changes.slice(0, MAX_PREVIEW_CHANGES),
+          changes: previewRows(plan.changes),
           totalChanges: plan.changes.length
         }
         return { status: 'done', preview }
@@ -685,7 +760,7 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     }
 
     const deletes = deleteTargetOnly
-      ? plan.deletes.filter((p) => isStrictlyInside(target.side, target.path, p))
+      ? plan.deletes.filter((d) => isStrictlyInside(target.side, target.path, d.path))
       : []
 
     const jobId = jobs.start(
@@ -708,19 +783,18 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
         setPhase('deleting', 0)
         const transport = target.side === 'remote' ? await deps.resolveTransport(target.hostId) : null
         let deleted = 0
-        for (const p of deletes) {
+        for (const d of deletes) {
           if (signal.aborted) throw new SyncCancelledError()
           // Checked again right before deleting: nothing outside the target folder, ever.
-          if (!isStrictlyInside(target.side, target.path, p)) continue
-          if (transport) await transport.deletePaths([p])
-          else await deleteLocal([p])
-          deleted++
+          if (!isStrictlyInside(target.side, target.path, d.path)) continue
+          if (await deleteEntry(transport, d)) deleted++
         }
         return { status: 'done', deleted }
       },
       { unattendedCancel: false }
     )
-    return { jobId, enqueued: plan.transfers.length, deleting: deletes.length, snapshot: transferManager.getSnapshot() }
+    // A bounded acknowledgement: the panel follows the queue through its usual snapshots.
+    return { jobId, enqueued: transferIds.length, deleting: deletes.length }
   })
 
   const loadPairs = async (): Promise<SyncPair[]> => {

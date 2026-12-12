@@ -90,6 +90,7 @@ export default {
     '"{name}" foi renomeado, mas o nome temporário "{path}" não pôde ser removido; ele é um segundo nome do mesmo arquivo. Nada foi apagado.',
   'worker.error.noFreeBackupName': 'Nenhum nome livre encontrado para o backup de "{name}".',
   'worker.error.unsafeTargetName': 'Recusado "{name}": esse nome gravaria fora da pasta de destino.',
+  'worker.error.plannedEntryChanged': '"{path}" mudou desde a comparação: compare novamente.',
   'worker.error.deleteRootBlocked': 'Operação bloqueada por segurança: não é permitido excluir "/".',
   'worker.error.deletePathBlocked': 'Operação bloqueada por segurança para o caminho: {path}',
   'worker.error.invalidMode': 'Permissão inválida. Use formato octal como 644 ou 755.',

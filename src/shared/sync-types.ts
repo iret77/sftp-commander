@@ -16,9 +16,13 @@ export interface SyncPair {
 
 /**
  * new: only in the source; changed: in both, differs by size or the source is newer;
- * targetOnly: only in the target (stays unless deleting is on).
+ * targetOnly: only in the target (stays unless deleting is on); skipped: only in the target, but
+ * never deleted (see `skipReason`).
  */
-export type SyncChangeKind = 'new' | 'changed' | 'targetOnly'
+export type SyncChangeKind = 'new' | 'changed' | 'targetOnly' | 'skipped'
+
+/** caseCollision: the name differs only in case from another entry of the folder on either side. */
+export type SyncSkipReason = 'caseCollision'
 
 export interface SyncChange {
   kind: SyncChangeKind
@@ -29,6 +33,7 @@ export interface SyncChange {
   sourceMtimeMs?: number
   targetSize?: number
   targetMtimeMs?: number
+  skipReason?: SyncSkipReason
 }
 
 export interface SyncCounts {
@@ -38,7 +43,10 @@ export interface SyncCounts {
   /** Files (and empty folders) only in the target. */
   targetOnly: number
   equal: number
-  /** Symlinks (never followed) and names that are a file on one side and a folder on the other. */
+  /**
+   * Symlinks (never followed), names that are a file on one side and a folder on the other, and
+   * target-only names that differ only in case from another name (never deleted).
+   */
   skipped: number
 }
 

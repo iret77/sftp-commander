@@ -1332,7 +1332,7 @@ export class SshSftpTransport implements RemoteTransport {
     })
   }
 
-  private async rmdir(remotePath: string): Promise<void> {
+  async rmdir(remotePath: string): Promise<void> {
     await new Promise<void>((res, rej) => {
       this.sftp.rmdir(remotePath, (err) => (err ? rej(err) : res()))
     })

@@ -306,6 +306,10 @@ function SyncDialog({
       kindLabel = t('sync.kind.new')
       kindClass = 'new'
       detail = c.isDirectory ? t('sync.emptyFolder') : formatBytes(c.sourceSize ?? 0)
+    } else if (c.kind === 'skipped') {
+      kindLabel = t('sync.kind.skipped')
+      kindClass = 'stays'
+      detail = t('sync.caseCollision')
     } else {
       kindLabel = deleteTargetOnly ? t('sync.kind.deleted') : t('sync.kind.stays')
       kindClass = deleteTargetOnly ? 'deleted' : 'stays'

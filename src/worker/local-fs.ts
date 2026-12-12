@@ -55,7 +55,14 @@ export function getLocalHome(): string {
   return homedir()
 }
 
-export async function listLocalDir(targetPath?: string): Promise<{ path: string; entries: FileEntry[] }> {
+/**
+ * Lists a local folder. An entry whose lstat fails is left out, unless `strict`: then an entry that
+ * still exists but cannot be read fails the listing (a sync must never treat it as missing).
+ */
+export async function listLocalDir(
+  targetPath?: string,
+  options: { strict?: boolean } = {}
+): Promise<{ path: string; entries: FileEntry[] }> {
   const resolved = resolve(targetPath && targetPath.trim() ? targetPath : homedir())
   const dirents = await readdir(resolved, { withFileTypes: true })
 
@@ -100,7 +107,11 @@ export async function listLocalDir(targetPath?: string): Promise<{ path: string;
           isLogFile: !isDirectory && isLogFilename(d.name),
           isMarkdown: !isDirectory && isMarkdownFile(d.name)
         }
-      } catch {
+      } catch (err) {
+        // Strict: only an entry that vanished since readdir may be left out
+        if (options.strict && errorCode(err) !== 'ENOENT') {
+          throw new Error(t('sync.error.unreadableEntry', { path: fullPath, error: errorCode(err) ?? String(err) }))
+        }
         return null
       }
     })

@@ -90,6 +90,7 @@ export default {
     '"{name}" se renombró, pero no se pudo quitar el nombre temporal "{path}"; es un segundo nombre del mismo archivo. No se borró nada.',
   'worker.error.noFreeBackupName': 'No se encontró un nombre libre para la copia de seguridad de "{name}".',
   'worker.error.unsafeTargetName': 'Rechazado "{name}": este nombre escribiría fuera de la carpeta de destino.',
+  'worker.error.plannedEntryChanged': '"{path}" cambió desde la comparación: compara de nuevo.',
   'worker.error.deleteRootBlocked': 'Bloqueado por seguridad: no se permite eliminar "/".',
   'worker.error.deletePathBlocked': 'Bloqueado por seguridad para esta ruta: {path}',
   'worker.error.invalidMode': 'Permisos no válidos. Usa formato octal, como 644 o 755.',

@@ -95,6 +95,7 @@ export default {
     '"{name}" was renamed, but the temporary name "{path}" could not be removed; it is a second name of the same file. Nothing was deleted.',
   'worker.error.noFreeBackupName': 'No free backup name found for "{name}".',
   'worker.error.unsafeTargetName': 'Refused "{name}": this name would write outside the target folder.',
+  'worker.error.plannedEntryChanged': '"{path}" changed since the comparison: compare again.',
   'worker.error.deleteRootBlocked': 'Blocked for safety: deleting "/" is not allowed.',
   'worker.error.deletePathBlocked': 'Blocked for safety for this path: {path}',
   'worker.error.invalidMode': 'Invalid permissions. Use octal format such as 644 or 755.',

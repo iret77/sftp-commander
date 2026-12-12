@@ -90,6 +90,7 @@ export default {
     '„{name}“ wurde umbenannt, aber der temporäre Name „{path}“ ließ sich nicht entfernen; er ist ein zweiter Name derselben Datei. Nichts wurde gelöscht.',
   'worker.error.noFreeBackupName': 'Für das Backup von „{name}“ wurde kein freier Name gefunden.',
   'worker.error.unsafeTargetName': '„{name}“ abgelehnt: Dieser Name würde außerhalb des Zielordners schreiben.',
+  'worker.error.plannedEntryChanged': '„{path}“ hat sich seit dem Vergleich geändert: Bitte neu vergleichen.',
   'worker.error.deleteRootBlocked': 'Aus Sicherheitsgründen blockiert: „/“ darf nicht gelöscht werden.',
   'worker.error.deletePathBlocked': 'Aus Sicherheitsgründen blockiert für diesen Pfad: {path}',
   'worker.error.invalidMode': 'Ungültige Berechtigungen. Nutze das Oktalformat, z. B. 644 oder 755.',
