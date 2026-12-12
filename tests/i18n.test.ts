@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import { CATALOGS, createTranslator, resolveLocale, SUPPORTED_LOCALES } from '../src/shared/i18n/index.ts'
 import enApp from '../src/shared/i18n/locales/en/app.ts'
 import enDialogs from '../src/shared/i18n/locales/en/dialogs.ts'
+import enHandoff from '../src/shared/i18n/locales/en/handoff.ts'
 import enPanes from '../src/shared/i18n/locales/en/panes.ts'
 import enWorker from '../src/shared/i18n/locales/en/worker.ts'
 
@@ -24,6 +25,7 @@ test('every English key lives in its own namespace, so namespaces cannot overwri
   const namespaces: Record<string, Record<string, string>> = {
     app: enApp,
     dialogs: enDialogs,
+    handoff: enHandoff,
     panes: enPanes,
     worker: enWorker
   }

@@ -152,6 +152,15 @@
     },
     {
       "kind": "notifications:show"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
     }
   ]
 }

@@ -1,0 +1,555 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, open, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
+import { looksBinary, posixBasename, posixDirname, shellQuotePosix } from '../shared/file-utils.ts'
+import { t } from '../shared/i18n/index.ts'
+import type { HostProfile, Side } from '../shared/types.ts'
+import type {
+  HandoffAgentOption,
+  HandoffContentMode,
+  HandoffInfo,
+  HandoffJobState,
+  HandoffStartInput,
+  HandoffWorkspaceOption
+} from '../terminal-agent-protocol.ts'
+import type { OpenSshTarget } from './ssh-sftp-client.ts'
+import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
+
+/** Orca's limit for a terminal command and an agent prompt (PLUGIN_HOST_TEXT_MAX_LENGTH). */
+export const HOST_TEXT_LIMIT = 4096
+/** At most this much is read from the end of a file for "last lines in the prompt". */
+export const TAIL_READ_CAP = 200 * 1024
+/** Local copies handed to an agent are removed after this long, or when the plugin stops. */
+export const HANDOFF_COPY_MAX_AGE_MS = 24 * 60 * 60 * 1000
+export const HANDOFF_DIR_PREFIX = 'sftp-commander-handoff-'
+const LAST_AGENT_KEY = 'sftp.lastAgent.v1'
+const COPY_CHUNK = 256 * 1024
+/** A running job nobody polls for this long is cancelled (its panel closed). */
+const JOB_LEASE_MS = 30_000
+/** Finished jobs are kept this long for a late status poll. */
+const JOB_KEEP_MS = 5 * 60_000
+
+/** Agent ids Orca knows (its agent catalog), with their product names. */
+const COMMON_AGENTS: HandoffAgentOption[] = [
+  { id: 'claude', label: 'Claude Code' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Gemini CLI' },
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'copilot', label: 'GitHub Copilot CLI' },
+  { id: 'cursor', label: 'Cursor CLI' },
+  { id: 'droid', label: 'Droid' },
+  { id: 'qwen-code', label: 'Qwen Code' }
+]
+
+type HandleFn = <K extends keyof import('orca').PluginRequests>(
+  name: K,
+  fn: (
+    input: import('orca').PluginRequestInput<K>,
+    context?: PanelRequestContext
+  ) => import('orca').PluginRequestOutput<K> | Promise<import('orca').PluginRequestOutput<K>>
+) => void
+
+export interface TerminalAgentDeps {
+  orca: OrcaWorkerApi
+  handle: HandleFn
+  getHostProfile(hostId: string): Promise<HostProfile>
+  /** The host's open connection, if it has one (never connects). */
+  liveTransport(hostId: string): (RemoteTransport & { openSshRoute?: OpenSshTarget | null }) | null
+  /** How OpenSSH reaches the host when no connection tells (ssh-sftp-client's resolveTerminalSshRoute). */
+  terminalSshRoute(profile: HostProfile): Promise<OpenSshTarget>
+  /** The host's connection, opened when needed. */
+  resolveTransport(hostId: string): Promise<RemoteTransport>
+}
+
+interface Job {
+  state: HandoffJobState
+  abort: AbortController
+  lastPoll: number
+  endedAt: number | null
+}
+
+const jobs = new Map<string, Job>()
+const copyDirs = new Map<string, ReturnType<typeof setTimeout>>()
+let leaseTimer: ReturnType<typeof setInterval> | null = null
+
+function coded(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+// ------------------------------------------------------------------ terminal commands
+
+/** A word for a POSIX shell command line, quoted only when needed. */
+function posixWord(word: string): string {
+  return /^[\w@%+=:,./[\]-]+$/.test(word) ? word : shellQuotePosix(word)
+}
+
+/** A PowerShell single-quoted string. */
+function powerShellQuote(word: string): string {
+  return `'${word.replace(/'/g, "''")}'`
+}
+
+function assertSafePath(path: string): void {
+  // A control character (a newline above all) would end the command line typed into the terminal.
+  if (/[\u0000-\u001f\u007f]/.test(path)) throw coded(t('handoff.error.unsafePath'), 'invalid_params')
+}
+
+/** The command that changes the new terminal's shell (the user's own) to `dir` on this computer. */
+export function localTerminalCommand(dir: string, platform: NodeJS.Platform = process.platform): string {
+  assertSafePath(dir)
+  return platform === 'win32' ? `Set-Location -LiteralPath ${powerShellQuote(dir)}` : `cd ${shellQuotePosix(dir)}`
+}
+
+/** The remote command: change to `dir` and replace the remote shell by a login shell there. */
+export function remoteShellCommand(dir: string): string {
+  assertSafePath(dir)
+  // A relative path never starts with "-" here, so cd cannot read it as an option.
+  const absolute = dir.startsWith('/') ? dir : `./${dir}`
+  return `cd ${shellQuotePosix(absolute)} && exec "$SHELL" -l`
+}
+
+/**
+ * The argv of an interactive `ssh` that runs `remoteCommand` on a terminal: the route's options
+ * without the transport's `-T` and `BatchMode=yes` (so ssh can ask for a password or a new host
+ * key), with `-t` for a terminal.
+ */
+export function interactiveSshArgv(route: OpenSshTarget, remoteCommand: string): string[] {
+  const args: string[] = []
+  for (let i = 0; i < route.extraArgs.length; i++) {
+    const arg = route.extraArgs[i]
+    if (arg === '-T') continue
+    if (arg === '-o' && /^BatchMode=/i.test(route.extraArgs[i + 1] ?? '')) {
+      i++
+      continue
+    }
+    args.push(arg)
+  }
+  return ['ssh', ...args, '-t', route.target, remoteCommand]
+}
+
+/** The local command line that opens an interactive ssh session in `dir` on the host. */
+export function remoteTerminalCommand(argv: string[], platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return argv.map((w, i) => (i === 0 ? w : powerShellQuote(w))).join(' ')
+  return argv.map(posixWord).join(' ')
+}
+
+// ------------------------------------------------------------------ workspaces
+
+interface FocusedWorkspace {
+  id: string
+  name: string
+}
+
+async function focusedWorkspace(orca: OrcaWorkerApi): Promise<FocusedWorkspace> {
+  const ctx = await orca.host.call('workspace.readContext', {}).catch(() => null)
+  if (!ctx?.workspaceId) throw coded(t('handoff.error.noFocusedWorkspace'), 'unavailable')
+  return { id: ctx.workspaceId, name: ctx.displayName || ctx.branch || ctx.workspaceId }
+}
+
+type WorkspaceRow = { id: string; name: string; path: string; hostId: string | null }
+
+async function listWorkspaces(orca: OrcaWorkerApi): Promise<WorkspaceRow[] | null> {
+  if (!orca.host.has('workspace.list')) return null
+  const res = await orca.host.call('workspace.list', {}).catch(() => null)
+  return res?.workspaces ?? null
+}
+
+const isLocalHostId = (hostId: string | null): boolean => !hostId || hostId === 'local'
+
+function requireHostMethod(orca: OrcaWorkerApi, method: string): void {
+  if (!orca.host.has(method)) throw coded(t('handoff.error.unsupported', { method }), 'unavailable')
+}
+
+// ------------------------------------------------------------------ file access
+
+interface FileReader {
+  size: number
+  read(buffer: Buffer, length: number, position: number): Promise<number>
+  close(): Promise<void>
+}
+
+async function openReader(deps: TerminalAgentDeps, side: Side, path: string, hostId?: string): Promise<FileReader> {
+  if (side === 'local') {
+    const fh = await open(path, 'r')
+    try {
+      const st = await fh.stat()
+      if (st.isDirectory()) throw coded(t('handoff.error.notAFile'), 'invalid_params')
+      return {
+        size: st.size,
+        read: async (buffer, length, position) => (await fh.read(buffer, 0, length, position)).bytesRead,
+        close: () => fh.close()
+      }
+    } catch (err) {
+      await fh.close().catch(() => undefined)
+      throw err
+    }
+  }
+  if (!hostId) throw coded(t('worker.error.noRemoteHost'), 'invalid_params')
+  const transport = await deps.resolveTransport(hostId)
+  const st = await transport.stat(path)
+  if (st.isDirectory) throw coded(t('handoff.error.notAFile'), 'invalid_params')
+  const handle = await transport.openHandle(path, SFTP_OPEN_FLAGS.READ)
+  return {
+    size: st.size,
+    read: (buffer, length, position) => transport.readChunk(handle, buffer, 0, length, position),
+    close: () => transport.closeHandle(handle)
+  }
+}
+
+/** Reads `length` bytes at `position`, or fewer at the end of the file. */
+async function readFully(reader: FileReader, buffer: Buffer, length: number, position: number): Promise<number> {
+  let done = 0
+  while (done < length) {
+    const chunk = buffer.subarray(done)
+    const n = await reader.read(chunk, length - done, position + done)
+    if (n <= 0) break
+    done += n
+  }
+  return done
+}
+
+/** The last lines of the file, read from at most its last TAIL_READ_CAP bytes. */
+export async function readTailLines(reader: FileReader): Promise<string[]> {
+  const start = Math.max(0, reader.size - TAIL_READ_CAP)
+  const length = reader.size - start
+  const buffer = Buffer.alloc(length)
+  const got = await readFully(reader, buffer, length, start)
+  const bytes = buffer.subarray(0, got)
+  if (looksBinary(bytes)) throw coded(t('handoff.error.binary'), 'invalid_params')
+  let text = bytes.toString('utf8')
+  // The first line is cut when reading started inside the file.
+  if (start > 0) {
+    const nl = text.indexOf('\n')
+    text = nl >= 0 ? text.slice(nl + 1) : ''
+  }
+  const lines = text.split(/\r?\n/)
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+// ------------------------------------------------------------------ prompts
+
+/** The task followed by as many of the file's last lines as Orca's prompt limit allows. */
+export function composeTailPrompt(task: string, lines: string[], path: string, host: string, limit = HOST_TEXT_LIMIT): string {
+  const build = (body: string[], count: number) =>
+    `${task}\n\n${t('handoff.prompt.tailHeader', { path, host, count })}\n\`\`\`\n${body.join('\n')}\n\`\`\``
+  if (build([], 0).length > limit) throw coded(t('handoff.error.promptTooLong', { limit }), 'invalid_params')
+  let count = 0
+  while (count < lines.length && build(lines.slice(lines.length - count - 1), count + 1).length <= limit) count++
+  if (count === 0 && lines.length > 0) {
+    // Not even the last line fits whole: give its end.
+    const room = limit - build([''], 1).length - 1
+    if (room > 0) return build([`…${lines[lines.length - 1].slice(-room)}`], 1)
+  }
+  return build(lines.slice(lines.length - count), count)
+}
+
+function finishPrompt(text: string, limit = HOST_TEXT_LIMIT): string {
+  if (text.length > limit) throw coded(t('handoff.error.promptTooLong', { limit }), 'invalid_params')
+  return text
+}
+
+// ------------------------------------------------------------------ local copies
+
+function trackCopyDir(dir: string): void {
+  const timer = setTimeout(() => void removeCopyDir(dir), HANDOFF_COPY_MAX_AGE_MS)
+  timer.unref?.()
+  copyDirs.set(dir, timer)
+}
+
+async function removeCopyDir(dir: string): Promise<void> {
+  const timer = copyDirs.get(dir)
+  if (timer) clearTimeout(timer)
+  copyDirs.delete(dir)
+  await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/** Removes this user's handoff folders older than 24 h, also those an earlier run left behind. */
+export async function sweepOldCopies(now = Date.now()): Promise<void> {
+  const base = tmpdir()
+  const names = await readdir(base).catch(() => [] as string[])
+  const uid = process.getuid?.()
+  for (const name of names) {
+    if (!name.startsWith(HANDOFF_DIR_PREFIX)) continue
+    const dir = join(base, name)
+    const st = await stat(dir).catch(() => null)
+    if (!st?.isDirectory()) continue
+    if (uid !== undefined && st.uid !== uid) continue
+    if (now - st.mtimeMs > HANDOFF_COPY_MAX_AGE_MS) await removeCopyDir(dir)
+  }
+}
+
+function isInside(child: string, parent: string): boolean {
+  const rel = relative(resolve(parent), resolve(child))
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/** A file name for the copy: the source's name, without anything a path could make of it. */
+function copyFileName(sourcePath: string, side: Side): string {
+  const name = (side === 'local' ? basename(sourcePath) : posixBasename(sourcePath)).replace(/[\u0000-\u001f\u007f/\\]/g, '_')
+  return name && name !== '.' && name !== '..' ? name : 'file'
+}
+
+async function copyToPrivateFolder(
+  reader: FileReader,
+  sourcePath: string,
+  side: Side,
+  job: Job,
+  workspacePaths: string[]
+): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), HANDOFF_DIR_PREFIX))
+  trackCopyDir(dir)
+  try {
+    if (workspacePaths.some((p) => isInside(dir, p))) {
+      throw coded(t('handoff.error.copyInsideWorkspace', { path: dir }), 'action_failed')
+    }
+    const target = join(dir, copyFileName(sourcePath, side))
+    const out = await open(target, 'wx', 0o600)
+    try {
+      const buffer = Buffer.alloc(COPY_CHUNK)
+      let position = 0
+      for (;;) {
+        if (job.abort.signal.aborted) throw coded('cancelled', 'cancelled')
+        const n = await reader.read(buffer, COPY_CHUNK, position)
+        if (n <= 0) break
+        await out.write(buffer, 0, n, position)
+        position += n
+        job.state.bytesDone = position
+      }
+    } finally {
+      await out.close()
+    }
+    return target
+  } catch (err) {
+    await removeCopyDir(dir)
+    throw err
+  }
+}
+
+// ------------------------------------------------------------------ registration
+
+export function registerTerminalAgent(deps: TerminalAgentDeps): void {
+  const { orca, handle } = deps
+  void sweepOldCopies()
+
+  if (!leaseTimer) {
+    leaseTimer = setInterval(() => {
+      const now = Date.now()
+      for (const [id, job] of jobs) {
+        if (job.state.status === 'running' && now - job.lastPoll > JOB_LEASE_MS) job.abort.abort()
+        if (job.endedAt !== null && now - job.endedAt > JOB_KEEP_MS) jobs.delete(id)
+      }
+    }, 5_000)
+    leaseTimer.unref?.()
+  }
+
+  async function hostLabel(side: Side, hostId?: string): Promise<string> {
+    if (side === 'local') return t('handoff.localHost')
+    if (!hostId) throw coded(t('worker.error.noRemoteHost'), 'invalid_params')
+    return (await deps.getHostProfile(hostId)).name
+  }
+
+  handle('terminal.openHere', async (input) => {
+    requireHostMethod(orca, 'terminal.create')
+    const workspace = await focusedWorkspace(orca)
+    const rows = await listWorkspaces(orca)
+    const row = rows?.find((w) => w.id === workspace.id)
+    // The command runs on the workspace's host; this computer's folders and SSH settings are not there.
+    if (row && !isLocalHostId(row.hostId)) {
+      throw coded(t('handoff.error.workspaceNotLocal', { name: workspace.name }), 'unavailable')
+    }
+    let command: string
+    let title: string
+    if (input.side === 'local') {
+      const dir = input.isDirectory ? input.path : dirname(input.path)
+      command = localTerminalCommand(dir)
+      title = dir
+    } else {
+      if (!input.hostId) throw coded(t('worker.error.noRemoteHost'), 'invalid_params')
+      const dir = input.isDirectory ? input.path : posixDirname(input.path)
+      const remoteCommand = remoteShellCommand(dir)
+      const profile = await deps.getHostProfile(input.hostId)
+      const route = deps.liveTransport(input.hostId)?.openSshRoute ?? (await deps.terminalSshRoute(profile))
+      command = remoteTerminalCommand(interactiveSshArgv(route, remoteCommand))
+      title = `${profile.name}: ${dir}`
+    }
+    if (command.length > HOST_TEXT_LIMIT) {
+      throw coded(t('handoff.error.commandTooLong', { limit: HOST_TEXT_LIMIT }), 'invalid_params')
+    }
+    const { terminalId } = await orca.host.call('terminal.create', {
+      workspaceId: workspace.id,
+      title: title.length > 200 ? `…${title.slice(-199)}` : title,
+      command
+    })
+    return { terminalId, workspaceName: workspace.name }
+  })
+
+  handle('agent.handoffInfo', async (input) => {
+    const label = await hostLabel(input.side, input.hostId)
+    let size: number
+    if (input.side === 'local') {
+      const st = await stat(input.path)
+      if (st.isDirectory()) throw coded(t('handoff.error.notAFile'), 'invalid_params')
+      size = st.size
+    } else {
+      const st = await (await deps.resolveTransport(input.hostId ?? '')).stat(input.path)
+      if (st.isDirectory) throw coded(t('handoff.error.notAFile'), 'invalid_params')
+      size = st.size
+    }
+
+    const ctx = await orca.host.call('workspace.readContext', {}).catch(() => null)
+    const focusedId = ctx?.workspaceId ?? null
+    const workspaces: HandoffWorkspaceOption[] = []
+    const rows = await listWorkspaces(orca)
+    if (focusedId) {
+      const row = rows?.find((w) => w.id === focusedId)
+      workspaces.push({
+        id: focusedId,
+        name: ctx?.displayName || row?.name || focusedId,
+        focused: true,
+        local: row ? isLocalHostId(row.hostId) : true
+      })
+    }
+    for (const row of rows ?? []) {
+      if (row.id === focusedId) continue
+      workspaces.push({ id: row.id, name: row.name, focused: false, local: isLocalHostId(row.hostId) })
+    }
+
+    let running: string | null = null
+    if (focusedId && orca.host.has('agents.list')) {
+      const res = await orca.host.call('agents.list').catch(() => null)
+      running = res?.agents.find((a) => typeof a.agent === 'string' && a.agent)?.agent ?? null
+    }
+    const stored = await orca.storage.get(LAST_AGENT_KEY).catch(() => null)
+    const last = typeof stored === 'string' && stored ? stored : null
+    const defaultAgent = running ?? last ?? 'claude'
+    const agents = [...COMMON_AGENTS]
+    for (const id of [running, last]) {
+      if (id && !agents.some((a) => a.id === id)) agents.push({ id, label: id })
+    }
+    return {
+      agents,
+      defaultAgent,
+      defaultReason: running ? 'running' : last ? 'last' : 'none',
+      workspaces,
+      focusedWorkspaceId: focusedId,
+      hostLabel: label,
+      path: input.path,
+      size,
+      promptLimit: HOST_TEXT_LIMIT
+    } satisfies HandoffInfo
+  })
+
+  handle('agent.handoffStart', async (input) => {
+    requireHostMethod(orca, 'agent.launch')
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(input.agent)) {
+      throw coded(t('handoff.error.unknownAgent', { agent: input.agent }), 'invalid_params')
+    }
+    if (!input.workspaceId) throw coded(t('handoff.error.noFocusedWorkspace'), 'unavailable')
+    const task = input.prompt.trim()
+    if (!task) throw coded(t('handoff.error.emptyPrompt'), 'invalid_params')
+    finishPrompt(task)
+    const mode: HandoffContentMode = input.content
+    if (mode !== 'tail' && mode !== 'copy' && mode !== 'path') throw coded('content', 'invalid_params')
+    const host = await hostLabel(input.side, input.hostId)
+
+    const jobId = randomBytes(8).toString('hex')
+    const job: Job = {
+      state: { status: 'running', bytesDone: 0, bytesTotal: 0 },
+      abort: new AbortController(),
+      lastPoll: Date.now(),
+      endedAt: null
+    }
+    jobs.set(jobId, job)
+    void runHandoff(deps, job, input, task, mode, host)
+    return { jobId }
+  })
+
+  handle('agent.handoffStatus', (input) => {
+    const job = jobs.get(input.jobId)
+    if (!job) throw coded(t('handoff.error.jobNotFound'), 'invalid_params')
+    job.lastPoll = Date.now()
+    return { ...job.state }
+  })
+
+  handle('agent.handoffCancel', (input) => {
+    const job = jobs.get(input.jobId)
+    if (!job) return { found: false }
+    job.abort.abort()
+    return { found: true }
+  })
+}
+
+async function runHandoff(
+  deps: TerminalAgentDeps,
+  job: Job,
+  input: HandoffStartInput,
+  task: string,
+  mode: HandoffContentMode,
+  host: string
+): Promise<void> {
+  const { orca } = deps
+  const end = (state: Partial<HandoffJobState> & { status: HandoffJobState['status'] }) => {
+    job.state = { ...job.state, ...state }
+    job.endedAt = Date.now()
+  }
+  let copyPath: string | undefined
+  try {
+    let prompt: string
+    if (mode === 'path') {
+      prompt = finishPrompt(`${task}\n\n${t('handoff.prompt.path', { path: input.path, host })}`)
+    } else {
+      const rows = mode === 'copy' ? await listWorkspaces(orca) : null
+      if (mode === 'copy') {
+        const target = rows?.find((w) => w.id === input.workspaceId)
+        // The agent of a workspace on another host cannot read a file on this computer.
+        if (target && !isLocalHostId(target.hostId)) {
+          throw coded(t('handoff.error.copyNeedsLocalWorkspace', { name: target.name }), 'invalid_params')
+        }
+      }
+      const reader = await openReader(deps, input.side, input.path, input.hostId)
+      try {
+        job.state.bytesTotal = mode === 'tail' ? Math.min(reader.size, TAIL_READ_CAP) : reader.size
+        if (mode === 'tail') {
+          const lines = await readTailLines(reader)
+          job.state.bytesDone = job.state.bytesTotal
+          prompt = composeTailPrompt(task, lines, input.path, host)
+        } else {
+          const workspacePaths = (rows ?? []).filter((w) => isLocalHostId(w.hostId)).map((w) => w.path)
+          copyPath = await copyToPrivateFolder(reader, input.path, input.side, job, workspacePaths)
+          prompt = finishPrompt(`${task}\n\n${t('handoff.prompt.copy', { path: input.path, host, copyPath })}`)
+        }
+      } finally {
+        await reader.close().catch(() => undefined)
+      }
+    }
+    if (job.abort.signal.aborted) throw coded('cancelled', 'cancelled')
+    const { terminalId } = await orca.host.call('agent.launch', {
+      workspaceId: input.workspaceId,
+      agent: input.agent,
+      prompt
+    })
+    await orca.storage.set(LAST_AGENT_KEY, input.agent).catch(() => undefined)
+    end({ status: 'done', terminalId, copyPath })
+  } catch (err) {
+    if (copyPath) await removeCopyDir(dirname(copyPath))
+    if (job.abort.signal.aborted) end({ status: 'cancelled', copyPath: undefined })
+    else end({ status: 'error', message: errorMessage(err), copyPath: undefined })
+  }
+}
+
+/** Stops running handoffs and removes every local copy this run made. */
+export async function deactivateTerminalAgent(): Promise<void> {
+  if (leaseTimer) {
+    clearInterval(leaseTimer)
+    leaseTimer = null
+  }
+  for (const job of jobs.values()) job.abort.abort()
+  jobs.clear()
+  await Promise.all([...copyDirs.keys()].map((dir) => removeCopyDir(dir)))
+}

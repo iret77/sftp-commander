@@ -151,7 +151,7 @@ interface SftpLike {
   end(): void
 }
 
-interface OpenSshTarget {
+export interface OpenSshTarget {
   target: string
   extraArgs: string[]
   /**
@@ -431,6 +431,33 @@ async function applyHostKeyPolicy(
   const policy = candidateHostKeyPolicy(own, profile, identity)
   if (policy === own) return candidate
   return { target: candidate.target, extraArgs: [...candidate.extraArgs, '-o', `StrictHostKeyChecking=${policy}`] }
+}
+
+/**
+ * The OpenSSH route an interactive terminal takes to a host, as the transport reaches it: for
+ * OpenSSH hosts its first connection candidate (live VPN IP through the alias with the alias's host
+ * key settings, else the alias, else the hostname); for password or passphrase hosts (which the
+ * transport opens over ssh2) the address ssh2 tries first, reached the same way, so plain `ssh` can
+ * ask for the password. The host key policy is the one the transport applies.
+ */
+export async function resolveTerminalSshRoute(profile: HostProfile): Promise<OpenSshTarget> {
+  clearSshConfigCache()
+  const identity = await resolveSshIdentity(profile)
+  const useOpenSsh =
+    profile.authMethod === 'openssh' ||
+    profile.authMethod === 'agent' ||
+    (profile.authMethod === 'key' && !profile.hasSecret)
+  if (useOpenSsh) {
+    const [first] = await buildOpenSshCandidates(profile, identity)
+    if (first) return applyHostKeyPolicy(first, profile, identity)
+  }
+  const address = profile.orcaVpnHost || profile.hostname || profile.sshAlias || profile.name
+  const { primary } = identity
+  const target =
+    profile.sshAlias && primary && address !== profile.sshAlias
+      ? await buildAliasAddressTarget({ ...profile, sshAlias: profile.sshAlias }, address, { ...identity, primary }, 10)
+      : buildDirectOpenSshTarget(address, identity.user, profile.port, profile.identityFile, 10)
+  return applyHostKeyPolicy(target, profile, identity)
 }
 
 /**
@@ -920,6 +947,8 @@ export class SshSftpTransport implements RemoteTransport {
   readonly hostId: string
   readonly hostName: string
   readonly mode: 'openssh-sftp' | 'ssh2-sftp'
+  /** The OpenSSH target and options this connection was opened with (OpenSSH mode only). */
+  readonly openSshRoute: OpenSshTarget | null
   private _alive = true
   private closed = false
   /** Rejecters of the SFTP requests that have been sent and not answered yet. */
@@ -934,6 +963,7 @@ export class SshSftpTransport implements RemoteTransport {
     hostId: string
     hostName: string
     mode: 'openssh-sftp' | 'ssh2-sftp'
+    openSshRoute?: OpenSshTarget
     sftp: SftpLike
     openExec: ExecOpener
     destroy: () => void
@@ -942,6 +972,7 @@ export class SshSftpTransport implements RemoteTransport {
     this.hostId = params.hostId
     this.hostName = params.hostName
     this.mode = params.mode
+    this.openSshRoute = params.openSshRoute ?? null
     this.sftp = this.guardRequests(params.sftp)
     this.openExec = params.openExec
     this.destroyFn = params.destroy
@@ -1007,11 +1038,13 @@ export class SshSftpTransport implements RemoteTransport {
       const candidates = await buildOpenSshCandidates(profile, identity)
       for (const candidate of candidates) {
         try {
-          const session = await createOpenSshSftpSession(await applyHostKeyPolicy(candidate, profile, identity))
+          const route = await applyHostKeyPolicy(candidate, profile, identity)
+          const session = await createOpenSshSftpSession(route)
           return new SshSftpTransport({
             hostId: profile.id,
             hostName: profile.name,
             mode: 'openssh-sftp',
+            openSshRoute: route,
             ...session
           })
         } catch (err) {
