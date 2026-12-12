@@ -78,6 +78,9 @@ export default {
   'worker.error.invalidFileName': 'Invalid file name.',
   'worker.error.invalidNewName': 'Invalid new name.',
   'worker.error.alreadyExists': '"{name}" already exists. Choose another name.',
+  'worker.error.renameStagingLeft':
+    '"{name}" was renamed, but its temporary second name "{path}" could not be removed.',
+  'worker.error.noFreeStagingName': 'No free temporary name was found next to "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" already exists, and another program created "{source}" again meanwhile. Nothing was replaced; the file you renamed is kept as "{kept}".',
   'worker.error.noFreeBackupName': 'No free backup name found for "{name}".',
