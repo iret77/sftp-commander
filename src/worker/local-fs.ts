@@ -167,8 +167,13 @@ export interface RenameNoOverwriteHooks {
   beforeClaim?: () => Promise<void>
   /** Hard-link path: runs after the target name was claimed and before the staging name is removed. */
   beforeRelease?: () => Promise<void>
-  /** Behaves as on a volume without hard links, so the plain check-then-rename path runs. */
+  /** Behaves as on a volume without hard links, so the fallback path (no hard links, folders) runs. */
   noHardLinks?: boolean
+  /**
+   * Replaces the no-replace rename of the fallback path (to inject a competitor right at the file
+   * system operation). `null` behaves as where none is available (0.5.1 check-then-rename).
+   */
+  renameNoReplace?: ((oldPath: string, newPath: string) => Promise<NoReplaceResult>) | null
   /** Replaces every `link()` of the rename (to inject failures). */
   link?: (existingPath: string, newPath: string) => Promise<void>
   /** Replaces every `rename()` of the hard-link path (to inject failures). */
@@ -193,19 +198,31 @@ function namesLeftError(name: string, path: string, cause: unknown): Error {
   return new Error(t('worker.error.renameLeftStaged', { name, path }), { cause })
 }
 
+/** Keeps every error of a failure and its recovery (`cause` of the reported error). */
+function bothErrors(first: unknown, second: unknown): unknown {
+  if (first === undefined || first === null) return second
+  if (second === undefined || second === null) return first
+  return new AggregateError([first, second], 'rename and recovery failed')
+}
+
 /**
  * Removes a hard link this process created under `path`, but only while it still is a second name of
  * `expected` (same entry, at least one other name), so nothing anyone else put there is deleted.
- * Otherwise the name is left alone and reported with its full path.
+ * Otherwise the name is left alone and reported with its full path (`leftError`, given the cause).
  */
-async function removeOwnLink(path: string, expected: BigIntStats, name: string, cause?: unknown): Promise<void> {
+async function removeOwnLink(
+  path: string,
+  expected: BigIntStats,
+  leftError: (cause: unknown) => Error,
+  cause?: unknown
+): Promise<void> {
   const current = await lstat(path, { bigint: true }).catch(() => null)
   if (!current) return
-  if (!sameEntry(current, expected) || current.nlink < 2n) throw namesLeftError(name, path, cause)
+  if (!sameEntry(current, expected) || current.nlink < 2n) throw leftError(cause)
   try {
     await unlink(path)
   } catch (err) {
-    throw namesLeftError(name, path, err)
+    throw leftError(bothErrors(cause, err))
   }
 }
 
@@ -228,7 +245,7 @@ async function canHardLinkSource(
     }
     const linked = await lstat(probe, { bigint: true }).catch(() => null)
     if (!linked) return true
-    await removeOwnLink(probe, linked, basename(oldPath))
+    await removeOwnLink(probe, linked, (cause) => namesLeftError(basename(oldPath), probe, cause))
     return true
   }
   throw new Error(t('worker.error.noFreeStagingName', { name: basename(oldPath) }))
@@ -254,14 +271,21 @@ async function reserveStagingName(path: string): Promise<{ staging: string; rese
   throw new Error(t('worker.error.noFreeStagingName', { name: basename(path) }))
 }
 
-/** Deletes the staging reservation only while it still is our empty file; else leaves and reports it. */
+/**
+ * Deletes the staging reservation only while it still is our empty file; else leaves it and reports it
+ * with its full path (also when deleting it fails), keeping `cause` and the cleanup error.
+ */
 async function releaseReservation(staging: string, reservation: BigIntStats, name: string, cause: unknown): Promise<void> {
   const current = await lstat(staging, { bigint: true }).catch(() => null)
   if (!current) return
   if (!current.isFile() || current.size !== 0n || !sameEntry(current, reservation)) {
     throw namesLeftError(name, staging, cause)
   }
-  await unlink(staging).catch(() => undefined)
+  try {
+    await unlink(staging)
+  } catch (err) {
+    if (errorCode(err) !== 'ENOENT') throw namesLeftError(name, staging, bothErrors(cause, err))
+  }
 }
 
 /**
@@ -278,9 +302,11 @@ async function releaseReservation(staging: string, reservation: BigIntStats, nam
  * left and reported with their full path.
  *
  * Folders, sources that cannot be hard-linked, and symlinks outside Linux (where `link()` may follow
- * them) keep the plain behaviour: check that the new name is free, then `rename()`. Remaining window:
- * an entry created under the new name between the check and the rename is replaced if it is a file,
- * or an empty folder when a folder is renamed. Nothing else closes it without renameat2.
+ * them) use `mv -n -T` on Linux with GNU coreutils >= 8.30, which renames with renameat2(RENAME_NOREPLACE)
+ * and so never replaces what appears under the new name. Elsewhere, and on file systems without that
+ * flag, they keep the 0.5.1 behaviour: check that the new name is free, then rename. Remaining window
+ * there: an entry created under the new name between the check and the rename is replaced if it is a
+ * file, or an empty folder when a folder is renamed.
  */
 export async function renameLocalNoOverwrite(
   oldPath: string,
@@ -316,7 +342,11 @@ export async function renameLocalNoOverwrite(
     await hooks.beforeRelease?.()
     const published = await lstat(newPath, { bigint: true }).catch(() => null)
     if (!published) throw namesLeftError(basename(newPath), staging, undefined)
-    await removeOwnLink(staging, published, basename(newPath))
+    await removeOwnLink(
+      staging,
+      published,
+      (cause) => new Error(t('worker.error.renameDoneLeftStaged', { name: basename(newPath), path: staging }), { cause })
+    )
     return
   }
 
@@ -331,18 +361,72 @@ export async function renameLocalNoOverwrite(
   try {
     await doLink(staging, oldPath)
   } catch (err) {
-    throw new Error(
-      t('worker.error.renameSourceReplaced', { name: basename(newPath), source: basename(oldPath), kept: staging }),
-      { cause: reported ?? err }
-    )
+    // One message per outcome: both names taken by others, or the rename and the way back failed.
+    const bothTaken = reported instanceof AlreadyExistsError && errorCode(err) === 'EEXIST'
+    const names = { name: basename(newPath), source: basename(oldPath), kept: staging }
+    throw new Error(t(bothTaken ? 'worker.error.renameSourceReplaced' : 'worker.error.renameNotRestored', names), {
+      cause: bothErrors(reported, err)
+    })
   }
+  const notRenamedLeft = (cause: unknown) =>
+    new Error(t('worker.error.renameRefusedLeftStaged', { source: basename(oldPath), path: staging }), { cause })
   const restored = await lstat(oldPath, { bigint: true }).catch(() => null)
   if (!restored) throw namesLeftError(basename(oldPath), staging, reported ?? undefined)
-  await removeOwnLink(staging, restored, basename(oldPath), reported ?? undefined)
+  await removeOwnLink(staging, restored, notRenamedLeft, reported ?? undefined)
   if (reported) throw reported
 }
 
-/** The 0.5.1 behaviour: refuse a taken name, then rename (see the window described above). */
+/** What a no-replace rename reports; the caller decides the outcome by looking at both names. */
+export interface NoReplaceResult {
+  /** Exit status of the helper (0 also when GNU mv up to 9.1 or from 9.5 on skipped a taken name). */
+  code: number | null
+  stderr: string
+}
+
+/** Oldest GNU coreutils whose `mv -n` tries renameat2(RENAME_NOREPLACE) first (NEWS of 8.30). */
+const MIN_GNU_MV_NOREPLACE: [number, number] = [8, 30]
+
+let noReplaceSupport: Promise<boolean> | undefined
+
+/**
+ * Whether `mv -n -T` here renames with renameat2(RENAME_NOREPLACE): Linux with GNU coreutils >= 8.30
+ * (mv.c and copy.c call gnulib's renameatu with RENAME_NOREPLACE). Where the file system lacks the flag,
+ * renameatu itself falls back to check-then-rename, the same window as 0.5.1. Checked once per process.
+ */
+export function hasNoReplaceRename(): Promise<boolean> {
+  if (process.platform !== 'linux') return Promise.resolve(false)
+  noReplaceSupport ??= new Promise((done) => {
+    execFile('mv', ['--version'], { env: { ...process.env, LC_ALL: 'C' }, timeout: 10_000 }, (err, stdout) => {
+      const match = !err && /\(GNU coreutils\) (\d+)\.(\d+)/.exec(String(stdout).split('\n')[0] ?? '')
+      if (!match) return done(false)
+      const [major, minor] = [Number(match[1]), Number(match[2])]
+      const [minMajor, minMinor] = MIN_GNU_MV_NOREPLACE
+      done(major > minMajor || (major === minMajor && minor >= minMinor))
+    })
+  })
+  return noReplaceSupport
+}
+
+/** `mv -n -T`: renames only if `newPath` is free, never into a folder there (see hasNoReplaceRename). */
+export function mvNoReplace(oldPath: string, newPath: string): Promise<NoReplaceResult> {
+  return new Promise((done) => {
+    execFile(
+      'mv',
+      ['-n', '-T', '--', oldPath, newPath],
+      { env: { ...process.env, LC_ALL: 'C' }, timeout: 60_000 },
+      (err, _stdout, stderr) => {
+        const code = err ? (typeof err.code === 'number' ? err.code : null) : 0
+        done({ code, stderr: String(stderr) })
+      }
+    )
+  })
+}
+
+/**
+ * Folders, volumes without hard links and symlinks outside Linux: an atomic no-replace rename where the
+ * system has one (see hasNoReplaceRename), else the 0.5.1 behaviour: refuse a taken name, then rename
+ * (see the window described above).
+ */
 async function renameCheckThenAct(
   oldPath: string,
   newPath: string,
@@ -352,6 +436,24 @@ async function renameCheckThenAct(
   await hooks.beforeClaim?.()
   const existing = await lstatIfExists(newPath)
   if (existing && !sameEntry(source, existing)) throw new AlreadyExistsError(newPath, basename(newPath))
+  const noReplace =
+    hooks.renameNoReplace !== undefined ? hooks.renameNoReplace : (await hasNoReplaceRename()) ? mvNoReplace : null
+  // A target that is the source itself (another hard link of it) is refused by a no-replace rename.
+  if (noReplace && !existing) {
+    const result = await noReplace(oldPath, newPath)
+    const now = await lstatIfExists(newPath).catch(() => null)
+    const left = await lstatIfExists(oldPath).catch(() => null)
+    const sourceStayed = left !== null && sameEntry(left, source)
+    if (!sourceStayed && now !== null) return
+    if (sourceStayed && now !== null && !sameEntry(now, source)) throw new AlreadyExistsError(newPath, basename(newPath))
+    if (result.code === 0 && !sourceStayed) return
+    throw new Error(
+      t('worker.error.renameFailed', {
+        name: basename(oldPath),
+        reason: result.stderr.trim() || `mv exited with ${result.code}`
+      })
+    )
+  }
   try {
     await rename(oldPath, newPath)
   } catch (err) {

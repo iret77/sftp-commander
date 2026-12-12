@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
-import { renameLocalNoOverwrite, type RenameNoOverwriteHooks } from '../src/worker/local-fs.ts'
+import { t } from '../src/shared/i18n/index.ts'
+import {
+  hasNoReplaceRename,
+  mvNoReplace,
+  renameLocalNoOverwrite,
+  type RenameNoOverwriteHooks
+} from '../src/worker/local-fs.ts'
 import { isAlreadyExists, moveAsideAsBackup } from '../src/worker/no-overwrite.ts'
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -32,14 +38,46 @@ async function expectAlreadyExists(promise: Promise<unknown>, what: string): Pro
 const HARD_LINK = { label: 'hard link', hooks: {} as RenameNoOverwriteHooks }
 const NO_HARD_LINKS = { label: 'no hard links', hooks: { noHardLinks: true } as RenameNoOverwriteHooks }
 
-for (const variant of [HARD_LINK]) {
-  test(`local rename (${variant.label}) refuses a file that appears at the target before the rename`, async () => {
+/** GNU mv with renameat2(RENAME_NOREPLACE) is available (the no-hard-link race tests need it). */
+const NO_REPLACE = await hasNoReplaceRename()
+const testWithNoReplace: typeof test = NO_REPLACE ? test : async () => undefined
+
+/**
+ * Hooks that let `competitor` act on `to` right at the file system operation that claims it: the
+ * `link()` to the new name, or the no-replace rename of the fallback path. A check-then-rename has
+ * already checked by then, so it would replace what the competitor created.
+ */
+function competitorAtClaim(
+  variant: typeof HARD_LINK,
+  to: string,
+  competitor: () => Promise<unknown>
+): RenameNoOverwriteHooks {
+  if (variant.hooks.noHardLinks) {
+    return {
+      ...variant.hooks,
+      renameNoReplace: async (oldPath, newPath) => {
+        await competitor()
+        return mvNoReplace(oldPath, newPath)
+      }
+    }
+  }
+  return {
+    ...variant.hooks,
+    link: async (existing, created) => {
+      if (created === to) await competitor()
+      await link(existing, created)
+    }
+  }
+}
+
+for (const variant of NO_REPLACE ? [HARD_LINK, NO_HARD_LINKS] : [HARD_LINK]) {
+  test(`local rename (${variant.label}) refuses a file that appears at the target right at the rename`, async () => {
     await withTempDir(async (dir) => {
       const from = join(dir, 'a.txt')
       const to = join(dir, 'b.txt')
       await writeFile(from, 'mine')
       await expectAlreadyExists(
-        renameLocalNoOverwrite(from, to, { ...variant.hooks, beforeClaim: () => writeFile(to, 'competitor') }),
+        renameLocalNoOverwrite(from, to, competitorAtClaim(variant, to, () => writeFile(to, 'competitor'))),
         variant.label
       )
       assert.equal(await readFile(to, 'utf8'), 'competitor', 'the competing file is kept')
@@ -92,13 +130,14 @@ for (const variant of [HARD_LINK]) {
       const to = join(dir, 'b.txt')
       await writeFile(from, 'v1')
       let error: unknown
-      await renameLocalNoOverwrite(from, to, {
-        ...variant.hooks,
-        beforeClaim: async () => {
+      await renameLocalNoOverwrite(
+        from,
+        to,
+        competitorAtClaim(variant, to, async () => {
           await writeFile(to, 'competitor')
           await writeFile(from, 'v2')
-        }
-      }).catch((err) => {
+        })
+      ).catch((err) => {
         error = err
       })
       assert.ok(error instanceof Error && !isAlreadyExists(error), `a specific error is reported: ${String(error)}`)
@@ -210,29 +249,155 @@ test('local rename never deletes the staged file when the staging rename reports
   })
 })
 
-test('local rename of a folder refuses an empty folder that appears at the target', async () => {
+testWithNoReplace('local rename of a folder refuses an empty folder that appears at the target right at the rename', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'src')
     const to = join(dir, 'dst')
     await mkdir(from)
     await writeFile(join(from, 'f.txt'), 'x')
-    await expectAlreadyExists(renameLocalNoOverwrite(from, to, { beforeClaim: () => mkdir(to) }), 'empty folder')
+    await expectAlreadyExists(
+      renameLocalNoOverwrite(from, to, competitorAtClaim(NO_HARD_LINKS, to, () => mkdir(to))),
+      'empty folder'
+    )
     assert.deepEqual(await readdir(to), [], 'the competing folder is kept')
     assert.equal(await readFile(join(from, 'f.txt'), 'utf8'), 'x', 'the source folder is untouched')
   })
 })
 
-test('local rename of a folder refuses a file that appears at the target', async () => {
+testWithNoReplace('local rename of a folder refuses a file that appears at the target right at the rename', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'src')
     const to = join(dir, 'dst')
     await mkdir(from)
     await expectAlreadyExists(
-      renameLocalNoOverwrite(from, to, { beforeClaim: () => writeFile(to, 'competitor') }),
+      renameLocalNoOverwrite(from, to, competitorAtClaim(NO_HARD_LINKS, to, () => writeFile(to, 'competitor'))),
       'file at folder target'
     )
     assert.equal(await readFile(to, 'utf8'), 'competitor')
     assert.ok((await lstat(from)).isDirectory())
+  })
+})
+
+/** Turns `fn` into a failure of the given errno code. */
+function failWith(code: string, what: string): never {
+  throw Object.assign(new Error(`${code}: simulated, ${what}`), { code })
+}
+
+test('local rename reports a staging reservation it cannot remove, with its full path and both errors', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        // The staging rename fails without moving anything, and the folder no longer lets us delete
+        rename: async () => {
+          await chmod(dir, 0o555)
+          failWith('EIO', 'rename')
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const left = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(left.length, 1, 'the reservation is left (it could not be deleted)')
+    assert.ok(error instanceof Error, 'the failure is reported')
+    assert.ok((error as Error).message.includes(join(dir, left[0])), `the error names it with its full path: ${error}`)
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+    assert.equal(await readFile(from, 'utf8'), 'mine', 'the source is untouched')
+  })
+})
+
+test('local rename that can neither publish nor restore says so, keeps both errors and the file', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    await renameLocalNoOverwrite(from, to, {
+      link: async (existing, created) => {
+        if (created === to || created === from) failWith('ENOSPC', `link to ${basename(created)}`)
+        await link(existing, created)
+      }
+    }).catch((err) => {
+      error = err
+    })
+    const kept = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(kept.length, 1, 'the file is kept under its staging name')
+    assert.equal(await readFile(join(dir, kept[0]), 'utf8'), 'mine')
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameNotRestored', { name: 'b.txt', source: 'a.txt', kept: join(dir, kept[0]) }),
+      'the message does not claim that the names were taken'
+    )
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+  })
+})
+
+test('local rename refused by a taken name says so when its temporary name cannot be removed', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        link: async (existing, created) => {
+          if (created === to) await writeFile(to, 'competitor')
+          await link(existing, created)
+          if (created === from) await chmod(dir, 0o555)
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const staged = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(staged.length, 1)
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameRefusedLeftStaged', { source: 'a.txt', path: join(dir, staged[0]) }),
+      'the message says the file was not renamed and names the temporary name'
+    )
+    const cause = (error as Error).cause
+    assert.ok(cause instanceof AggregateError && cause.errors.length === 2, `both errors are kept: ${String(cause)}`)
+    assert.ok(isAlreadyExists(cause.errors[0]), 'the first error is the taken name')
+    assert.equal(await readFile(from, 'utf8'), 'mine', 'the file is back under its old name')
+    assert.equal(await readFile(to, 'utf8'), 'competitor', 'the competing file is kept')
+  })
+})
+
+test('local rename that succeeded says so when its temporary name cannot be removed', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    try {
+      await renameLocalNoOverwrite(from, to, {
+        link: async (existing, created) => {
+          await link(existing, created)
+          if (created === to) await chmod(dir, 0o555)
+        }
+      }).catch((err) => {
+        error = err
+      })
+    } finally {
+      await chmod(dir, 0o755)
+    }
+    const staged = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(staged.length, 1)
+    assert.equal(
+      (error as Error).message,
+      t('worker.error.renameDoneLeftStaged', { name: 'b.txt', path: join(dir, staged[0]) })
+    )
+    assert.equal(await readFile(to, 'utf8'), 'mine', 'the file is renamed')
   })
 })
 
