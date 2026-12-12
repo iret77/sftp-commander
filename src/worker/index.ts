@@ -1451,7 +1451,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       return live && live.isAlive ? live : null
     },
     resolveTransport: (id) => resolveActiveTransport(id),
-    terminalSshRoute: resolveTerminalSshRoute
+    terminalSshRoute: resolveTerminalSshRoute,
+    getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts)
   })
 
   orca.log('SFTP Commander worker activated')

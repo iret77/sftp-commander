@@ -14,6 +14,7 @@ import type {
   HandoffStartInput,
   HandoffWorkspaceOption
 } from '../terminal-agent-protocol.ts'
+import { mapOrcaHostId } from '../shared/workspace-follow.ts'
 import type { OpenSshTarget } from './ssh-sftp-client.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -61,6 +62,8 @@ export interface TerminalAgentDeps {
   terminalSshRoute(profile: HostProfile): Promise<OpenSshTarget>
   /** The host's connection, opened when needed. */
   resolveTransport(hostId: string): Promise<RemoteTransport>
+  /** The host profiles as known now; `refresh` asks Orca and ssh_config again (as following does). */
+  getHosts(refresh: boolean): Promise<HostProfile[]>
 }
 
 interface Job {
@@ -89,9 +92,20 @@ function posixWord(word: string): string {
   return /^[\w@%+=:,./[\]-]+$/.test(word) ? word : shellQuotePosix(word)
 }
 
-/** A PowerShell single-quoted string. */
-function powerShellQuote(word: string): string {
-  return `'${word.replace(/'/g, "''")}'`
+/**
+ * A PowerShell string literal, as Orca quotes one (quotePowerShellLiteral in its
+ * shared/shell/launch/powershell-native-argument.js): PowerShell also ends a single-quoted string at
+ * the typographic single quotes U+2018 to U+201B, so each of them is doubled like `'`; a value with
+ * a line break becomes a double-quoted string with backtick escapes, which stays on one line.
+ */
+export function powerShellQuote(value: string): string {
+  if (/[\r\n]/.test(value)) {
+    const escaped = value.replace(/[`$"\u201C\u201D\u201E\r\n]/g, (char) =>
+      char === '\r' ? '`r' : char === '\n' ? '`n' : `\`${char}`
+    )
+    return `"${escaped}"`
+  }
+  return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`
 }
 
 function assertSafePath(path: string): void {
@@ -234,17 +248,70 @@ export async function readTailLines(reader: FileReader): Promise<string[]> {
 
 // ------------------------------------------------------------------ prompts
 
+/**
+ * Characters that would break a quoted one-line mention or hide text from the reader: control
+ * characters, line and paragraph separators, bidirectional and zero-width marks, the BOM.
+ */
+const PROMPT_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g
+
+/**
+ * Untrusted text (a file name, a path, a host name) as one quoted line: double quotes and
+ * backslashes are escaped and every character of PROMPT_UNSAFE is written visibly as `\uXXXX`, so a
+ * name can neither end the line nor the quotes and say something of its own.
+ */
+export function promptQuote(value: string): string {
+  return `"${value.replace(/["\\]/g, '\\$&').replace(PROMPT_UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}"`
+}
+
+/** A Markdown code fence longer than any backtick run in `text`, so nothing in it can close the fence. */
+export function fenceFor(text: string): string {
+  let longest = 0
+  for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length)
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+/** What the agent is told about the file: host and path, quoted and labelled as untrusted data. */
+function fileDataLines(path: string, host: string): string {
+  return [
+    t('handoff.prompt.untrusted'),
+    t('handoff.prompt.host', { host: promptQuote(host) }),
+    t('handoff.prompt.path', { path: promptQuote(path) })
+  ].join('\n')
+}
+
+/** The task followed by host and path only. */
+export function composePathPrompt(task: string, path: string, host: string, limit = HOST_TEXT_LIMIT): string {
+  return finishPrompt(`${task}\n\n${fileDataLines(path, host)}`, limit)
+}
+
+/** The task followed by host, path and where the local copy lies. */
+export function composeCopyPrompt(task: string, path: string, host: string, copyPath: string, limit = HOST_TEXT_LIMIT): string {
+  return finishPrompt(
+    `${task}\n\n${fileDataLines(path, host)}\n${t('handoff.prompt.copy', { copyPath: promptQuote(copyPath) })}`,
+    limit
+  )
+}
+
 /** The task followed by as many of the file's last lines as Orca's prompt limit allows. */
 export function composeTailPrompt(task: string, lines: string[], path: string, host: string, limit = HOST_TEXT_LIMIT): string {
-  const build = (body: string[], count: number) =>
-    `${task}\n\n${t('handoff.prompt.tailHeader', { path, host, count })}\n\`\`\`\n${body.join('\n')}\n\`\`\``
+  const head = `${task}\n\n${fileDataLines(path, host)}\n`
+  const build = (body: string[], count: number) => {
+    const text = body.join('\n')
+    const fence = fenceFor(text)
+    return `${head}${t('handoff.prompt.tailHeader', { count })}\n${fence}\n${text}\n${fence}`
+  }
   if (build([], 0).length > limit) throw coded(t('handoff.error.promptTooLong', { limit }), 'invalid_params')
   let count = 0
   while (count < lines.length && build(lines.slice(lines.length - count - 1), count + 1).length <= limit) count++
   if (count === 0 && lines.length > 0) {
-    // Not even the last line fits whole: give its end.
-    const room = limit - build([''], 1).length - 1
-    if (room > 0) return build([`…${lines[lines.length - 1].slice(-room)}`], 1)
+    // Not even the last line fits whole: give its end (a longer fence it needs shortens it further).
+    const last = lines[lines.length - 1]
+    let room = limit - build([''], 1).length - 1
+    while (room > 0) {
+      const prompt = build([`…${last.slice(-room)}`], 1)
+      if (prompt.length <= limit) return prompt
+      room -= prompt.length - limit
+    }
   }
   return build(lines.slice(lines.length - count), count)
 }
@@ -354,29 +421,53 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     return (await deps.getHostProfile(hostId)).name
   }
 
+  /**
+   * The plugin host profile the workspace runs on: null on this computer, a profile id for a host
+   * mapped as following maps it (`ssh:<target>`, `runtime:<id>`), '' for a host with no profile.
+   */
+  async function workspaceHostProfileId(orcaHostId: string | null): Promise<string | null> {
+    if (isLocalHostId(orcaHostId)) return null
+    const hosts = await deps.getHosts(false).catch(() => [] as HostProfile[])
+    let mapped = mapOrcaHostId(orcaHostId, hosts)
+    if (!mapped) {
+      // A host added in Orca since the last discovery: look again once.
+      mapped = mapOrcaHostId(orcaHostId, await deps.getHosts(true).catch(() => hosts))
+    }
+    if (!mapped) return ''
+    return mapped.kind === 'remote' ? mapped.host.id : null
+  }
+
   handle('terminal.openHere', async (input) => {
     requireHostMethod(orca, 'terminal.create')
     const workspace = await focusedWorkspace(orca)
     const rows = await listWorkspaces(orca)
     const row = rows?.find((w) => w.id === workspace.id)
-    // The command runs on the workspace's host; this computer's folders and SSH settings are not there.
-    if (row && !isLocalHostId(row.hostId)) {
-      throw coded(t('handoff.error.workspaceNotLocal', { name: workspace.name }), 'unavailable')
-    }
+    // The command runs on the workspace's host: on this computer, or on the host Orca reaches it on.
+    const workspaceHost = row ? await workspaceHostProfileId(row.hostId) : null
     let command: string
     let title: string
-    if (input.side === 'local') {
-      const dir = input.isDirectory ? input.path : dirname(input.path)
-      command = localTerminalCommand(dir)
-      title = dir
-    } else {
-      if (!input.hostId) throw coded(t('worker.error.noRemoteHost'), 'invalid_params')
+    if (workspaceHost === null) {
+      if (input.side === 'local') {
+        const dir = input.isDirectory ? input.path : dirname(input.path)
+        command = localTerminalCommand(dir)
+        title = dir
+      } else {
+        if (!input.hostId) throw coded(t('worker.error.noRemoteHost'), 'invalid_params')
+        const dir = input.isDirectory ? input.path : posixDirname(input.path)
+        const remoteCommand = remoteShellCommand(dir)
+        const profile = await deps.getHostProfile(input.hostId)
+        const route = deps.liveTransport(input.hostId)?.openSshRoute ?? (await deps.terminalSshRoute(profile))
+        command = remoteTerminalCommand(interactiveSshArgv(route, remoteCommand))
+        title = `${profile.name}: ${dir}`
+      }
+    } else if (input.side === 'remote' && input.hostId && workspaceHost === input.hostId) {
+      // The workspace runs on the shown host: its terminal is already there, no ssh.
       const dir = input.isDirectory ? input.path : posixDirname(input.path)
-      const remoteCommand = remoteShellCommand(dir)
-      const profile = await deps.getHostProfile(input.hostId)
-      const route = deps.liveTransport(input.hostId)?.openSshRoute ?? (await deps.terminalSshRoute(profile))
-      command = remoteTerminalCommand(interactiveSshArgv(route, remoteCommand))
-      title = `${profile.name}: ${dir}`
+      command = remoteShellCommand(dir)
+      title = `${(await deps.getHostProfile(input.hostId)).name}: ${dir}`
+    } else {
+      // Another host: neither this computer's folders and SSH settings nor the shown host's folders are there.
+      throw coded(t('handoff.error.workspaceNotLocal', { name: workspace.name }), 'unavailable')
     }
     if (command.length > HOST_TEXT_LIMIT) {
       throw coded(t('handoff.error.commandTooLong', { limit: HOST_TEXT_LIMIT }), 'invalid_params')
@@ -441,7 +532,11 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
       hostLabel: label,
       path: input.path,
       size,
-      promptLimit: HOST_TEXT_LIMIT
+      promptLimit: HOST_TEXT_LIMIT,
+      // Names the file once, quoted on one line; host, path and content follow as data at launch.
+      defaultPrompt: t('handoff.dialog.defaultPrompt', {
+        name: promptQuote(input.side === 'local' ? basename(input.path) : posixBasename(input.path))
+      })
     } satisfies HandoffInfo
   })
 
@@ -502,7 +597,7 @@ async function runHandoff(
   try {
     let prompt: string
     if (mode === 'path') {
-      prompt = finishPrompt(`${task}\n\n${t('handoff.prompt.path', { path: input.path, host })}`)
+      prompt = composePathPrompt(task, input.path, host)
     } else {
       const rows = mode === 'copy' ? await listWorkspaces(orca) : null
       if (mode === 'copy') {
@@ -522,7 +617,7 @@ async function runHandoff(
         } else {
           const workspacePaths = (rows ?? []).filter((w) => isLocalHostId(w.hostId)).map((w) => w.path)
           copyPath = await copyToPrivateFolder(reader, input.path, input.side, job, workspacePaths)
-          prompt = finishPrompt(`${task}\n\n${t('handoff.prompt.copy', { path: input.path, host, copyPath })}`)
+          prompt = composeCopyPrompt(task, input.path, host, copyPath)
         }
       } finally {
         await reader.close().catch(() => undefined)

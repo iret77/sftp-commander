@@ -34,6 +34,8 @@ export interface HandoffInfo {
   size: number
   /** Orca's limit for a prompt, in characters. */
   promptLimit: number
+  /** The prefilled task: names the file once, quoted on one line (host, path and content follow as data). */
+  defaultPrompt: string
 }
 
 export interface HandoffStartInput {
