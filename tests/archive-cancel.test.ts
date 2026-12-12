@@ -261,7 +261,10 @@ for (const setsid of [true, false]) {
 
 test('remote: disconnecting while an archive job runs stops the remote process instead of orphaning it', async () => {
   await withFakeTools(async ({ root, bin, pidsFile }) => {
-    await fakeTool(bin, 'tar')
+    // tar ignores SIGTERM, so only the kill helper's SIGKILL stops it, and that also kills the
+    // compress shell before its own cleanup trap can run: the temp file is then removed only by
+    // the kill helper, which must still get to run although the connection is being closed.
+    await fakeTool(bin, 'tar', { ignoreTerm: true })
     await mkdir(join(root, 'docs'))
     await withRemote(true, root, async (worker, remote) => {
       const { jobId } = await worker.request('fs.compress', {
@@ -272,9 +275,16 @@ test('remote: disconnecting while an archive job runs stops the remote process i
         format: 'tar.gz'
       })
       const pids = await waitForFakeProcesses(pidsFile)
+      assert.equal((await tempFiles(root)).length, 1, 'tar writes into a temp file')
+      // disconnect answers at once; stopping the command and removing its temp file go on behind
+      // it (SIGKILL after the 5 s grace period, then rm), with the connection kept open until then.
       await worker.request('connection.disconnect', { hostId: remote.hostId })
-      await assertAllGone(pids)
-      assert.deepEqual(await tempFiles(root), [])
+      await waitUntil(() => pids.every((p) => !isRunning(p)), 15_000, 'the remote processes are killed').catch(() =>
+        assert.fail(`still running after disconnect: ${pids.filter(isRunning).join(', ')}`)
+      )
+      await waitUntil(async () => (await tempFiles(root)).length === 0, 15_000, 'the temp file is removed').catch(async () =>
+        assert.fail(`temp file left behind after disconnect: ${(await tempFiles(root)).join(', ')}`)
+      )
       assert.deepEqual(await waitForJob(worker, jobId), { status: 'cancelled' })
     })
   })
