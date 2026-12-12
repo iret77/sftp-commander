@@ -28,6 +28,8 @@ export interface ContextMenuCallbacks {
   onCopyPath: (entry: FileEntry) => void
   onDelete: (paneId: PaneId, entries: FileEntry[]) => void
   onRefresh: (paneId: PaneId) => void
+  /** Bookmarks the folder of the menu: a folder entry, a file's folder, or the pane's folder. */
+  onBookmarkFolder?: (paneId: PaneId, entry: FileEntry | null) => void
   canTransfer: boolean
 }
 
@@ -178,6 +180,14 @@ export function ContextMenu({
           <Icon name="file-text" size={13} /> {t('dialogs.contextMenu.newFile')}
         </span>
       </button>
+
+      {callbacks.onBookmarkFolder && menu.entries.length <= 1 && (
+        <button class="ctx-item" onClick={() => run(() => callbacks.onBookmarkFolder?.(menu.paneId, single))}>
+          <span class="ctx-item-left">
+            <Icon name="star" size={13} /> {t('dialogs.contextMenu.bookmarkFolder')}
+          </span>
+        </button>
+      )}
 
       {single && (
         <>

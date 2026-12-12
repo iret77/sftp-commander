@@ -29,6 +29,7 @@ import type {
   TransferSnapshot,
   WorkspaceHint
 } from '../shared/types.ts'
+import { BookmarksMenu, type SyncPairSummary } from './components/BookmarksMenu.tsx'
 import { ConnectionsManager } from './components/ConnectionsManager.tsx'
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu.tsx'
 import { FilePane } from './components/FilePane.tsx'
@@ -48,6 +49,9 @@ import {
 import { QuickEditor } from './components/QuickEditor.tsx'
 import { QuickHubPopover } from './components/QuickHubPopover.tsx'
 import { TransferPanel } from './components/TransferPanel.tsx'
+import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
+import { useWorkspaceFollow } from './use-workspace-follow.ts'
+import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import {
   applyPaneListing,
   beginPaneListing,
@@ -1326,18 +1330,73 @@ function App() {
     notify(t('app.hosts.removed'))
   }
 
-  const handleToggleBookmark = async (paneId: PaneId) => {
-    const pane = getPane(paneId)
-    const endpoint = paneActionTarget(pane)
-    if (!endpoint || !pane.path) return
-    const res = await requestWorker('bookmarks.toggle', {
-      side: endpoint.kind,
-      path: pane.path,
-      label: posixBasename(pane.path) || pane.path,
-      hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
-    })
-    setBookmarks(res.bookmarks)
+  // === Follow workspace & bookmarks ===
+  const workspaceFollow = useWorkspaceFollow({
+    getPane,
+    patchPane,
+    loadPaneDirectory,
+    connectHostById,
+    notify,
+    hostsRef,
+    hostStatesRef,
+    localHomeRef
+  })
+
+  const handleAddBookmark = async (paneId: PaneId, path: string) => {
+    const endpoint = takeTarget(paneId)
+    if (!endpoint || !path) return
+    try {
+      const res = await requestWorker('bookmarks.add', {
+        side: endpoint.kind,
+        path,
+        label: posixBasename(path) || path,
+        hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
+      })
+      setBookmarks(res.bookmarks)
+      notify(t(res.added ? 'app.bookmarks.added' : 'app.bookmarks.exists', { path: res.bookmark.path }))
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true)
+    }
   }
+
+  const handleRemoveBookmark = async (id: string) => {
+    try {
+      const res = await requestWorker('bookmarks.remove', { id })
+      setBookmarks(res.bookmarks)
+      notify(t('app.bookmarks.removed'))
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true)
+    }
+  }
+
+  /** Opens a bookmark: navigates a connected pane, or connects the pane's host there first. */
+  const openBookmark = (paneId: PaneId, path: string) => {
+    const ep = getPane(paneId).endpoint
+    if (ep?.kind === 'remote' && !isEndpointConnected(ep)) {
+      void connectHostById(ep.hostId, { attachToPane: paneId, overrideRemotePath: path })
+      return
+    }
+    void navigatePane(paneId, path)
+  }
+
+  /** Saved sync pairs from the sync worker; none when this worker has no `sync.pairs.list`. */
+  const loadSyncPairs = useCallback(async (): Promise<SyncPairSummary[]> => {
+    const request = orca.plugin.request as unknown as (name: string) => Promise<unknown>
+    const res = (await request('sync.pairs.list').catch(() => null)) as { pairs?: unknown } | null
+    if (!res || !Array.isArray(res.pairs)) return []
+    return res.pairs.filter(
+      (p): p is SyncPairSummary =>
+        !!p &&
+        typeof p === 'object' &&
+        typeof (p as SyncPairSummary).id === 'string' &&
+        typeof (p as SyncPairSummary).localPath === 'string' &&
+        typeof (p as SyncPairSummary).remoteHostId === 'string' &&
+        typeof (p as SyncPairSummary).remotePath === 'string'
+    )
+  }, [])
+
+  // The integrator connects this to the sync dialog.
+  const openSyncPair = (_pair: SyncPairSummary) => undefined
 
   const refreshHostsList = useCallback(() => {
     void requestWorker('hosts.list')
@@ -1603,6 +1662,10 @@ function App() {
       openPaneModal(paneId, (endpoint, path) => ({ kind: 'delete', paneId, side: endpoint.kind, endpoint, path, entries }))
     },
     onRefresh: (paneId: PaneId) => void refreshPane(paneId),
+    onBookmarkFolder: (paneId: PaneId, entry: FileEntry | null) => {
+      const folder = !entry ? getPane(paneId).path : entry.isDirectory ? entry.path : posixDirname(entry.path)
+      void handleAddBookmark(paneId, folder)
+    },
     canTransfer: contextMenu
       ? contextMenu.paneId === 'left'
         ? canTransferLeftToRight
@@ -1674,10 +1737,31 @@ function App() {
           ? 'download'
           : 'upload'
 
-    const paneBookmarks =
-      side === 'local'
-        ? bookmarks.filter((b) => b.side === 'local')
-        : bookmarks.filter((b) => b.side === 'remote' && (!b.hostId || b.hostId === hostId))
+    const workspaceHere = workspaceForPane(workspaceFollow.target, paneId, hostId ?? null, side === 'local')
+    const headerAccessory = (
+      <PaneWorkspaceBar
+        workspaceHere={workspaceHere?.name ?? null}
+        follow={workspaceFollow.follow[paneId]}
+        narrow={narrow}
+        onToggleFollow={(on) => workspaceFollow.setFollow(paneId, on)}
+      >
+        <BookmarksMenu
+          side={side}
+          hostId={hostId ?? null}
+          hostLabel={side === 'local' ? t('app.endpoint.local') : title}
+          currentPath={from ? pane.path : ''}
+          bookmarks={bookmarksOfHost(bookmarks, side, hostId)}
+          activeWorkspace={workspaceHere ? { name: workspaceHere.name, path: workspaceHere.path } : null}
+          hostName={(id) => hosts.find((h) => h.id === id)?.name || id}
+          narrow={narrow}
+          onNavigate={(p) => openBookmark(paneId, p)}
+          onAdd={(p) => void handleAddBookmark(paneId, p)}
+          onRemove={(id) => void handleRemoveBookmark(id)}
+          loadSyncPairs={loadSyncPairs}
+          onOpenSyncPair={openSyncPair}
+        />
+      </PaneWorkspaceBar>
+    )
 
     return (
       <FilePane
@@ -1698,14 +1782,13 @@ function App() {
         connected={connected}
         showHidden={pane.showHidden}
         narrow={narrow}
-        bookmarks={paneBookmarks}
+        headerAccessory={headerAccessory}
         selectedPaths={pane.selected}
         onSelectEndpoint={(nextEp) => void selectPaneEndpoint(paneId, nextEp)}
         onOpenConnectionsManager={() => setConnectionsOpen(true)}
         onToggleHidden={() => patchPane(paneId, (prev) => ({ ...prev, showHidden: !prev.showHidden }))}
         onNavigate={(p, rel) => void navigatePane(paneId, p, rel)}
         onRefresh={() => void refreshPane(paneId)}
-        onToggleBookmark={() => void handleToggleBookmark(paneId)}
         onSelectChange={(next) => patchPane(paneId, { selected: next })}
         onOpenEntry={(entry) => {
           if (entry.isDirectory) void navigatePane(paneId, entry.path, { kind: 'enter', name: entry.name })
@@ -2410,6 +2493,8 @@ function App() {
           onClose={() => setModal(null)}
         />
       )}
+
+      <FollowStatusLine target={workspaceFollow.target} follow={workspaceFollow.follow} />
 
       {(archiveJobs.length > 0 || toast) && (
         <div class="bottom-stack">

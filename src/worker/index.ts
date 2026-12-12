@@ -30,6 +30,9 @@ import {
   type StoredHostBinding
 } from './host-discovery.ts'
 import { ArchiveJobs } from './archive-jobs.ts'
+import { addBookmark, bookmarksOfHost, removeBookmark } from '../shared/bookmarks.ts'
+import { sanitizeFollowFlags } from '../shared/workspace-follow.ts'
+import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
   chmodLocal,
@@ -340,7 +343,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         rightEndpoint:
           raw?.rightEndpoint && (raw.rightEndpoint.kind === 'local' || raw.rightEndpoint.kind === 'remote')
             ? raw.rightEndpoint
-            : undefined
+            : undefined,
+        followWorkspace: sanitizeFollowFlags(raw?.followWorkspace)
       }
     } catch {
       cachedSession = { ...DEFAULT_SESSION, remotePathsByHost: {} }
@@ -610,10 +614,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     void loadSettings().then((s) => transferManager.setMaxConcurrent(s.maxConcurrentTransfers))
   })
 
+  const workspaceFollower = new WorkspaceFollower({
+    host: orca.host,
+    getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
+    post: (payload) => post('workspace.follow', payload)
+  })
+
   // Live workspace sync
-  orca.events.on('workspace.changed', async () => {
+  orca.events.on('workspace.changed', async (event) => {
     const hint = await computeWorkspaceHint()
     post('workspace.hint', hint)
+    await workspaceFollower.onChanged(event?.context ?? null)
+  })
+
+  handle('workspace.follow.current', async () => {
+    const [target, session] = await Promise.all([workspaceFollower.readCurrent(), loadSession()])
+    return { target, follow: sanitizeFollowFlags(session.followWorkspace) }
   })
 
   // === Panel RPC Handlers ===
@@ -1316,6 +1332,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
     }
     await saveBookmarks(list)
+    return { bookmarks: list }
+  })
+
+  handle('bookmarks.list', async ({ side, hostId }) => ({
+    bookmarks: bookmarksOfHost(await loadBookmarks(), side, hostId)
+  }))
+
+  handle('bookmarks.add', async ({ side, path, label, hostId }) => {
+    if (typeof path !== 'string' || !path.trim()) throw new Error(t('worker.error.bookmarkPathMissing'))
+    if (side === 'remote' && !hostId) throw new Error(t('worker.error.bookmarkHostMissing'))
+    const result = addBookmark(
+      await loadBookmarks(),
+      { side, path, label, hostId },
+      () => `bm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    )
+    if (result.added) await saveBookmarks(result.list)
+    return { bookmark: result.entry, added: result.added, bookmarks: result.list }
+  })
+
+  handle('bookmarks.remove', async ({ id }) => {
+    const before = await loadBookmarks()
+    const list = removeBookmark(before, id)
+    if (list.length !== before.length) await saveBookmarks(list)
     return { bookmarks: list }
   })
 

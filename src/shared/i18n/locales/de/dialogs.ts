@@ -137,6 +137,7 @@ export default {
   'dialogs.contextMenu.newFolder': 'Neuer Ordner',
   'dialogs.contextMenu.newFile': 'Neue Datei',
   'dialogs.contextMenu.copyPath': 'Pfad kopieren',
+  'dialogs.contextMenu.bookmarkFolder': 'Ordner merken',
   'dialogs.contextMenu.permissions': 'Berechtigungen (chmod)',
   'dialogs.contextMenu.refresh': 'Aktualisieren',
 

@@ -68,6 +68,8 @@ export interface PersistedSessionState {
   syncBrowsing?: boolean
   leftEndpoint?: PaneEndpoint
   rightEndpoint?: PaneEndpoint | null
+  /** Panes that follow Orca's focused workspace (default: both). */
+  followWorkspace?: { left: boolean; right: boolean }
 }
 
 export interface SaveHostInput {
