@@ -131,9 +131,9 @@ export async function suggestFreeArchiveName(
 }
 
 /**
- * Shell code that moves the finished "$sftpb_tmp" to "$sftpb_out" (both in the current folder) without
- * replacing an entry another process created there meanwhile; a lost race exits 1 with the usual
- * "already exists" message. Works with GNU coreutils, BusyBox and BSD userlands (no `-T`, `-n` of mv
+ * Shell code that moves the finished "$sftpb_tmp" to "$sftpb_out" (same folder; `tempBaseName` is the
+ * temp file's own name) without replacing an entry another process created there meanwhile; a lost
+ * race keeps that entry and exits 1 with the usual "already exists" message, so it is never silent. Works with GNU coreutils, BusyBox and BSD userlands (no `-T`, `-n` of mv
  * or renameat2 needed):
  * - `ln` (a hard link) fails atomically when the name is taken. `-n` keeps a symlink at the name from
  *   being followed. A folder that appears at the name would make `ln` link into it, so the result is
@@ -142,13 +142,14 @@ export async function suggestFreeArchiveName(
  *   empty placeholder and `mv -f` replaces it. Remaining window: a process that deletes the
  *   placeholder and creates its own entry under the name before the `mv` has that entry replaced.
  */
-function moveIntoPlaceNoClobber(finalName: string, existsTest: string): string {
+function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string): string {
+  const existsTest = `{ [ -e "$sftpb_out" ] || [ -L "$sftpb_out" ]; }`
   const existsLine = stderrLine(t('worker.archive.targetExists', { name: finalName }))
   const folderLine = stderrLine(t('worker.archive.targetIsFolder', { name: finalName }))
   return [
     `if ln -n -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then`,
     `  if [ "$sftpb_out" -ef "$sftpb_tmp" ]; then rm -f -- "$sftpb_tmp"`,
-    `  else rm -f -- "$sftpb_out/$sftpb_tmp"; ${folderLine}; exit 1`,
+    `  else rm -f -- "$sftpb_out"/${shellQuotePosix(tempBaseName)}; ${folderLine}; exit 1`,
     `  fi`,
     `elif ${existsTest}; then`,
     `  ${existsLine}; exit 1`,
@@ -200,7 +201,7 @@ export function buildCompressCommand(
     `if [ -e "$sftpb_tmp" ] || [ -L "$sftpb_tmp" ]; then exit 1; fi`,
     cleanupTrap('sftpb_tmp'),
     archiveCmd + ' || exit $?',
-    options.replace ? `mv -f -- "$sftpb_tmp" "$sftpb_out"` : moveIntoPlaceNoClobber(finalName, existsTest)
+    options.replace ? `mv -f -- "$sftpb_tmp" "$sftpb_out"` : moveIntoPlaceNoClobber(finalName, tempName)
   ].join('\n')
   return { command, outputPath, format, tempPaths: [posixJoin(cwd, tempName)] }
 }
@@ -344,7 +345,8 @@ export function buildExtractCommand(
     case 'gz': {
       const outName = stripArchiveExtension(filename)
       const outFile = posixJoin(targetDir, outName)
-      const tempFile = posixJoin(targetDir, `.${outName.slice(0, 100)}.${nonce}.part`)
+      const tempName = `.${outName.slice(0, 100)}.${nonce}.part`
+      const tempFile = posixJoin(targetDir, tempName)
       tempPaths.push(tempFile)
       extractCmd = [
         `sftpb_out=${shellQuotePosix(outFile)}`,
@@ -355,7 +357,8 @@ export function buildExtractCommand(
         `(set -C; : > "$sftpb_tmp") || exit 1`,
         cleanupTrap('sftpb_tmp'),
         `gzip -dc ${quotedArchive} > "$sftpb_tmp" || exit $?`,
-        `mv -f -- "$sftpb_tmp" "$sftpb_out"`
+        // keep: a file that appeared during gzip is kept and reported (the archive still holds the data)
+        keep ? moveIntoPlaceNoClobber(outName, tempName) : `mv -f -- "$sftpb_tmp" "$sftpb_out"`
       ].join('\n')
       break
     }

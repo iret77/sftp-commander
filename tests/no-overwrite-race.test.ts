@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { buildCompressCommand } from '../src/worker/archive-commands.ts'
+import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
 import { renameLocalNoOverwrite, type RenameNoOverwriteHooks } from '../src/worker/local-fs.ts'
 import { isAlreadyExists, moveAsideAsBackup } from '../src/worker/no-overwrite.ts'
 
@@ -160,11 +161,23 @@ async function runCompressRace(
   const work = join(root, 'work')
   await mkdir(work)
   await writeFile(join(work, 'data.txt'), 'payload')
+  const plan = buildCompressCommand(work, ['data.txt'], 'out', 'tar.gz')
+  return { ...runRace(root, userland, competitor, plan.command, join(work, 'out.tar.gz')), work }
+}
+
+/** Runs `command` with the `ln`/`mv` competitor wrappers; `$OUT` names the contested path. */
+function runRace(
+  root: string,
+  userland: 'host' | 'busybox',
+  competitor: { ln?: string; mv?: string },
+  command: string,
+  out: string
+): { status: number | null; stderr: string } {
   let pathEnv = process.env.PATH ?? '/usr/bin:/bin'
   let shell = ['/bin/sh']
   if (userland === 'busybox') {
     const applets = join(root, 'applets')
-    await mkdir(applets)
+    mkdirSync(applets, { recursive: true })
     const install = spawnSync(BUSYBOX, ['--install', '-s', applets])
     assert.equal(install.status, 0, 'busybox --install')
     pathEnv = applets
@@ -173,12 +186,11 @@ async function runCompressRace(
   const wrappers = (['ln', 'mv'] as const)
     .filter((tool) => competitor[tool] !== undefined)
     .map((tool) => `${tool}() { ${competitor[tool]}; command ${tool} "$@"; }`)
-  const plan = buildCompressCommand(work, ['data.txt'], 'out', 'tar.gz')
-  const result = spawnSync(shell[0], [...shell.slice(1), '-c', [...wrappers, plan.command].join('\n')], {
-    env: { PATH: pathEnv, OUT: join(work, 'out.tar.gz'), LC_ALL: 'C' },
+  const result = spawnSync(shell[0], [...shell.slice(1), '-c', [...wrappers, command].join('\n')], {
+    env: { PATH: pathEnv, OUT: out, LC_ALL: 'C' },
     encoding: 'utf8'
   })
-  return { status: result.status, stderr: result.stderr, work }
+  return { status: result.status, stderr: result.stderr }
 }
 
 for (const userland of ['host', 'busybox'] as const) {
@@ -223,6 +235,45 @@ for (const userland of ['host', 'busybox'] as const) {
       assert.equal(status, 1, `the command reports the conflict (stderr: ${stderr})`)
       assert.ok(stderr.includes('already exists'), `stderr names the conflict: ${stderr}`)
       assert.equal(await readFile(join(work, 'out.tar.gz'), 'utf8'), 'competitor')
+    })
+  })
+}
+
+// ---- Extract of a single .gz in "keep existing" mode: the file appears while gzip runs ----
+
+async function runGzKeepRace(
+  root: string,
+  userland: 'host' | 'busybox',
+  competitor: { ln?: string; mv?: string }
+): Promise<{ status: number | null; stderr: string; work: string }> {
+  const work = join(root, 'work')
+  await mkdir(work)
+  const archive = join(work, 'data.txt.gz')
+  spawnSync('/bin/sh', ['-c', 'printf extracted | gzip -c > "$1"', 'sh', archive])
+  const plan = buildExtractCommand(archive, work, false, { mode: 'keep' })
+  return { ...runRace(root, userland, competitor, plan.command, join(work, 'data.txt')), work }
+}
+
+for (const userland of ['host', 'busybox'] as const) {
+  if (userland === 'busybox' && !BUSYBOX) continue
+
+  test(`extract .gz keep (${userland}) keeps a file that appears while gzip runs and reports it`, async () => {
+    await withTempDir(async (root) => {
+      const create = '[ -e "$OUT" ] || printf competitor > "$OUT"'
+      const { status, stderr, work } = await runGzKeepRace(root, userland, { ln: create, mv: create })
+      assert.equal(status, 1, `the lost race is reported, not silent (stderr: ${stderr})`)
+      assert.ok(stderr.includes('already exists'), `stderr names the kept file: ${stderr}`)
+      assert.equal(await readFile(join(work, 'data.txt'), 'utf8'), 'competitor', 'the existing file is kept')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'data.txt.gz'], 'the archive stays, no temp left')
+    })
+  })
+
+  test(`extract .gz keep (${userland}) without hard links still writes the file`, async () => {
+    await withTempDir(async (root) => {
+      const { status, stderr, work } = await runGzKeepRace(root, userland, { ln: 'return 1' })
+      assert.equal(status, 0, `extract succeeds (stderr: ${stderr})`)
+      assert.equal(await readFile(join(work, 'data.txt'), 'utf8'), 'extracted')
+      assert.deepEqual((await readdir(work)).sort(), ['data.txt', 'data.txt.gz'])
     })
   })
 }
