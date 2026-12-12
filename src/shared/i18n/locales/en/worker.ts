@@ -62,6 +62,8 @@ export default {
 
   // Errors
   'worker.error.hostNotFound': 'Host not found: {hostId}',
+  'worker.error.bookmarkPathMissing': 'A bookmark needs a folder path.',
+  'worker.error.bookmarkHostMissing': 'A remote bookmark needs its host.',
   'worker.error.needsSshBinding':
     'The Orca remote server "{name}" needs a user/SSH binding once before SFTP can open.',
   'worker.error.noRemoteHost': 'No remote host connected. Select a host to open the SFTP bridge.',

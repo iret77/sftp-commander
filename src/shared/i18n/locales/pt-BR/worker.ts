@@ -57,6 +57,8 @@ export default {
   'worker.side.local': 'Local',
 
   'worker.error.hostNotFound': 'Host não encontrado: {hostId}',
+  'worker.error.bookmarkPathMissing': 'Um favorito precisa do caminho de uma pasta.',
+  'worker.error.bookmarkHostMissing': 'Um favorito remoto precisa do host dele.',
   'worker.error.needsSshBinding':
     'O Servidor Orca Remoto "{name}" precisa vincular usuário/SSH uma vez antes de abrir SFTP.',
   'worker.error.noRemoteHost': 'Nenhum host remoto conectado. Selecione um host para abrir a ponte SFTP.',

@@ -24,6 +24,7 @@ import type {
   WorkspaceHint
 } from './shared/types.ts'
 import type { SyncEndpoint, SyncJobState, SyncPair } from './shared/sync-types.ts'
+import type { FollowWorkspaceFlags, WorkspaceFollowTarget } from './shared/workspace-follow.ts'
 
 export {}
 
@@ -353,6 +354,26 @@ declare module 'orca' {
       input: { id: string }
       output: { pairs: SyncPair[] }
     }
+    /** The bookmarks of one host (this computer for `side: 'local'`), in the order they were added. */
+    'bookmarks.list': {
+      input: { side: Side; hostId?: string }
+      output: { bookmarks: BookmarkEntry[] }
+    }
+    /** Bookmarks a folder; a folder the host already has a bookmark for keeps it. `bookmarks`: all of them. */
+    'bookmarks.add': {
+      input: { side: Side; path: string; label?: string; hostId?: string }
+      output: { bookmark: BookmarkEntry; added: boolean; bookmarks: BookmarkEntry[] }
+    }
+    'bookmarks.remove': {
+      input: { id: string }
+      output: { bookmarks: BookmarkEntry[] }
+    }
+
+    // Follow workspace
+    /** The focused Orca workspace and which panes follow it; `workspace.follow` reports changes. */
+    'workspace.follow.current': {
+      output: { target: WorkspaceFollowTarget | null; follow: FollowWorkspaceFlags }
+    }
   }
 
   interface PluginPanelEvents {
@@ -360,6 +381,8 @@ declare module 'orca' {
     'connection.updated': ConnectionStatus
     'hostStates.updated': Record<string, HostSftpState>
     'workspace.hint': WorkspaceHint
+    /** The focused workspace; `jump` is true only when it changed (not for terminal changes or the first report). */
+    'workspace.follow': { target: WorkspaceFollowTarget | null; jump: boolean }
     'hosts.updated': { hosts: HostProfile[] }
     'tail.data': { tailId: string; chunk: string }
     'tail.closed': { tailId: string; reason?: string }

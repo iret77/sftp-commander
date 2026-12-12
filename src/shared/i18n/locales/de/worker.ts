@@ -57,6 +57,8 @@ export default {
   'worker.side.local': 'Lokal',
 
   'worker.error.hostNotFound': 'Host nicht gefunden: {hostId}',
+  'worker.error.bookmarkPathMissing': 'Ein Lesezeichen braucht einen Ordnerpfad.',
+  'worker.error.bookmarkHostMissing': 'Ein Remote-Lesezeichen braucht seinen Host.',
   'worker.error.needsSshBinding':
     'Der Orca-Remote-Server „{name}“ braucht einmalig eine Benutzer-/SSH-Zuordnung, bevor SFTP geöffnet werden kann.',
   'worker.error.noRemoteHost': 'Kein Remote-Host verbunden. Wähle einen Host, um die SFTP-Bridge zu öffnen.',

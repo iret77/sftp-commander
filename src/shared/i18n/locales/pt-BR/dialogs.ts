@@ -136,6 +136,7 @@ export default {
   'dialogs.contextMenu.newFolder': 'Nova pasta',
   'dialogs.contextMenu.newFile': 'Novo arquivo',
   'dialogs.contextMenu.copyPath': 'Copiar caminho',
+  'dialogs.contextMenu.bookmarkFolder': 'Favoritar pasta',
   'dialogs.contextMenu.permissions': 'Permissões (chmod)',
   'dialogs.contextMenu.refresh': 'Atualizar',
 
