@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { rm } from 'node:fs/promises'
+import { readlink, rm, unlink } from 'node:fs/promises'
 import { t } from '../shared/i18n/index.ts'
 
 /** Thrown (as the result) by a task that was stopped by `cancel()`. */
@@ -44,6 +44,14 @@ export interface CommandOptions {
   maxBuffer?: number
   /** Temp files the command creates; removed when the command is cancelled. */
   tempPaths?: string[]
+  /** Names the command claims with a symlink; removed on cancel only while they are still that symlink. */
+  claims?: ClaimPath[]
+}
+
+/** A name a command claimed with a symlink to `target` (unique to the command) before publishing to it. */
+export interface ClaimPath {
+  path: string
+  target: string
 }
 
 /** Time a cancelled command gets to exit after SIGTERM before it is killed with SIGKILL. */
@@ -139,7 +147,7 @@ export function startLocalCommand(command: string, options: CommandOptions = {})
   })
 
   const outcome = exited.then(async (code) => {
-    if (cancelled && code !== 0) await removeLocalTemps(options.tempPaths)
+    if (cancelled && code !== 0) await removeLocalTemps(options.tempPaths, options.claims)
     return { code, stdout, stderr, cancelled, overflow }
   })
 
@@ -155,8 +163,14 @@ export function startLocalCommand(command: string, options: CommandOptions = {})
   }
 }
 
-async function removeLocalTemps(paths: string[] | undefined): Promise<void> {
+async function removeLocalTemps(paths: string[] | undefined, claims: ClaimPath[] | undefined): Promise<void> {
   for (const p of paths ?? []) {
     await rm(p, { force: true }).catch(() => undefined)
+  }
+  // A claim is removed only while it still is the command's own symlink, never what replaced it.
+  for (const claim of claims ?? []) {
+    if ((await readlink(claim.path).catch(() => null)) === claim.target) {
+      await unlink(claim.path).catch(() => undefined)
+    }
   }
 }

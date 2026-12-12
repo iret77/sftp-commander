@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { shellQuotePosix } from '../shared/file-utils.ts'
-import type { CommandOptions, CommandOutcome, RunningCommand } from './running-command.ts'
+import type { ClaimPath, CommandOptions, CommandOutcome, RunningCommand } from './running-command.ts'
 
 /** One remote command on its own exec channel. */
 export interface ExecChannel {
@@ -36,7 +36,7 @@ const CLOSE_WAIT_MS = 5000
  * (`pgrep -P`). Afterwards the command's temp files are removed, also when SIGKILL left no chance
  * for the command's own cleanup trap.
  */
-export function buildRemoteKillScript(pid: number, tempPaths: string[] = []): string {
+export function buildRemoteKillScript(pid: number, tempPaths: string[] = [], claims: ClaimPath[] = []): string {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error(`invalid pid ${pid}`)
   const lines = [
     `sftpb_p=${pid}`,
@@ -55,6 +55,13 @@ export function buildRemoteKillScript(pid: number, tempPaths: string[] = []): st
   ]
   if (tempPaths.length) {
     lines.push(`rm -f -- ${tempPaths.map((p) => shellQuotePosix(p)).join(' ')}`)
+  }
+  // A claimed name is removed only while it still is the command's own symlink.
+  for (const claim of claims) {
+    const path = shellQuotePosix(claim.path)
+    lines.push(
+      `if [ -L ${path} ] && [ "$(readlink -- ${path} 2>/dev/null)" = ${shellQuotePosix(claim.target)} ]; then rm -f -- ${path}; fi`
+    )
   }
   lines.push('exit 0')
   return lines.join('\n')
@@ -194,7 +201,7 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   void open(wrapped).then(
     (ch) => {
       if (!adopting) {
-        void stopLateChannel(open, ch, marker, options.tempPaths)
+        void stopLateChannel(open, ch, marker, options.tempPaths, options.claims)
         return
       }
       channel = ch
@@ -213,7 +220,7 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
     const knownPid = await Promise.race([pidKnown, closed.then(() => null), delay(KILL_COMMAND_LIMIT_MS)])
     adopting = false
     if (knownPid && !ended) {
-      await runKillHelper(open, buildRemoteKillScript(knownPid, options.tempPaths))
+      await runKillHelper(open, buildRemoteKillScript(knownPid, options.tempPaths, options.claims))
     }
     channel?.close()
     await Promise.race([closed, delay(CLOSE_WAIT_MS)])
@@ -243,7 +250,13 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
  * channel is not adopted (nothing it prints reaches the job), the command's PID line is awaited
  * (bounded), the command is stopped with the kill helper, and the channel is closed.
  */
-async function stopLateChannel(open: ExecOpener, ch: ExecChannel, marker: string, tempPaths?: string[]): Promise<void> {
+async function stopLateChannel(
+  open: ExecOpener,
+  ch: ExecChannel,
+  marker: string,
+  tempPaths?: string[],
+  claims?: ClaimPath[]
+): Promise<void> {
   const pidLine = new PidLineStripper(marker)
   const decoder = new StringDecoder('utf8')
   let channelClosed = false
@@ -261,7 +274,7 @@ async function stopLateChannel(open: ExecOpener, ch: ExecChannel, marker: string
     void delay(KILL_COMMAND_LIMIT_MS).then(() => resolve(null))
   })
   try {
-    if (pid && !channelClosed) await runKillHelper(open, buildRemoteKillScript(pid, tempPaths))
+    if (pid && !channelClosed) await runKillHelper(open, buildRemoteKillScript(pid, tempPaths, claims))
   } finally {
     ch.close()
   }

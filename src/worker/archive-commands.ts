@@ -9,6 +9,7 @@ import {
 } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
 import type { ArchiveFormat, ArchiveType, ExtractCheckResult, ExtractMode } from '../shared/types.ts'
+import type { ClaimPath } from './running-command.ts'
 
 export interface ArchiveCommandPlan {
   command: string
@@ -16,6 +17,8 @@ export interface ArchiveCommandPlan {
   format: ArchiveFormat
   /** Temp files the command may leave behind when it is killed (removed on cancel). */
   tempPaths: string[]
+  /** Names the command may leave claimed when it is killed (removed on cancel while still its own). */
+  claims: ClaimPath[]
 }
 
 export interface ExtractCommandPlan {
@@ -24,6 +27,8 @@ export interface ExtractCommandPlan {
   archiveType: ArchiveType
   /** Temp files the command may leave behind when it is killed (removed on cancel). */
   tempPaths: string[]
+  /** Names the command may leave claimed when it is killed (removed on cancel while still its own). */
+  claims: ClaimPath[]
 }
 
 export interface ExtractCheckPlan {
@@ -150,8 +155,14 @@ export async function suggestFreeArchiveName(
  * 3. Without symlinks either, `mv -n` does the move; GNU mv uses renameat2(RENAME_NOREPLACE) for it where
  *    the file system supports that (coreutils >= 8.30), others check first.
  * The claim is tracked: the EXIT trap removes it while it is still this job's symlink, so an
- * interrupted or failed move never leaves anything under the final name.
+ * interrupted or failed move never leaves anything under the final name; when the job is killed
+ * before its trap runs, cancel does the same (the plan's `claims`).
  */
+/** Target of the symlink that claims a final name for the job with this nonce (see moveIntoPlaceNoClobber). */
+function claimTarget(nonce: string): string {
+  return `.sftpc-claim-${nonce}/sftpc-claim-${nonce}`
+}
+
 function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath: string, nonce: string): string {
   const existsTest = `{ [ -e "$sftpb_out" ] || [ -L "$sftpb_out" ]; }`
   const isFolder = `{ [ -d "$sftpb_out" ] && [ ! -L "$sftpb_out" ]; }`
@@ -180,7 +191,7 @@ function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath
     `else`,
     `  sftpb_T=`,
     `  if LC_ALL=C mv --help 2>&1 | grep -e ' -T' -e 'T]' >/dev/null 2>&1; then sftpb_T=-T; fi`,
-    `  sftpb_ph=.${claimBase}/${claimBase}`,
+    `  sftpb_ph=${claimTarget(nonce)}`,
     `  if command -v readlink >/dev/null 2>&1 && ln -s "$sftpb_ph" "$sftpb_out" 2>/dev/null; then`,
     `    if ! sftpb_own "$sftpb_out"; then`,
     // ln put the claim into a folder that took the name meanwhile: remove that link of ours again
@@ -250,7 +261,8 @@ export function buildCompressCommand(
       ? `mv -f -- "$sftpb_tmp" "$sftpb_out"`
       : moveIntoPlaceNoClobber(finalName, tempName, outputPath, nonce)
   ].join('\n')
-  return { command, outputPath, format, tempPaths: [posixJoin(cwd, tempName)] }
+  const claims = options.replace ? [] : [{ path: outputPath, target: claimTarget(nonce) }]
+  return { command, outputPath, format, tempPaths: [posixJoin(cwd, tempName)], claims }
 }
 
 function resolveExtractTarget(
@@ -325,6 +337,7 @@ export function buildExtractCommand(
 
   const nonce = options.nonce || newNonce()
   const tempPaths: string[] = []
+  const claims: ClaimPath[] = []
 
   const tarExtract = (flags: string): string => {
     const plain = `tar ${flags} ${quotedArchive} -C ${quotedTarget}`
@@ -395,6 +408,7 @@ export function buildExtractCommand(
       const tempName = `.${outName.slice(0, 100)}.${nonce}.part`
       const tempFile = posixJoin(targetDir, tempName)
       tempPaths.push(tempFile)
+      if (keep) claims.push({ path: outFile, target: claimTarget(nonce) })
       extractCmd = [
         `sftpb_out=${shellQuotePosix(outFile)}`,
         `sftpb_tmp=${shellQuotePosix(tempFile)}`,
@@ -418,7 +432,7 @@ export function buildExtractCommand(
   }
 
   const command = `mkdir -p ${quotedTarget} || exit $?\n${extractCmd}`
-  return { command, destinationDir: targetDir, archiveType, tempPaths }
+  return { command, destinationDir: targetDir, archiveType, tempPaths, claims }
 }
 
 /**

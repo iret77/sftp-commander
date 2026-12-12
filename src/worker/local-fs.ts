@@ -619,7 +619,7 @@ export function startCompressLocal(
   replace = false
 ): { archivePath: string; task: RunningTask<void> } {
   const plan = buildCompressCommand(resolve(cwd), names, archiveName, format, { replace })
-  const command = startLocalCommand(plan.command, { tempPaths: plan.tempPaths })
+  const command = startLocalCommand(plan.command, { tempPaths: plan.tempPaths, claims: plan.claims })
   return { archivePath: plan.outputPath, task: commandTask(command, () => undefined) }
 }
 
@@ -647,7 +647,7 @@ export function startExtractLocal(
   options: { mode?: ExtractMode; subfolderName?: string } = {}
 ): { extractedTo: string; task: RunningTask<void> } {
   const plan = buildExtractCommand(resolve(archivePath), resolve(destinationDir), createSubfolder, options)
-  const command = startLocalCommand(plan.command, { tempPaths: plan.tempPaths })
+  const command = startLocalCommand(plan.command, { tempPaths: plan.tempPaths, claims: plan.claims })
   return { extractedTo: plan.destinationDir, task: commandTask(command, () => undefined) }
 }
 
