@@ -57,18 +57,19 @@ async function withFakeTools(fn: (ctx: { root: string; bin: string; pidsFile: st
 /**
  * A fake `tar`/`gzip`/`find` that writes a partial output (`tar -c?f FILE` into FILE, otherwise to
  * stdout), then waits on a long `sleep` child. With `ignoreTerm` both ignore SIGTERM, so only
- * SIGKILL stops them. With `thenRun`, it sleeps `seconds` and then runs the real tool instead.
+ * SIGKILL stops them. With `thenRun`, it waits until the file `untilFile` exists and then runs the
+ * real tool instead.
  */
 async function fakeTool(
   bin: string,
   name: string,
-  opts: { ignoreTerm?: boolean; thenRun?: string; seconds?: number; stdout?: string } = {}
+  opts: { ignoreTerm?: boolean; thenRun?: string; untilFile?: string; seconds?: number; stdout?: string } = {}
 ): Promise<void> {
   const lines = ['#!/bin/sh']
   if (opts.ignoreTerm) lines.push(`trap '' TERM`)
   lines.push(`echo $$ >> "$SFTPB_TEST_PIDS"`)
   if (opts.thenRun) {
-    lines.push(`sleep ${opts.seconds ?? 3}`, `exec ${opts.thenRun} "$@"`)
+    lines.push(`while [ ! -e '${opts.untilFile}' ]; do sleep 0.05; done`, `exec ${opts.thenRun} "$@"`)
   } else {
     lines.push(
       `case "$1" in -c*f) printf 'partial' > "$2" ;; *) printf '%b' ${JSON.stringify(opts.stdout ?? 'partial')} ;; esac`,
@@ -92,16 +93,22 @@ async function waitForFakeProcesses(pidsFile: string, count = 2): Promise<number
 const tempFiles = async (dir: string) =>
   (await readdir(dir)).filter((n) => n.startsWith('.') && (n.includes('.tmp') || n.endsWith('.part') || n.endsWith('.list')))
 
-test('local compress is a job without time limit: the request answers at once, a long run ends as done', async () => {
-  await withFakeTools(async ({ root, bin }) => {
-    // tar takes 3 s here; a large archive takes minutes. The request must not wait for it (Orca
-    // gives a panel request 30 s at most) and nothing may cut the run off.
-    await fakeTool(bin, 'tar', { thenRun: REAL_TAR, seconds: 3 })
+test('local compress is a job without time limit: the request answers at once, a run that outlives any fixed limit ends as done', async () => {
+  await withFakeTools(async ({ root, bin, pidsFile }) => {
+    // tar runs until the test releases it. Meanwhile a fake clock moves 15 minutes on, far beyond
+    // the fixed limits this used to have (Orca's 30 s request timeout, 60 s, 120 s, 180 s): a
+    // reintroduced timer-based limit fires and ends the job before tar is released.
+    const release = join(root, 'release')
+    await fakeTool(bin, 'tar', { thenRun: REAL_TAR, untilFile: release })
     await mkdir(join(root, 'docs'))
     await writeFile(join(root, 'docs', 'a.txt'), 'A')
+    const realTimeout = globalThis.setTimeout
+    const realSleep = (ms: number) => new Promise((r) => realTimeout(r, ms))
     const worker = await newWorker()
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
     try {
-      const started = Date.now()
+      // (performance.now is not faked)
+      const started = performance.now()
       const res = await worker.request('fs.compress', {
         side: 'local',
         cwd: root,
@@ -109,14 +116,47 @@ test('local compress is a job without time limit: the request answers at once, a
         archiveName: 'bundle',
         format: 'tar.gz'
       })
-      assert.ok(Date.now() - started < 1500, `fs.compress answered after ${Date.now() - started} ms`)
+      assert.ok(performance.now() - started < 1500, 'fs.compress answers at once, without waiting for tar')
       assert.equal(typeof res.jobId, 'string')
       assert.equal(res.archivePath, join(root, 'bundle.tar.gz'))
-      const state = await waitForJob(worker, res.jobId)
-      assert.deepEqual(state, { status: 'done' })
+      const [tarPid] = await (async () => {
+        for (let i = 0; i < 400 && (await readPids(pidsFile)).length === 0; i++) await realSleep(25)
+        return readPids(pidsFile)
+      })()
+      assert.ok(tarPid && isRunning(tarPid), 'tar runs')
+
+      // Like the panel: one archive.wait open at a time, a new one when it answers "running".
+      let last: Awaited<ReturnType<typeof waitForJob>> | null = null
+      let waiting = false
+      const keepWaiting = (): void => {
+        if (waiting || (last && last.status !== 'running')) return
+        waiting = true
+        void worker.request('archive.wait', { jobId: res.jobId }).then((state) => {
+          last = state
+          waiting = false
+        })
+      }
+      for (let second = 0; second < 15 * 60; second++) {
+        keepWaiting()
+        mock.timers.tick(1000)
+        await new Promise((r) => setImmediate(r))
+        await new Promise((r) => setImmediate(r))
+      }
+      await realSleep(50)
+      assert.ok(!last || (last as { status: string }).status === 'running', `the job is still running, not ${JSON.stringify(last)}`)
+      assert.ok(isRunning(tarPid), 'tar still runs after 15 fake minutes')
+
+      await writeFile(release, '')
+      for (let i = 0; i < 400 && (!last || (last as { status: string }).status === 'running'); i++) {
+        keepWaiting()
+        mock.timers.tick(1000)
+        await realSleep(25)
+      }
+      assert.deepEqual(last, { status: 'done' })
       assert.equal(execFileSync(REAL_TAR, ['-tzf', res.archivePath], { encoding: 'utf8' }).trim(), 'docs/\ndocs/a.txt')
       assert.deepEqual(await worker.request('archive.wait', { jobId: res.jobId }), { status: 'unknown' })
     } finally {
+      mock.timers.reset()
       await worker.deactivate()
     }
   })
