@@ -1,0 +1,182 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SFTP Commander 0.6.0 – UI spec</title>
+<style>body{margin:0;padding:24px;background:#0d0d10;color:#e8e8ec;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif}#spec{max-width:960px;font-size:14px;line-height:1.5}h2{margin:40px 0 12px;font-size:16px}.mock{overflow-x:auto}button,input,select,textarea{font-family:inherit}</style></head><body><section id="spec">
+<h1>SFTP Commander 0.6.0 – UI spec (approved by the owner on 2026-12-12)</h1>
+<ol>
+<li><b>Follow workspace.</b> When Orca's focused workspace changes, the panel switches to that workspace's host and folder: a local workspace in the left (local) pane, an SSH or Remote Orca Server workspace in the right (remote) pane. Only on a workspace change, never while the user navigates. A "Follow workspace" checkbox per pane, default on, persisted. The pane header shows a chip with the workspace name; the status bar line says which workspace the panel follows.</li>
+<li><b>Bookmarks.</b> A star button in each pane header opens a dropdown: bookmarks of the pane's current host (the active workspace's folder first, marked "aktiver Workspace"), then saved sync pairs, then "Diesen Ordner merken". The context menu offers "Ordner merken". Bookmarks are stored per host.</li>
+<li><b>Folder sync with preview.</b> A primary "Ordner abgleichen" button in the top bar compares the two panes' folders. The dialog shows source → target, direction (upload/download), excludes (default ".git, node_modules, .DS_Store"), "Vor dem Ersetzen .bak anlegen" (default on), "Dateien löschen, die nur auf dem Ziel liegen" (default off), summary chips (new, changed, only on target – stays/deleted, equal), the change list, "Abgleich merken" and a primary button naming the file count and size. Comparison by size and modification time. Applying enqueues transfers in the normal queue (pause, resume, conflict guard); deletions only when the option is on.</li>
+<li><b>Terminal here.</b> Context menu entry "Terminal hier öffnen" (files: their folder; folders: the folder) opens a terminal in Orca's focused workspace; for a remote host via ssh directly in that folder.</li>
+<li><b>Hand to an agent.</b> Context menu entry "An Agent übergeben …" opens a dialog: agent (default: the agent kind last used or running in the focused workspace), workspace (focused one), prompt (editable, prefilled), content: last lines in the prompt (up to 200 KB), the whole file as a local copy outside the workspace, or host and path only. "Agent starten" launches it with Orca's agent.launch.</li>
+</ol>
+<p>Mockups below are the visual reference; conformance is judged at structure and intent, not pixels. Labels follow the plugin's i18n catalogs (en, de, es, pt-BR).</p>
+</section><h2>Workspace folgen + Lesezeichen</h2><div class="mock">
+
+<div style="width: 960px; height: 640px; box-sizing: border-box; background: #141416; color: #e8e8ec; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-size: 12px; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #2e2e36; background: #1c1c20">
+    <h1 style="margin: 0; font-size: 13px; font-weight: 600">SFTP Commander</h1>
+    <span style="color: #92929e">·</span>
+    <span style="display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 999px; background: #27272e"><span style="width: 7px; height: 7px; border-radius: 50%; background: #22c55e"></span>dev</span>
+    <span style="display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 999px; background: #27272e"><span style="width: 7px; height: 7px; border-radius: 50%; background: #22c55e"></span>staging</span>
+    <div style="flex: 1"></div>
+    <button type="button" style="display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #3b82f6; background: #3b82f6; color: #fff; font-size: 12px; font-weight: 600">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h13M13 6l6 6-6 6"></path></svg>
+      Ordner abgleichen
+    </button>
+    <button type="button" aria-label="Übertragungen" style="height: 28px; width: 32px; border-radius: 7px; border: 1px solid #353540; background: #27272e; color: #e4e4e8">⇅</button>
+  </div>
+
+  <div style="flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: #2e2e36; min-height: 0">
+
+    <div style="background: #141416; display: flex; flex-direction: column; min-height: 0">
+      <div style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #1c1c20; border-bottom: 1px solid #2e2e36">
+        <span style="font-weight: 700; letter-spacing: .04em">LOKAL ⌄</span>
+        <span style="padding: 2px 8px; border-radius: 999px; background: #222227; color: #92929e">kein Workspace hier</span>
+        <div style="flex: 1"></div>
+        <button type="button" aria-label="Lesezeichen" style="width: 26px; height: 26px; border-radius: 6px; border: 1px solid #353540; background: transparent; color: #92929e">☆</button>
+      </div>
+      <div style="padding: 6px 10px; font-family: ui-monospace, Menlo, monospace; color: #92929e; border-bottom: 1px solid #2e2e36">~/Sites/kunde-a/dist</div>
+      <div style="display: flex; flex-direction: column; padding: 4px 0">
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#93b4f8" stroke-width="2" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"></path></svg><span style="flex: 1">assets</span><span style="color: #92929e">—</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#92929e" stroke-width="2" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path></svg><span style="flex: 1">index.html</span><span style="color: #92929e">14 KB</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#92929e" stroke-width="2" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path></svg><span style="flex: 1">app.js</span><span style="color: #92929e">212 KB</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#92929e" stroke-width="2" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path></svg><span style="flex: 1">styles.css</span><span style="color: #92929e">31 KB</span></div>
+      </div>
+    </div>
+
+    <div style="background: #141416; display: flex; flex-direction: column; min-height: 0; position: relative">
+      <div style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #1c1c20; border-bottom: 1px solid #2e2e36">
+        <span style="font-weight: 700; letter-spacing: .04em">dev ⌄</span>
+        <span style="display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: #1e3a8a; color: #dbe7ff">⎇ Umzug</span>
+        <label style="display: flex; align-items: center; gap: 6px; color: #c8c8d0"><input type="checkbox" checked style="accent-color: #3b82f6">Workspace folgen</label>
+        <div style="flex: 1"></div>
+        <button type="button" aria-label="Lesezeichen" style="width: 26px; height: 26px; border-radius: 6px; border: 1px solid #3b82f6; background: #1e293b; color: #facc15">★</button>
+      </div>
+      <div style="padding: 6px 10px; font-family: ui-monospace, Menlo, monospace; color: #92929e; border-bottom: 1px solid #2e2e36">/home/cwendler/orca/workspaces/sftp-commander/Umzug</div>
+      <div style="display: flex; flex-direction: column; padding: 4px 0">
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#93b4f8" stroke-width="2" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"></path></svg><span style="flex: 1">src</span><span style="color: #92929e">—</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#93b4f8" stroke-width="2" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"></path></svg><span style="flex: 1">tests</span><span style="color: #92929e">—</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px; background: #2b2b34"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#92929e" stroke-width="2" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path></svg><span style="flex: 1">CHANGELOG.md</span><span style="color: #92929e">18 KB</span></div>
+        <div style="display: flex; padding: 5px 10px; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#92929e" stroke-width="2" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path></svg><span style="flex: 1">orca-plugin.json</span><span style="color: #92929e">3 KB</span></div>
+      </div>
+
+      <div style="position: absolute; top: 44px; right: 10px; width: 300px; background: #202026; border: 1px solid #353540; border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.45); padding: 6px; display: flex; flex-direction: column; gap: 2px">
+        <div style="padding: 6px 8px; color: #92929e; font-size: 11px; font-weight: 600; letter-spacing: .04em">LESEZEICHEN AUF dev</div>
+        <button type="button" style="text-align: left; padding: 7px 8px; border-radius: 6px; border: 0; background: #2b2b34; color: #f2f2f5; font-size: 12px">★ Umzug (aktiver Workspace)</button>
+        <button type="button" style="text-align: left; padding: 7px 8px; border-radius: 6px; border: 0; background: transparent; color: #f2f2f5; font-size: 12px">★ /var/log/nginx</button>
+        <button type="button" style="text-align: left; padding: 7px 8px; border-radius: 6px; border: 0; background: transparent; color: #f2f2f5; font-size: 12px">★ /srv/www/kunde-a</button>
+        <div style="height: 1px; background: #2e2e36; margin: 4px 0"></div>
+        <div style="padding: 6px 8px; color: #92929e; font-size: 11px; font-weight: 600; letter-spacing: .04em">GEMERKTE ABGLEICHE</div>
+        <button type="button" style="text-align: left; padding: 7px 8px; border-radius: 6px; border: 0; background: transparent; color: #f2f2f5; font-size: 12px">~/Sites/kunde-a/dist → dev:/srv/www/kunde-a</button>
+        <div style="height: 1px; background: #2e2e36; margin: 4px 0"></div>
+        <button type="button" style="text-align: left; padding: 7px 8px; border-radius: 6px; border: 0; background: transparent; color: #93b4f8; font-size: 12px">Diesen Ordner merken</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-top: 1px solid #2e2e36; background: #1c1c20; color: #92929e">
+    <span>Folgt dem Workspace „Umzug“ auf dev</span>
+    <div style="flex: 1"></div>
+    <span>Warteschlange leer</span>
+  </div>
+</div>
+</div><h2>Ordner abgleichen – Vorschau</h2><div class="mock">
+
+<div style="width: 760px; height: 640px; box-sizing: border-box; background: #0d0d10; display: flex; align-items: center; justify-content: center; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-size: 12px; color: #e8e8ec">
+  <div role="dialog" aria-labelledby="sync-title" style="width: 700px; background: #202026; border: 1px solid #353540; border-radius: 10px; box-shadow: 0 18px 48px rgba(0,0,0,.5); display: flex; flex-direction: column">
+    <div style="padding: 14px 16px; border-bottom: 1px solid #2e2e36; display: flex; flex-direction: column; gap: 4px">
+      <h1 id="sync-title" style="margin: 0; font-size: 15px; font-weight: 600">Ordner abgleichen</h1>
+      <div style="display: flex; align-items: center; gap: 8px; font-family: ui-monospace, Menlo, monospace; color: #c8c8d0">
+        <span>Lokal: ~/Sites/kunde-a/dist</span><span style="color: #93b4f8">→</span><span>dev: /srv/www/kunde-a</span>
+      </div>
+    </div>
+
+    <div style="padding: 12px 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; border-bottom: 1px solid #2e2e36">
+      <label style="display: flex; flex-direction: column; gap: 4px; color: #92929e">Richtung
+        <select style="height: 28px; border-radius: 6px; border: 1px solid #353540; background: #141416; color: #e8e8ec; padding: 0 8px"><option>Hochladen: Lokal → dev</option><option>Herunterladen: dev → Lokal</option></select>
+      </label>
+      <label style="display: flex; flex-direction: column; gap: 4px; color: #92929e">Ausschließen
+        <input type="text" value=".git, node_modules, .DS_Store" style="height: 28px; border-radius: 6px; border: 1px solid #353540; background: #141416; color: #e8e8ec; padding: 0 8px">
+      </label>
+      <label style="display: flex; align-items: center; gap: 8px; color: #c8c8d0"><input type="checkbox" checked style="accent-color: #3b82f6">Vor dem Ersetzen .bak anlegen</label>
+      <label style="display: flex; align-items: center; gap: 8px; color: #c8c8d0"><input type="checkbox" style="accent-color: #ef4444">Dateien löschen, die nur auf dem Ziel liegen</label>
+    </div>
+
+    <div style="padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #2e2e36">
+      <span style="padding: 3px 10px; border-radius: 999px; background: #14532d; color: #bbf7d0">12 neu</span>
+      <span style="padding: 3px 10px; border-radius: 999px; background: #713f12; color: #fde68a">3 geändert</span>
+      <span style="padding: 3px 10px; border-radius: 999px; background: #27272e; color: #c8c8d0">1 nur auf dem Ziel – bleibt</span>
+      <span style="padding: 3px 10px; border-radius: 999px; background: #27272e; color: #92929e">248 gleich</span>
+      <div style="flex: 1"></div>
+      <span style="color: #92929e">Vergleich: Größe und Änderungsdatum</span>
+    </div>
+
+    <div style="padding: 6px 8px; display: flex; flex-direction: column; max-height: 250px; overflow: auto">
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #fde68a">geändert</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace">app.js</span><span style="color: #92929e">208 KB → 212 KB</span></div>
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #fde68a">geändert</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace">index.html</span><span style="color: #92929e">heute 15:41</span></div>
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #fde68a">geändert</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace">styles.css</span><span style="color: #92929e">heute 15:40</span></div>
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #bbf7d0">neu</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace">assets/img/hero@2x.webp</span><span style="color: #92929e">96 KB</span></div>
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #bbf7d0">neu</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace">assets/fonts/inter.woff2</span><span style="color: #92929e">48 KB</span></div>
+      <div style="display: flex; gap: 10px; padding: 6px 8px; border-radius: 6px"><span style="width: 72px; color: #92929e">bleibt</span><span style="flex: 1; font-family: ui-monospace, Menlo, monospace; color: #92929e">old-landing.html</span><span style="color: #92929e">nur auf dem Ziel</span></div>
+      <div style="padding: 6px 8px; color: #92929e">… 10 weitere neue Dateien</div>
+    </div>
+
+    <div style="padding: 12px 16px; border-top: 1px solid #2e2e36; display: flex; align-items: center; gap: 10px">
+      <label style="display: flex; align-items: center; gap: 8px; color: #c8c8d0"><input type="checkbox" checked style="accent-color: #3b82f6">Abgleich merken</label>
+      <div style="flex: 1"></div>
+      <button type="button" style="height: 32px; padding: 0 14px; border-radius: 7px; border: 1px solid #353540; background: #27272e; color: #e4e4e8; font-size: 12px">Abbrechen</button>
+      <button type="button" style="height: 32px; padding: 0 14px; border-radius: 7px; border: 1px solid #3b82f6; background: #3b82f6; color: #fff; font-size: 12px; font-weight: 600">15 Dateien übertragen (1,2 MB)</button>
+    </div>
+  </div>
+</div>
+</div><h2>Kontextmenü: Terminal hier, An Agent übergeben</h2><div class="mock">
+
+<div style="width: 960px; height: 600px; box-sizing: border-box; background: #0d0d10; padding: 24px; display: flex; gap: 24px; align-items: flex-start; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-size: 12px; color: #e8e8ec">
+
+  <div style="width: 300px; display: flex; flex-direction: column; gap: 10px">
+    <h1 style="margin: 0; font-size: 13px; font-weight: 600; color: #92929e">Rechtsklick auf error.log (dev)</h1>
+    <div role="menu" style="background: #202026; border: 1px solid #353540; border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 1px; box-shadow: 0 12px 32px rgba(0,0,0,.45)">
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px">Herunterladen</button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px">Bearbeiten</button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px">tail -f</button>
+      <div style="height: 1px; background: #2e2e36; margin: 4px 0"></div>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: #2b2b34; color: #f2f2f5; font-size: 12px; display: flex; justify-content: space-between"><span>An Agent übergeben …</span><span style="color: #93b4f8">neu</span></button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px; display: flex; justify-content: space-between"><span>Terminal hier öffnen</span><span style="color: #93b4f8">neu</span></button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px; display: flex; justify-content: space-between"><span>Ordner merken</span><span style="color: #93b4f8">neu</span></button>
+      <div style="height: 1px; background: #2e2e36; margin: 4px 0"></div>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px">Umbenennen</button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #f2f2f5; font-size: 12px">Pfad kopieren</button>
+      <button type="button" role="menuitem" style="text-align: left; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #fca5a5; font-size: 12px">Löschen</button>
+    </div>
+  </div>
+
+  <div role="dialog" aria-labelledby="agent-title" style="flex: 1; background: #202026; border: 1px solid #353540; border-radius: 10px; box-shadow: 0 18px 48px rgba(0,0,0,.5); display: flex; flex-direction: column">
+    <div style="padding: 14px 16px; border-bottom: 1px solid #2e2e36; display: flex; flex-direction: column; gap: 4px">
+      <h2 id="agent-title" style="margin: 0; font-size: 15px; font-weight: 600">An Agent übergeben</h2>
+      <span style="font-family: ui-monospace, Menlo, monospace; color: #c8c8d0">dev: /var/log/nginx/error.log · 3,4 MB</span>
+    </div>
+    <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+        <label style="display: flex; flex-direction: column; gap: 4px; color: #92929e">Agent
+          <select style="height: 28px; border-radius: 6px; border: 1px solid #353540; background: #141416; color: #e8e8ec; padding: 0 8px"><option>Claude Code (wie zuletzt)</option><option>Codex</option></select>
+        </label>
+        <label style="display: flex; flex-direction: column; gap: 4px; color: #92929e">Workspace
+          <select style="height: 28px; border-radius: 6px; border: 1px solid #353540; background: #141416; color: #e8e8ec; padding: 0 8px"><option>Umzug (aktiv)</option><option>Neuer Workspace …</option></select>
+        </label>
+      </div>
+      <label style="display: flex; flex-direction: column; gap: 4px; color: #92929e">Auftrag
+        <textarea rows="4" style="border-radius: 6px; border: 1px solid #353540; background: #141416; color: #e8e8ec; padding: 8px; font-size: 12px; resize: vertical">Finde die Ursache der 502-Fehler seit heute 14:00 in diesem nginx-Log und schlage einen Fix vor.</textarea>
+      </label>
+      <fieldset style="border: 1px solid #2e2e36; border-radius: 8px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 8px">
+        <legend style="color: #92929e; padding: 0 4px">Inhalt</legend>
+        <label style="display: flex; align-items: center; gap: 8px; color: #e8e8ec"><input type="radio" name="content" checked style="accent-color: #3b82f6">Letzte 2.000 Zeilen in den Auftrag (180 KB)</label>
+        <label style="display: flex; align-items: center; gap: 8px; color: #e8e8ec"><input type="radio" name="content" style="accent-color: #3b82f6">Ganze Datei als lokale Kopie übergeben (3,4 MB, außerhalb des Workspace)</label>
+        <label style="display: flex; align-items: center; gap: 8px; color: #e8e8ec"><input type="radio" name="content" style="accent-color: #3b82f6">Nur Host und Pfad nennen</label>
+      </fieldset>
+    </div>
+    <div style="padding: 12px 16px; border-top: 1px solid #2e2e36; display: flex; justify-content: flex-end; gap: 10px">
+      <button type="button" style="height: 32px; padding: 0 14px; border-radius: 7px; border: 1px solid #353540; background: #27272e; color: #e4e4e8; font-size: 12px">Abbrechen</button>
+      <button type="button" style="height: 32px; padding: 0 14px; border-radius: 7px; border: 1px solid #3b82f6; background: #3b82f6; color: #fff; font-size: 12px; font-weight: 600">Agent starten</button>
+    </div>
+  </div>
+</div>
+</div></body></html>
