@@ -11,7 +11,7 @@
 - Your SSH configuration is read anew for every connection attempt, so changes take effect without restarting Orca. Known-hosts paths that contain spaces are read correctly.
 
 ### Fixed
-- Renaming, choosing a backup name, moving a finished archive into place and extracting a single `.gz` file in "keep existing" mode no longer replace a file that another program creates at the same moment, and a rename no longer loses a version an editor saves at the same moment. Where the file system allows it, the step is atomic; the remaining windows are documented in the code (#1).
+- Renaming, choosing a backup name, moving a finished archive into place and extracting a single `.gz` file in "keep existing" mode no longer replace a file that another program creates at the same moment, and a rename no longer loses a version an editor saves at the same moment. Where the file system supports hard links, the step is atomic; on other file systems and for folders the plugin checks and then renames, as before (#1).
 - Cancelling a remote job while its command channel is still opening no longer leaves the command running on the server (#2).
 - Tests: the BusyBox extract test reports "skipped" when BusyBox is missing and checks the command shape everywhere, the compress-cancel test catches a reintroduced fixed time limit, and the disconnect cleanup test no longer races (#3).
 - `package-lock.json` carries the package's own name and version (#4).
