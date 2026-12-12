@@ -267,6 +267,8 @@ export function buildExtractCommand(
       // optional build features. So extract only the entries that do not exist yet, named as
       // positional members (glob characters escaped, as busybox matches them with fnmatch).
       // A new folder is named once; its contents come with it. -k stays as a safety net.
+      // The names come from the archive: "--" ends option parsing before them, as busybox tar
+      // (getopt_long, which permutes) would otherwise read a member like "--to-command=..." as an option.
       `  sftpb_list=${shellQuotePosix(listFile)}`,
       `  (set -C; : > "$sftpb_list") || exit 1`,
       cleanupTrap('sftpb_list').replace(/^/gm, '  '),
@@ -281,7 +283,7 @@ export function buildExtractCommand(
       `      if [ -e "$sftpb_t/$q" ] || [ -L "$sftpb_t/$q" ]; then continue; fi`,
       `      case "$p" in */) sftpb_d=$q ;; esac`,
       `      printf '%s\\n' "$p"`,
-      `    done < "$sftpb_list" | sed 's/[][*?\\\\]/\\\\&/g' | tr '\\n' '\\000' | xargs -0 -r tar -k ${flags} ${quotedArchive} -C ${quotedTarget} || { ${keptNote}; exit 1; }`,
+      `    done < "$sftpb_list" | sed 's/[][*?\\\\]/\\\\&/g' | tr '\\n' '\\000' | xargs -0 -r tar -k ${flags} ${quotedArchive} -C ${quotedTarget} -- || { ${keptNote}; exit 1; }`,
       `  else`,
       // The archive could not be listed: plain -k, and say that existing files were kept.
       `    tar -k ${flags} ${quotedArchive} -C ${quotedTarget} || { ${keptNote}; exit 1; }`,

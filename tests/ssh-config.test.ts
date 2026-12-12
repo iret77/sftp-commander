@@ -45,10 +45,11 @@ test('parseSshG reads user, StrictHostKeyChecking (as ssh -G prints it) and know
   assert.equal(parsed.strictHostKeyChecking, 'accept-new')
   assert.equal(parsed.hashKnownHosts, true)
   assert.equal(parseSshG('hashknownhosts no').hashKnownHosts, false)
-  assert.equal(parsed.userKnownHostsFiles.length, 2)
-  assert.ok(!parsed.userKnownHostsFiles[0].startsWith('~'), '~ is expanded')
-  assert.ok(parsed.userKnownHostsFiles[0].endsWith(join('.ssh', 'known_hosts')))
-  assert.equal(parsed.userKnownHostsFiles[1], '/srv/kh2')
+  const userFiles = parsed.userKnownHostsFiles ?? []
+  assert.equal(userFiles.length, 2)
+  assert.ok(!userFiles[0].startsWith('~'), '~ is expanded')
+  assert.ok(userFiles[0].endsWith(join('.ssh', 'known_hosts')))
+  assert.equal(userFiles[1], '/srv/kh2')
   assert.deepEqual(parsed.globalKnownHostsFiles, ['/etc/ssh/ssh_known_hosts', '/etc/ssh/ssh_known_hosts2'])
   // ssh -G prints "yes" as "true" and "no"/"off" as "false".
   assert.equal(sample('true').strictHostKeyChecking, 'yes')
@@ -56,6 +57,18 @@ test('parseSshG reads user, StrictHostKeyChecking (as ssh -G prints it) and know
   assert.equal(sample('ask').strictHostKeyChecking, 'ask')
   assert.equal(parseSshG('').strictHostKeyChecking, undefined)
   assert.equal(parseSshG('').user, undefined)
+})
+
+test('parseSshG: UserKnownHostsFile none is an empty user list, a missing line keeps the default, HostKeyAlias is read', () => {
+  const none = parseSshG(
+    ['userknownhostsfile none', 'globalknownhostsfile /etc/ssh/ssh_known_hosts', 'hostkeyalias Pinned.Example'].join('\n')
+  )
+  assert.deepEqual(none.userKnownHostsFiles, [], '"none" means no user file, not the default one')
+  assert.deepEqual(none.globalKnownHostsFiles, ['/etc/ssh/ssh_known_hosts'])
+  assert.equal(none.hostKeyAlias, 'pinned.example', 'used in lower case, as OpenSSH does')
+  const unset = parseSshG('user deploy')
+  assert.equal(unset.userKnownHostsFiles, undefined, 'not printed: the plugin default applies')
+  assert.equal(unset.hostKeyAlias, undefined)
 })
 
 test('effective host key policy: yes and no are respected, ask becomes accept-new, an alias set to yes covers its fallbacks', () => {
@@ -86,6 +99,13 @@ test('host key decision mirrors OpenSSH per StrictHostKeyChecking', () => {
   assert.deepEqual(hostKeyDecision(changed, 'no', false), { accept: true, record: false })
   assert.deepEqual(hostKeyDecision(revoked, 'no', false), { accept: true, record: false })
   assert.deepEqual(hostKeyDecision(changed, 'no', true), { accept: false, reason: 'changed' })
+  // Without a user known_hosts file (UserKnownHostsFile none) OpenSSH's check is read-only and an
+  // unknown host fails under every policy (sshconnect.c check_host_key, HOST_NEW with readonly).
+  for (const policy of ['yes', 'accept-new', 'no'] as const) {
+    assert.deepEqual(hostKeyDecision(unknown, policy, false, false), { accept: false, reason: 'unknownNoUserFile' })
+    assert.deepEqual(hostKeyDecision(match, policy, true, false), { accept: true, record: false })
+  }
+  assert.deepEqual(hostKeyDecision(changed, 'no', false, false), { accept: true, record: false })
 })
 
 test('resolveSshConfig runs ssh -G with the connection options, caches per target, and yields null without ssh', async () => {
@@ -576,5 +596,145 @@ test('E2E: an Orca VPN server without username tries one login name (from its al
     })
   } finally {
     await rm(orcaDir, { recursive: true, force: true })
+  }
+})
+
+/** An ed25519 public key blob that the test servers never present. */
+function foreignKeyBase64(): string {
+  const der = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' })
+  return Buffer.concat([
+    Buffer.from([0, 0, 0, 11]),
+    Buffer.from('ssh-ed25519'),
+    Buffer.from([0, 0, 0, 32]),
+    der.subarray(der.length - 32)
+  ]).toString('base64')
+}
+
+test('E2E ssh2: with UserKnownHostsFile none a key other than the one pinned in the global file is refused before the password is sent', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const global = join(home, 'etc', 'ssh_known_hosts')
+      await mkdir(join(home, 'etc'))
+      const pinned = `[127.0.0.1]:${srv.port} ssh-ed25519 ${foreignKeyBase64()}\n`
+      await writeFile(global, pinned)
+      await fake.setConfig('default', [
+        'user tester',
+        'stricthostkeychecking accept-new',
+        'userknownhostsfile none',
+        `globalknownhostsfile ${global}`
+      ])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Global pin',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          authMethod: 'password',
+          password: srv.password
+        })
+        await assert.rejects(() => worker.request('connection.connect', { hostId: saved.host.id }), /man-in-the-middle/i)
+      })
+      assert.equal(srv.authAttempts(), 0, 'the password never reaches the impostor')
+      assert.equal(await readFile(global, 'utf8'), pinned)
+      await assert.rejects(() => stat(join(home, '.ssh')), /ENOENT/) // nothing is written to the default user file
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E ssh2: with UserKnownHostsFile none an unknown host is refused even under accept-new, like OpenSSH, and a global key lets it in', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const global = join(home, 'etc', 'ssh_known_hosts')
+      await mkdir(join(home, 'etc'))
+      await writeFile(global, '')
+      await fake.setConfig('default', [
+        'user tester',
+        'stricthostkeychecking accept-new',
+        'userknownhostsfile none',
+        `globalknownhostsfile ${global}`
+      ])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'No user file',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          authMethod: 'password',
+          password: srv.password
+        })
+        await assert.rejects(
+          () => worker.request('connection.connect', { hostId: saved.host.id }),
+          (err: unknown) =>
+            err instanceof Error && err.message.includes(`[127.0.0.1]:${srv.port}`) && err.message.includes('UserKnownHostsFile none')
+        )
+        assert.equal(srv.authAttempts(), 0, 'no credentials reach an unverified host')
+
+        await writeFile(global, `${srv.hostKeyLine(`[127.0.0.1]:${srv.port}`)}\n`)
+        const res = await worker.request('connection.connect', { hostId: saved.host.id, forceReconnect: true })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp')
+      })
+      assert.equal(await readFile(global, 'utf8'), `${srv.hostKeyLine(`[127.0.0.1]:${srv.port}`)}\n`)
+      await assert.rejects(() => stat(join(home, '.ssh')), /ENOENT/) // nothing is recorded
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E ssh2: HostKeyAlias from ssh -G: the key is looked up and recorded under the alias, without a port', async () => {
+  const pinnedSrv = await startServer('password')
+  const freshSrv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      const pinned = `${pinnedSrv.hostKeyLine('pinned.alias')}\n`
+      await writeFile(kh, pinned)
+      await fake.setConfig('default', [
+        'user tester',
+        'stricthostkeychecking true',
+        `userknownhostsfile ${kh}`,
+        'hostkeyalias pinned.alias'
+      ])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Alias pinned',
+          hostname: '127.0.0.1',
+          port: pinnedSrv.port,
+          username: 'tester',
+          authMethod: 'password',
+          password: pinnedSrv.password
+        })
+        const res = await worker.request('connection.connect', { hostId: saved.host.id })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp', 'StrictHostKeyChecking yes accepts the key known under the alias')
+      })
+      assert.equal(await readFile(kh, 'utf8'), pinned)
+
+      await fake.setConfig('default', [
+        'user tester',
+        'stricthostkeychecking accept-new',
+        `userknownhostsfile ${kh}`,
+        'hostkeyalias new.alias'
+      ])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Alias new',
+          hostname: '127.0.0.1',
+          port: freshSrv.port,
+          username: 'tester',
+          authMethod: 'password',
+          password: freshSrv.password
+        })
+        await worker.request('connection.connect', { hostId: saved.host.id })
+      })
+      assert.equal(await readFile(kh, 'utf8'), `${pinned}${freshSrv.hostKeyLine('new.alias')}\n`, 'recorded as "new.alias"')
+    })
+  } finally {
+    await pinnedSrv.close()
+    await freshSrv.close()
   }
 })

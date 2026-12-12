@@ -102,6 +102,8 @@ export default {
   'worker.ssh.hostKeyVerificationFailed': 'Der Host-Schlüssel von {host} konnte nicht geprüft werden, deshalb wurde die Verbindung abgelehnt: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'Der Host-Schlüssel von {host} steht nicht in deiner known_hosts-Datei, und deine SSH-Konfiguration (StrictHostKeyChecking yes) erlaubt nicht, neue Host-Schlüssel automatisch hinzuzufügen. Führe einmal „{command}“ in einem Terminal aus, prüfe den angezeigten Fingerprint und bestätige ihn; verbinde dich dann erneut.',
+  'worker.ssh.hostKeyUnknownNoUserFile':
+    'Der Host-Schlüssel von {host} steht in keiner globalen known_hosts-Datei, und deine SSH-Konfiguration (UserKnownHostsFile none) hat keine Datei, in der neue Host-Schlüssel gespeichert werden können. Deshalb wurde die Verbindung abgelehnt, wie OpenSSH es auch tut. Trage den Host-Schlüssel in eine GlobalKnownHostsFile ein oder setze für diesen Host eine UserKnownHostsFile.',
 
   'worker.tail.streamClosed': 'Stream beendet ({code})',
   'worker.tail.tailExited': 'tail beendet ({code})',

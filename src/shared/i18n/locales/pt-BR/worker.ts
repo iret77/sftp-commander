@@ -103,6 +103,8 @@ export default {
   'worker.ssh.hostKeyVerificationFailed': 'Não foi possível verificar a chave do host {host}, por isso a conexão foi recusada: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'A chave do host {host} não está no seu arquivo known_hosts, e sua configuração de SSH (StrictHostKeyChecking yes) não permite adicionar novas chaves automaticamente. Execute "{command}" uma vez em um terminal, confira a impressão digital exibida e confirme-a; depois conecte novamente.',
+  'worker.ssh.hostKeyUnknownNoUserFile':
+    'A chave do host {host} não está nos seus arquivos known_hosts globais, e sua configuração de SSH (UserKnownHostsFile none) não tem nenhum arquivo para registrar novas chaves, por isso a conexão foi recusada, como o OpenSSH também faria. Adicione a chave do host a um GlobalKnownHostsFile ou defina um UserKnownHostsFile para este host.',
 
   'worker.tail.streamClosed': 'Stream encerrado ({code})',
   'worker.tail.tailExited': 'tail encerrado ({code})',

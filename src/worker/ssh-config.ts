@@ -18,11 +18,21 @@ export type HostKeyPolicy = Exclude<StrictHostKeyChecking, 'ask'>
 export interface EffectiveSshConfig {
   user?: string
   strictHostKeyChecking?: StrictHostKeyChecking
-  /** `UserKnownHostsFile` entries in order; the first one is where OpenSSH records new keys. */
-  userKnownHostsFiles: string[]
+  /**
+   * `UserKnownHostsFile` entries in order; the first one is where OpenSSH records new keys.
+   * Empty for `UserKnownHostsFile none` (keys are looked up in the global files only and nothing is
+   * recorded); undefined when `ssh -G` did not print the option (the plugin's default file applies).
+   */
+  userKnownHostsFiles: string[] | undefined
+  /** `GlobalKnownHostsFile` entries; empty for `none`. */
   globalKnownHostsFiles: string[]
   /** `HashKnownHosts`: record new known_hosts names hashed. */
   hashKnownHosts: boolean
+  /**
+   * `HostKeyAlias`: the name host keys are looked up and recorded under instead of the host
+   * (without a port suffix). `ssh -G` prints it in lower case, as OpenSSH uses it.
+   */
+  hostKeyAlias: string | undefined
 }
 
 export function parseStrictHostKeyChecking(value: string | undefined): StrictHostKeyChecking | undefined {
@@ -69,9 +79,11 @@ export function parseSshG(output: string): EffectiveSshConfig {
   return {
     user: values.get('user') || undefined,
     strictHostKeyChecking: parseStrictHostKeyChecking(values.get('stricthostkeychecking')),
-    userKnownHostsFiles: fileList(values.get('userknownhostsfile')),
+    userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile')) : undefined,
     globalKnownHostsFiles: fileList(values.get('globalknownhostsfile')),
-    hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes'
+    hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes',
+    // Printed only when set. OpenSSH lower-cases it (ssh.c) and has no "none" value for it.
+    hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined
   }
 }
 

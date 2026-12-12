@@ -440,3 +440,53 @@ test('E2E: when OpenSSH rejects the host key, the plugin does not fall back to a
     await rm(binDir, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------- UserKnownHostsFile none, HostKeyAlias (unit)
+
+test('UserKnownHostsFile none: keys are checked against the global files only, and nothing is recorded anywhere', async () => {
+  await withTempHome(async (home) => {
+    const global = join(home, 'etc', 'ssh_known_hosts')
+    await mkdir(join(home, 'etc'))
+    const pinned = `${line('[192.0.2.8]:2200', ED_A)}\n`
+    await writeFile(global, pinned)
+    const check = await prepareHostKeyCheck('192.0.2.8', 2200, ['ssh-ed25519'], { user: [], global: [global] })
+    assert.equal(check.path, null, 'no file to record new keys in')
+    assert.equal(check.verify(ED_A).status, 'match', 'the global file is consulted')
+    assert.equal(check.verify(ED_B).status, 'changed', 'another key than the pinned one is "changed", not "unknown"')
+    const other = await prepareHostKeyCheck('192.0.2.9', 22, ['ssh-ed25519'], { user: [], global: [global] })
+    assert.equal(other.verify(ED_B).status, 'unknown')
+    await other.record(ED_B)
+    assert.equal(await readFile(global, 'utf8'), pinned, 'the global file is never written')
+    await assert.rejects(() => stat(join(home, '.ssh')), /ENOENT/) // the default user file is not used
+
+    // With user files, the user files come first and new keys go to the first of them.
+    const user = join(home, 'kh', 'user_known_hosts')
+    const both = await prepareHostKeyCheck('192.0.2.8', 2200, ['ssh-ed25519'], { user: [user], global: [global] })
+    assert.equal(both.path, user)
+    assert.equal(both.verify(ED_A).status, 'match')
+  })
+})
+
+test('HostKeyAlias replaces host and port when keys are looked up and recorded, like OpenSSH', async () => {
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    await mkdir(join(home, 'kh'))
+    await writeFile(user, `${line('pinned.alias', ED_A)}\n`)
+    const files = { user: [user], global: [] }
+    assert.equal(knownHostsName('192.0.2.10', 2200, 'Pinned.Alias'), 'pinned.alias', 'no port suffix, lower case')
+    const aliased = await prepareHostKeyCheck('192.0.2.10', 2200, ['ssh-ed25519'], files, { hostKeyAlias: 'pinned.alias' })
+    assert.equal(aliased.name, 'pinned.alias')
+    assert.equal(aliased.verify(ED_A).status, 'match')
+    assert.equal(aliased.verify(ED_B).status, 'changed')
+    const plain = await prepareHostKeyCheck('192.0.2.10', 2200, ['ssh-ed25519'], files)
+    assert.equal(plain.verify(ED_A).status, 'unknown', 'without the alias the host is looked up as [host]:port')
+
+    const fresh = await prepareHostKeyCheck('192.0.2.11', 2200, ['ssh-ed25519'], files, { hostKeyAlias: 'new.alias' })
+    await fresh.record(ED_B)
+    assert.deepEqual(
+      parseKnownHosts(await readFile(user, 'utf8')).map((e) => e.hosts),
+      ['pinned.alias', 'new.alias'],
+      'a new key is recorded under the alias'
+    )
+  })
+})

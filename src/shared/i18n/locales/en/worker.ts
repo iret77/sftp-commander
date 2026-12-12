@@ -106,6 +106,8 @@ export default {
   'worker.ssh.hostKeyVerificationFailed': 'The host key of {host} could not be verified, so the connection was refused: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'The host key of {host} is not in your known_hosts file, and your SSH configuration (StrictHostKeyChecking yes) does not allow adding new host keys automatically. Run "{command}" once in a terminal, check the fingerprint it shows and confirm it, then connect again.',
+  'worker.ssh.hostKeyUnknownNoUserFile':
+    'The host key of {host} is not in your global known_hosts files, and your SSH configuration (UserKnownHostsFile none) has no file to record new host keys in, so the connection was refused, as OpenSSH would refuse it. Add the host key to a GlobalKnownHostsFile, or set a UserKnownHostsFile for this host.',
 
   // Log tail
   'worker.tail.streamClosed': 'Stream closed ({code})',

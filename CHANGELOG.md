@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+### Security
+- Extracting a tar archive with "keep existing" on a server whose `tar` is BusyBox could run commands from the archive: a member named like an option (for example `--to-command=…`) was read as a `tar` option. Member names now follow `--`, so they are always file names. Local and remote extraction were affected.
+- With `UserKnownHostsFile none` in your SSH configuration, the ssh2 path ignored the global known_hosts files and used `~/.ssh/known_hosts` instead, so a key other than the one pinned in `GlobalKnownHostsFile` could be accepted as new and receive the password. Keys are now checked against the global files only, and an unknown host is refused under every `StrictHostKeyChecking` setting, as OpenSSH does when there is no user file to record it in.
+- `HostKeyAlias` from your SSH configuration is now respected on the ssh2 path: host keys are looked up and recorded under the alias (without a port), as OpenSSH does.
+
 ## 0.5.0
 
 First release as **SFTP Commander**, a continuation of [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) by Hygor Fragas, with thanks for the groundwork. The code is that of 0.4.1, which equals the upstream PR chain hygorfragas/sftp-bridge#1–#11.

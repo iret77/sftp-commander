@@ -339,3 +339,46 @@ test('keep existing with busybox tar: skips existing files silently, literal glo
     assert.deepEqual((await readdir(work)).filter((n) => n.startsWith('.')), [])
   })
 })
+
+test('busybox keep-existing ends option parsing before the member names it passes to tar', () => {
+  const plan = buildExtractCommand('/data/site.tar.gz', '/data', false, { mode: 'keep' })
+  assert.ok(
+    plan.command.includes(`| xargs -0 -r tar -k -xzf '/data/site.tar.gz' -C '/data' -- || {`),
+    'member names from the archive follow "--", so none of them can be read as a tar option'
+  )
+})
+
+test('keep existing with busybox tar: a member named like an option is extracted as a file, never run', async () => {
+  await withTempDir(async (dir) => {
+    const bin = await busyboxBin(dir)
+    if (!bin) {
+      console.log('busybox not installed: busybox option-injection test skipped')
+      return
+    }
+    // A member whose name is a busybox tar option: with FEATURE_TAR_TO_COMMAND it would pipe every
+    // extracted file to `sh -c "touch PWNED"` if tar read it as an option.
+    const member = '--to-command=touch PWNED'
+    const src = join(dir, 'src')
+    await mkdir(src)
+    await writeFile(join(src, member), 'payload')
+    await writeFile(join(src, 'plain.txt'), 'plain')
+    const archive = join(dir, 'evil.tar')
+    execFileSync('tar', ['-cf', archive, '--', member, 'plain.txt'], { cwd: src })
+    execFileSync('gzip', ['-k', archive])
+    for (const path of [archive, `${archive}.gz`]) {
+      const work = join(dir, `work-${path.endsWith('.gz') ? 'tgz' : 'tar'}`)
+      const cwd = join(dir, `cwd-${path.endsWith('.gz') ? 'tgz' : 'tar'}`)
+      await mkdir(work)
+      await mkdir(cwd)
+      execFileSync('/bin/sh', ['-c', buildExtractCommand(path, work, false, { mode: 'keep' }).command], {
+        cwd,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+      assert.deepEqual(await readdir(cwd), [], 'nothing ran in the working directory')
+      assert.ok(!(await readdir(work)).includes('PWNED'), 'nothing ran in the target directory')
+      assert.equal(await readFile(join(work, member), 'utf8'), 'payload', 'the member is extracted as a file')
+      assert.equal(await readFile(join(work, 'plain.txt'), 'utf8'), 'plain')
+    }
+  })
+})
