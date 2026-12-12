@@ -20,7 +20,7 @@ test('buildCompressCommand builds safe zip command with POSIX escaping', () => {
   assert.ok(plan.command.includes("cd '/var/www/app'"))
   assert.ok(plan.command.includes(`zip -r -q "$sftpb_tmp" -- 'my folder' 'a'\\''b;$(whoami)'`))
   assert.ok(plan.command.includes("sftpb_tmp='.backup.zip.n1.tmp.zip'"), 'zip writes a temp file that ends in .zip')
-  assert.ok(plan.command.includes('mv -f -- "$sftpb_tmp" "$sftpb_out"'))
+  assert.ok(plan.command.includes('mv -f $sftpb_T -- "$sftpb_tmp" "$sftpb_out"'), 'moves to the exact name (-T)')
 })
 
 test('buildCompressCommand supports tar.gz, preserves the extension and refuses to replace without permission', () => {

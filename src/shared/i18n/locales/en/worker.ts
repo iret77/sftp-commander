@@ -83,6 +83,13 @@ export default {
   'worker.error.noFreeStagingName': 'No free temporary name was found next to "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" already exists, and another program created "{source}" again meanwhile. Nothing was replaced; the file you renamed is kept as "{kept}".',
+  'worker.error.renameFailed': 'Could not rename "{name}": {reason}',
+  'worker.error.renameNotRestored':
+    '"{source}" could not be renamed to "{name}", and it could not be put back under its old name either. Nothing was deleted; the file is kept as "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" was not renamed and is back under its old name, but the temporary name "{path}" could not be removed; it is a second name of the same file. Nothing was deleted.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" was renamed, but the temporary name "{path}" could not be removed; it is a second name of the same file. Nothing was deleted.',
   'worker.error.noFreeBackupName': 'No free backup name found for "{name}".',
   'worker.error.unsafeTargetName': 'Refused "{name}": this name would write outside the target folder.',
   'worker.error.deleteRootBlocked': 'Blocked for safety: deleting "/" is not allowed.',
@@ -130,6 +137,8 @@ export default {
   'worker.archive.outputIsInput': 'The archive "{name}" would replace one of the items being compressed. Choose another name.',
   'worker.archive.targetExists': '"{name}" already exists and was left unchanged.',
   'worker.archive.targetIsFolder': '"{name}" is a folder and cannot be replaced.',
+  'worker.archive.keptInFolder':
+    'A folder took the name "{name}" meanwhile; nothing was replaced. The new file was moved into it and is kept as "{path}".',
   'worker.archive.invalidFolderName': 'Invalid folder name: "{name}"',
   'worker.archive.commandFailed': 'The archive command failed.',
   'worker.archive.keptWithErrors': 'Existing files were left unchanged; tar reported the problems above.',

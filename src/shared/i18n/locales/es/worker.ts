@@ -78,6 +78,13 @@ export default {
   'worker.error.noFreeStagingName': 'No se encontró ningún nombre temporal libre junto a "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" ya existe y otro programa volvió a crear "{source}" mientras tanto. No se reemplazó nada; el archivo que renombraste se conserva como "{kept}".',
+  'worker.error.renameFailed': 'No se pudo renombrar "{name}": {reason}',
+  'worker.error.renameNotRestored':
+    '"{source}" no se pudo renombrar a "{name}" ni volver a dejar con su nombre anterior. No se borró nada; el archivo se conserva como "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" no se renombró y vuelve a tener su nombre anterior, pero no se pudo quitar el nombre temporal "{path}"; es un segundo nombre del mismo archivo. No se borró nada.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" se renombró, pero no se pudo quitar el nombre temporal "{path}"; es un segundo nombre del mismo archivo. No se borró nada.',
   'worker.error.noFreeBackupName': 'No se encontró un nombre libre para la copia de seguridad de "{name}".',
   'worker.error.unsafeTargetName': 'Rechazado "{name}": este nombre escribiría fuera de la carpeta de destino.',
   'worker.error.deleteRootBlocked': 'Bloqueado por seguridad: no se permite eliminar "/".',
@@ -125,6 +132,8 @@ export default {
   'worker.archive.outputIsInput': 'El archivo comprimido "{name}" reemplazaría uno de los elementos que estás comprimiendo. Elige otro nombre.',
   'worker.archive.targetExists': '"{name}" ya existe y no se ha modificado.',
   'worker.archive.targetIsFolder': '"{name}" es una carpeta y no se puede reemplazar.',
+  'worker.archive.keptInFolder':
+    'Mientras tanto, una carpeta ocupó el nombre "{name}"; no se reemplazó nada. El archivo nuevo se movió a esa carpeta y se conserva como "{path}".',
   'worker.archive.invalidFolderName': 'Nombre de carpeta no válido: "{name}"',
   'worker.archive.commandFailed': 'El comando de compresión/descompresión ha fallado.',
   'worker.archive.keptWithErrors': 'Los archivos existentes no se han modificado; tar informó de los problemas anteriores.',
