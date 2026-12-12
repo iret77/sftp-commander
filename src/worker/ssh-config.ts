@@ -36,8 +36,21 @@ export interface EffectiveSshConfig {
    * (without a port suffix). `ssh -G` prints it in lower case, as OpenSSH uses it.
    */
   hostKeyAlias: string | undefined
-  /** `UpdateHostKeys` (yes, no or ask) as printed; undefined when not printed. */
+  /**
+   * `UpdateHostKeys` as `ssh -G` prints it: `true`, `false` or `ask` (readconf.c fmt_intarg uses
+   * multistate_yesnoask, V_10_6_P2 1001–1008 and 3603–3604; the option parser reads them back).
+   * Undefined when not printed.
+   */
   updateHostKeys: string | undefined
+  /** `CheckHostIP` (printed as yes/no, readconf.c 3767; OpenSSH's default is no, 2909–2910). */
+  checkHostIp: boolean
+  /**
+   * `RevokedHostKeys` files, already tilde- and percent-expanded (ssh.c 1485–1492); empty for
+   * `none`; undefined when not printed. OpenSSH 9.x prints one file, 10.x a list.
+   */
+  revokedHostKeys: string[] | undefined
+  /** `KnownHostsCommand` as configured (expanded only when it runs); undefined when not printed. */
+  knownHostsCommand: string | undefined
 }
 
 export function parseStrictHostKeyChecking(value: string | undefined): StrictHostKeyChecking | undefined {
@@ -64,9 +77,11 @@ function expandTilde(path: string): string {
 }
 
 /**
- * `ssh -G` prints a file list space-separated without quotes, so a path containing a space is not
- * delimited. A word that does not start a path (`/` or `~`) continues the previous one, which
- * restores such paths unless a word after a space itself starts with `/` or `~`.
+ * `ssh -G` prints a file list space-separated without quotes (readconf.c dump_cfg_strarray_oneline,
+ * V_10_6_P2 3688–3698, unchanged since 9.x), so a path containing a space is not delimited and no
+ * output of OpenSSH keeps the boundaries. A word that does not start a path (`/` or `~`) continues
+ * the previous one, which restores such paths unless a word after a space itself starts with `/` or
+ * `~`.
  */
 function fileList(value: string | undefined): string[] {
   if (!value) return []
@@ -103,8 +118,31 @@ export function parseSshG(output: string): EffectiveSshConfig {
     hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined,
     // OpenSSH turns its default on only for the default known_hosts files, so it must be passed on
     // when the files are passed explicitly.
-    updateHostKeys: values.get('updatehostkeys')?.toLowerCase() || undefined
+    updateHostKeys: values.get('updatehostkeys')?.toLowerCase() || undefined,
+    checkHostIp: values.get('checkhostip')?.toLowerCase() === 'yes',
+    revokedHostKeys: values.has('revokedhostkeys') ? fileList(values.get('revokedhostkeys')) : undefined,
+    knownHostsCommand: values.get('knownhostscommand') || undefined
   }
+}
+
+/**
+ * One argument of an OpenSSH option value (`-o Keyword=value`), as readconf.c reads it back with
+ * argv_split (misc.c V_10_6_P2 2143–2209): in double quotes, with `\` and `"` escaped, so spaces,
+ * quotes and `#` survive. `percent` doubles `%` for options OpenSSH percent-expands again after
+ * reading them (UserKnownHostsFile and RevokedHostKeys, ssh.c 1485–1545; HostName, 1197–1198):
+ * their values from `ssh -G` are already expanded. A literal `${` cannot be escaped (OpenSSH's
+ * dollar expansion has no escape), so such a path still breaks.
+ */
+export function opensshOptionArg(value: string, percent = false): string {
+  const literal = percent ? value.replace(/%/g, '%%') : value
+  // Plain words need no quotes (kept readable, e.g. `HostName=192.0.2.7`).
+  if (/^[\w.,:/@+[\]~-]+$/.test(literal)) return literal
+  return `"${literal.replace(/["\\]/g, '\\$&')}"`
+}
+
+/** A file list option value: each file one quoted argument, `none` for an empty list. */
+export function opensshFileList(files: readonly string[], percent = false): string {
+  return files.length ? files.map((f) => opensshOptionArg(f, percent)).join(' ') : 'none'
 }
 
 const SSH_G_TIMEOUT_MS = 5_000

@@ -105,6 +105,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'A chave do host {host} mudou e não corresponde mais ao seu arquivo known_hosts. Alguém pode estar interceptando a conexão (ataque man-in-the-middle), por isso a conexão foi recusada. Confirme a nova chave com o administrador do servidor e depois atualize o known_hosts.',
   'worker.ssh.hostKeyRevoked': 'A chave do host {host} está marcada como revogada no seu arquivo known_hosts. A conexão foi recusada.',
+  'worker.ssh.hostKeyIpMismatch':
+    'A chave do host {host} corresponde ao seu arquivo known_hosts, mas a chave registrada lá para o endereço IP {ip} é diferente (CheckHostIP yes). Alguém pode estar desviando a conexão (falsificação de DNS), por isso a conexão foi recusada. Confirme a chave com o administrador do servidor e depois corrija a entrada de {ip} no known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'Não foi possível verificar a chave do host {host}, por isso a conexão foi recusada: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'A chave do host {host} não está no seu arquivo known_hosts, e sua configuração de SSH (StrictHostKeyChecking yes) não permite adicionar novas chaves automaticamente. Execute "{command}" uma vez em um terminal, confira a impressão digital exibida e confirme-a; depois conecte novamente.',

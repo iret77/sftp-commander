@@ -108,6 +108,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'The host key of {host} has changed and no longer matches your known_hosts file. Someone may be intercepting the connection (man-in-the-middle attack), so the connection was refused. Check the new key with the server\'s administrator, then update known_hosts.',
   'worker.ssh.hostKeyRevoked': 'The host key of {host} is marked as revoked in your known_hosts file. The connection was refused.',
+  'worker.ssh.hostKeyIpMismatch':
+    'The host key of {host} matches your known_hosts file, but the key recorded there for its IP address {ip} is different (CheckHostIP yes). Someone may be intercepting the connection (DNS spoofing), so the connection was refused. Check the key with the server\'s administrator, then correct the entry for {ip} in known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'The host key of {host} could not be verified, so the connection was refused: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'The host key of {host} is not in your known_hosts file, and your SSH configuration (StrictHostKeyChecking yes) does not allow adding new host keys automatically. Run "{command}" once in a terminal, check the fingerprint it shows and confirm it, then connect again.',

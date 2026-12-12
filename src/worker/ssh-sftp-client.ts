@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { connect as netConnect, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Client as Ssh2Client, type ConnectConfig, type ServerHostKeyAlgorithm, type SFTPWrapper } from 'ssh2'
@@ -60,7 +61,8 @@ import {
   knownHostsName,
   orderHostKeyAlgorithms,
   preferredKeyTypes,
-  prepareHostKeyCheck
+  prepareHostKeyCheck,
+  writeKnownHosts
 } from './known-hosts.ts'
 import {
   clearSshConfigCache,
@@ -68,6 +70,8 @@ import {
   effectiveHostKeyPolicy,
   type HostKeyPolicy,
   localUserName,
+  opensshFileList,
+  opensshOptionArg,
   resolveSshConfig,
   stricterHostKeyPolicy,
   type StrictHostKeyChecking
@@ -150,6 +154,11 @@ interface SftpLike {
 interface OpenSshTarget {
   target: string
   extraArgs: string[]
+  /**
+   * The options that reach this candidate's endpoint with its host key settings, for the command
+   * that records a key in a terminal (#11); without them the target and its `-p` are used.
+   */
+  enrollArgs?: string[]
 }
 
 /**
@@ -170,9 +179,14 @@ export class UnknownHostKeyError extends Error {
  * `StrictHostKeyChecking yes` a plain `ssh <host>` refuses unknown hosts as well, so the command
  * asks for this one connection; OpenSSH then shows the fingerprint and records the key on "yes".
  */
-function terminalSshCommand(target: string, port?: number): string {
-  const portArg = port && port !== 22 ? ` -p ${port}` : ''
-  return `ssh -o StrictHostKeyChecking=ask${portArg} ${target}`
+function terminalSshCommand(target: string, port?: number, enrollArgs: string[] = []): string {
+  const args = [...enrollArgs, ...(port && port !== 22 ? ['-p', String(port)] : []), target]
+  return ['ssh', '-o', 'StrictHostKeyChecking=ask', ...args].map(shellWord).join(' ')
+}
+
+/** A word for a POSIX shell command line, quoted only when needed. */
+function shellWord(word: string): string {
+  return /^[\w@%+=:,./[\]-]+$/.test(word) ? word : shellQuotePosix(word)
 }
 
 function makeBaseOpenSshArgs(timeoutSec = 10): string[] {
@@ -255,9 +269,46 @@ function aliasKeyIdentity(primary: EffectiveSshConfig | null): { host: string; p
   return { host: primary.hostname, port: primary.port ?? 22 }
 }
 
-/** Quotes file paths for an OpenSSH `-o` option (its parser splits words and honours quotes). */
-function quotedFiles(files: string[]): string {
-  return files.length ? files.map((f) => `"${f}"`).join(' ') : 'none'
+/**
+ * The options that reach an alias's host at `address`:`port` with the alias's host key settings
+ * (see buildAliasAddressTarget): through the alias with HostName and the port overridden, no jump
+ * host, and the known_hosts files, revocation lists, KnownHostsCommand, HashKnownHosts, CheckHostIP
+ * and the name `ssh <alias>` looks the key up under. Values are encoded for OpenSSH's option parser (#11).
+ */
+function aliasEndpointArgs(primary: EffectiveSshConfig, address: string, port: number, user: string | undefined): string[] {
+  const args = [
+    '-o',
+    `HostName=${opensshOptionArg(address, true)}`,
+    '-o',
+    'ProxyJump=none',
+    '-o',
+    'ProxyCommand=none',
+    '-p',
+    String(port)
+  ]
+  if (user) args.push('-l', user)
+  if (primary.userKnownHostsFiles !== undefined) {
+    args.push('-o', `UserKnownHostsFile=${opensshFileList(primary.userKnownHostsFiles, true)}`)
+  }
+  if (primary.globalKnownHostsFiles !== undefined) {
+    args.push('-o', `GlobalKnownHostsFile=${opensshFileList(primary.globalKnownHostsFiles)}`)
+  }
+  // Set only in a Match block of the alias, these would be lost once HostName is overridden (#11).
+  if (primary.revokedHostKeys !== undefined) {
+    args.push('-o', `RevokedHostKeys=${opensshFileList(primary.revokedHostKeys, true)}`)
+  }
+  // readconf.c parse_command takes the rest of the line verbatim (V_10_6_P2 1541–1550).
+  if (primary.knownHostsCommand) args.push('-o', `KnownHostsCommand=${primary.knownHostsCommand}`)
+  args.push('-o', `HashKnownHosts=${primary.hashKnownHosts ? 'yes' : 'no'}`)
+  args.push('-o', `CheckHostIP=${primary.checkHostIp ? 'yes' : 'no'}`)
+  const keyIdentity = aliasKeyIdentity(primary)
+  const hostKeyAlias =
+    primary.hostKeyAlias ??
+    (keyIdentity && (keyIdentity.host !== address.toLowerCase() || keyIdentity.port !== port)
+      ? knownHostsName(keyIdentity.host, keyIdentity.port)
+      : undefined)
+  if (hostKeyAlias) args.push('-o', `HostKeyAlias=${opensshOptionArg(hostKeyAlias)}`)
+  return args
 }
 
 /**
@@ -279,49 +330,31 @@ async function buildAliasAddressTarget(
   timeoutSec: number
 ): Promise<OpenSshTarget> {
   const { primary } = identity
+  // The bare address's own settings for this port and user, so a Match or Port-specific
+  // StrictHostKeyChecking for the profile's port is seen (#11).
   const ownArgs = makeBaseOpenSshArgs(timeoutSec)
+  if (profile.port && profile.port !== 22) ownArgs.push('-p', String(profile.port))
   if (identity.user) ownArgs.push('-l', identity.user)
   const own = await resolveSshConfig(ownArgs, address)
   const port = profile.port && profile.port !== 22 ? profile.port : (own?.port ?? 22)
+  const enrollArgs = aliasEndpointArgs(primary, address, port, identity.user)
   const extraArgs = [
     ...makeBaseOpenSshArgs(timeoutSec),
-    '-o',
-    `HostName=${address}`,
-    '-o',
-    'ProxyJump=none',
-    '-o',
-    'ProxyCommand=none',
+    ...enrollArgs,
     '-o',
     'ClearAllForwardings=yes',
     '-o',
-    'ControlPath=none',
-    '-p',
-    String(port)
+    'ControlPath=none'
   ]
-  if (identity.user) extraArgs.push('-l', identity.user)
   if (profile.identityFile) extraArgs.push('-i', expandHome(profile.identityFile))
-  if (primary.userKnownHostsFiles !== undefined) {
-    extraArgs.push('-o', `UserKnownHostsFile=${quotedFiles(primary.userKnownHostsFiles)}`)
-  }
-  if (primary.globalKnownHostsFiles !== undefined) {
-    extraArgs.push('-o', `GlobalKnownHostsFile=${quotedFiles(primary.globalKnownHostsFiles)}`)
-  }
-  extraArgs.push('-o', `HashKnownHosts=${primary.hashKnownHosts ? 'yes' : 'no'}`)
   // Passing UserKnownHostsFile turns OpenSSH's default UpdateHostKeys off; keep the alias's value,
   // so rotated server keys are still learned on this route.
   if (primary.updateHostKeys) extraArgs.push('-o', `UpdateHostKeys=${primary.updateHostKeys}`)
-  const keyIdentity = aliasKeyIdentity(primary)
-  const hostKeyAlias =
-    primary.hostKeyAlias ??
-    (keyIdentity && (keyIdentity.host !== address.toLowerCase() || keyIdentity.port !== port)
-      ? knownHostsName(keyIdentity.host, keyIdentity.port)
-      : undefined)
-  if (hostKeyAlias) extraArgs.push('-o', `HostKeyAlias=${hostKeyAlias}`)
   extraArgs.push(
     '-o',
     `StrictHostKeyChecking=${stricterHostKeyPolicy(primary.strictHostKeyChecking, own?.strictHostKeyChecking)}`
   )
-  return { target: profile.sshAlias, extraArgs }
+  return { target: profile.sshAlias, extraArgs, enrollArgs }
 }
 
 /**
@@ -410,6 +443,13 @@ function openSshHostKeyError(
 ): HostKeyVerificationError | UnknownHostKeyError | null {
   const { target, extraArgs } = sshTarget
   const host = target.includes('@') ? target.slice(target.lastIndexOf('@') + 1) : target
+  // CheckHostIP: the host key matches, but the IP address lists another one (sshconnect.c
+  // V_10_6_P2 1429–1456). Checked first: OpenSSH also prints "Host key verification failed."
+  // afterwards.
+  const ipMismatch = /differs from the key for the IP address '([^']*)'/i.exec(stderrText)
+  if (ipMismatch && /Exiting, you have requested strict checking/i.test(stderrText)) {
+    return new HostKeyVerificationError(t('worker.ssh.hostKeyIpMismatch', { host, ip: ipMismatch[1] }))
+  }
   if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(stderrText)) {
     return new HostKeyVerificationError(t('worker.ssh.hostKeyChanged', { host }))
   }
@@ -417,10 +457,12 @@ function openSshHostKeyError(
     return new HostKeyVerificationError(t('worker.ssh.hostKeyRevoked', { host }))
   }
   if (/No \S+ host key is known for .* and you have requested strict checking/i.test(stderrText)) {
+    // An alias reached at another address: the command must reach that address with the alias's
+    // host key settings, not the alias's own HostName with this candidate's port (#11).
     const portIdx = extraArgs.indexOf('-p')
-    const port = portIdx >= 0 ? Number(extraArgs[portIdx + 1]) : undefined
+    const port = sshTarget.enrollArgs || portIdx < 0 ? undefined : Number(extraArgs[portIdx + 1])
     return new UnknownHostKeyError(
-      t('worker.ssh.hostKeyUnknownStrict', { host, command: terminalSshCommand(target, port) })
+      t('worker.ssh.hostKeyUnknownStrict', { host, command: terminalSshCommand(target, port, sshTarget.enrollArgs) })
     )
   }
   if (/Host key verification failed/i.test(stderrText)) {
@@ -639,38 +681,60 @@ async function createSsh2Session(
   // alias is checked as `ssh <alias>` would check it (the alias's files, HashKnownHosts and
   // HostKeyAlias, else its HostName and Port) AND under the address it is reached at, with that
   // address's own settings, so pins recorded for either are honoured (see combinedHostKeyDecision).
-  const specs: Array<{ host: string; port: number; files: KnownHostsFiles | undefined; hash: boolean; alias?: string }> = []
+  // Each identity applies its own CheckHostIP to the address the plugin connects to (#8).
+  const specs: Array<{
+    host: string
+    port: number
+    files: KnownHostsFiles | undefined
+    hash: boolean
+    alias?: string
+    checkHostIp: boolean
+    /** How to record the key in a terminal under this identity's name and files. */
+    enroll: string
+  }> = []
   const aliasConfig = profile.sshAlias ? identity.primary : null
-  if (aliasConfig) {
+  const ownEnroll = terminalSshCommand(username ? `${username}@${host}` : host, port)
+  if (aliasConfig && profile.sshAlias) {
     const keyIdentity = aliasKeyIdentity(aliasConfig) ?? { host, port }
     specs.push({
       host: keyIdentity.host,
       port: keyIdentity.port,
       files: filesOf(aliasConfig),
       hash: aliasConfig.hashKnownHosts,
-      alias: aliasConfig.hostKeyAlias
+      alias: aliasConfig.hostKeyAlias,
+      checkHostIp: aliasConfig.checkHostIp,
+      // Through the alias, but at the address and port this connection uses, so it also works
+      // when only that address is reachable (#11).
+      enroll: terminalSshCommand(profile.sshAlias, undefined, aliasEndpointArgs(aliasConfig, host, port, username))
     })
   }
-  specs.push({ host, port, files: filesOf(own), hash: own?.hashKnownHosts === true, alias: own?.hostKeyAlias })
-  const uniqueSpecs = specs.filter(
-    (spec, i) => specs.findIndex((other) => JSON.stringify(other) === JSON.stringify(spec)) === i
-  )
+  specs.push({
+    host,
+    port,
+    files: filesOf(own),
+    hash: own?.hashKnownHosts === true,
+    alias: own?.hostKeyAlias,
+    checkHostIp: own?.checkHostIp === true,
+    enroll: ownEnroll
+  })
+  const specKey = ({ enroll: _enroll, ...rest }: (typeof specs)[number]) => JSON.stringify(rest)
+  const uniqueSpecs = specs.filter((spec, i) => specs.findIndex((other) => specKey(other) === specKey(spec)) === i)
 
   // Verify the server's host key against known_hosts before any credentials are sent.
   const hostKeyChecks = await Promise.all(
     uniqueSpecs.map((spec) =>
       prepareHostKeyCheck(spec.host, spec.port, DEFAULT_SERVER_HOST_KEY as string[], spec.files, {
         hashNames: spec.hash,
-        hostKeyAlias: spec.alias
+        hostKeyAlias: spec.alias,
+        checkHostIp: spec.checkHostIp,
+        connectHost: host,
+        connectPort: port
       })
     )
   )
   let hostKeyError: Error | null = null
-  // How to record the key in a terminal: through the alias when there is one, so it lands under the
-  // name and in the file `ssh <alias>` checks.
-  const enrollCommand = profile.sshAlias
-    ? terminalSshCommand(profile.sshAlias)
-    : terminalSshCommand(username ? `${username}@${host}` : host, port)
+  // The socket ssh2 runs on, created by the plugin so CheckHostIP sees the peer's address.
+  let socket: Socket | undefined
 
   const config: ConnectConfig = {
     host,
@@ -682,19 +746,26 @@ async function createSsh2Session(
     // still has a pinned key presents it, e.g. an RSA key an earlier version recorded for the address.
     algorithms: {
       serverHostKey: orderHostKeyAlgorithms(
-        preferredKeyTypes(hostKeyChecks.map((check) => check.knownKeyTypes)),
+        preferredKeyTypes(
+          hostKeyChecks.map((check) => check.knownKeyTypes),
+          DEFAULT_SERVER_HOST_KEY as string[]
+        ),
         DEFAULT_SERVER_HOST_KEY as string[]
       ) as ServerHostKeyAlgorithm[]
     },
     hostVerifier: (key: Buffer, verify: (valid: boolean) => void): void => {
+      const peerAddress = socket?.remoteAddress
+      const verdicts = hostKeyChecks.map((check) => check.verify(key, peerAddress))
       const decision = combinedHostKeyDecision(
-        hostKeyChecks.map((check) => ({ verdict: check.verify(key), canRecord: check.path !== null })),
+        verdicts.map((verdict, i) => ({ verdict, canRecord: hostKeyChecks[i].path !== null })),
         policy,
         passwordAuth
       )
       if (decision.accept) {
-        const records = hostKeyChecks.filter((_, i) => decision.record[i]).map((check) => check.record(key))
-        Promise.allSettled(records).then(() => verify(true))
+        const writes = hostKeyChecks.flatMap((check, i) =>
+          check.plannedWrites(decision.record[i], decision.recordIp?.[i] ? verdicts[i].ip?.name : undefined)
+        )
+        writeKnownHosts(writes, key).then(() => verify(true))
         return
       }
       const refusedName = hostKeyChecks[decision.index].name
@@ -703,7 +774,11 @@ async function createSsh2Session(
         hostKeyError = new UnknownHostKeyError(t('worker.ssh.hostKeyUnknownNoUserFile', { host: refusedName }))
       } else if (decision.reason === 'unknown') {
         hostKeyError = new UnknownHostKeyError(
-          t('worker.ssh.hostKeyUnknownStrict', { host: refusedName, command: enrollCommand })
+          t('worker.ssh.hostKeyUnknownStrict', { host: refusedName, command: uniqueSpecs[decision.index].enroll })
+        )
+      } else if (decision.reason === 'ipChanged') {
+        hostKeyError = new HostKeyVerificationError(
+          t('worker.ssh.hostKeyIpMismatch', { host: refusedName, ip: verdicts[decision.index].ip?.name ?? '' })
         )
       } else {
         hostKeyError = new HostKeyVerificationError(
@@ -826,7 +901,10 @@ async function createSsh2Session(
       })
     })
 
-    client.connect(config)
+    // ssh2 waits for a socket that is still connecting and handles its errors (lib/client.js
+    // connect: `cfg.sock`); creating it here gives hostVerifier the peer's address for CheckHostIP.
+    socket = netConnect({ host, port })
+    client.connect({ ...config, sock: socket })
   })
 }
 
