@@ -30,6 +30,10 @@ export interface ContextMenuCallbacks {
   onRefresh: (paneId: PaneId) => void
   /** Bookmarks the folder of the menu: a folder entry, a file's folder, or the pane's folder. */
   onBookmarkFolder?: (paneId: PaneId, entry: FileEntry | null) => void
+  /** Open terminal here: the entry's folder (a file: its folder; none: the pane's folder). */
+  onOpenTerminal?: (paneId: PaneId, entry: FileEntry | null) => void
+  /** Hand a file to an agent. */
+  onHandToAgent?: (paneId: PaneId, entry: FileEntry) => void
   canTransfer: boolean
 }
 
@@ -132,6 +136,26 @@ export function ContextMenu({
             <button class="ctx-item" onClick={() => run(() => callbacks.onTailLog(menu.paneId, single))}>
               <span class="ctx-item-left">
                 <Icon name="terminal" size={13} /> {t('dialogs.contextMenu.tailLive')}
+              </span>
+            </button>
+          )}
+        </>
+      )}
+
+      {menu.entries.length <= 1 && (callbacks.onOpenTerminal || callbacks.onHandToAgent) && (
+        <>
+          <div class="ctx-sep" />
+          {single && !single.isDirectory && callbacks.onHandToAgent && (
+            <button class="ctx-item" onClick={() => run(() => callbacks.onHandToAgent?.(menu.paneId, single))}>
+              <span class="ctx-item-left">
+                <Icon name="zap" size={13} /> {t('handoff.menu.handToAgent')}
+              </span>
+            </button>
+          )}
+          {callbacks.onOpenTerminal && (
+            <button class="ctx-item" onClick={() => run(() => callbacks.onOpenTerminal?.(menu.paneId, single))}>
+              <span class="ctx-item-left">
+                <Icon name="terminal" size={13} /> {t('handoff.menu.openTerminal')}
               </span>
             </button>
           )}

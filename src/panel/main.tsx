@@ -32,6 +32,7 @@ import type {
 import { BookmarksMenu, type SyncPairSummary } from './components/BookmarksMenu.tsx'
 import { ConnectionsManager } from './components/ConnectionsManager.tsx'
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu.tsx'
+import { AgentHandoffDialog, type AgentHandoffTarget } from './components/AgentHandoffDialog.tsx'
 import { FilePane } from './components/FilePane.tsx'
 import { Icon } from './components/Icons.tsx'
 import { ImagePreview } from './components/ImagePreview.tsx'
@@ -53,6 +54,7 @@ import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncE
 import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
 import { useWorkspaceFollow } from './use-workspace-follow.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
+import { openTerminalHere } from './terminal-agent-actions.ts'
 import {
   applyPaneListing,
   beginPaneListing,
@@ -214,6 +216,7 @@ function App() {
   const [connectionsOpen, setConnectionsOpen] = useState(false)
   const [modal, setModal] = useState<AppModal>(null)
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null)
+  const [handoffTarget, setHandoffTarget] = useState<AgentHandoffTarget | null>(null)
   // Archive jobs (compress, extract, extract check) that are still running, shown with a Cancel action
   const [archiveJobs, setArchiveJobs] = useState<Array<{ jobId: string; label: string; cancelling: boolean }>>([])
   const [splitRatio, setSplitRatio] = useState(50)
@@ -1584,6 +1587,15 @@ function App() {
 
   const contextCallbacks = {
     onClose: () => setContextMenu(null),
+    // Open terminal here, Hand to an agent (terminal-agent-actions.ts, AgentHandoffDialog.tsx)
+    onOpenTerminal: (paneId: PaneId, entry: FileEntry | null) => {
+      const endpoint = takeTarget(paneId, menuFrom)
+      if (endpoint) void openTerminalHere(endpoint, entry?.path ?? getPane(paneId).path, entry ? entry.isDirectory : true, notify)
+    },
+    onHandToAgent: (paneId: PaneId, entry: FileEntry) => {
+      const endpoint = takeTarget(paneId, menuFrom)
+      if (endpoint) setHandoffTarget({ endpoint, path: entry.path })
+    },
     onOpenFolder: (paneId: PaneId, entry: FileEntry) => {
       if (takeTarget(paneId, menuFrom)) void navigatePane(paneId, entry.path, { kind: 'enter', name: entry.name })
     },
@@ -2302,6 +2314,9 @@ function App() {
 
       {/* Right-click Context Menu */}
       {contextMenu && <ContextMenu menu={contextMenu} callbacks={contextCallbacks} />}
+      {handoffTarget && (
+        <AgentHandoffDialog target={handoffTarget} onClose={() => setHandoffTarget(null)} notify={notify} />
+      )}
 
       {/* Modals */}
       {modal?.kind === 'host' && (

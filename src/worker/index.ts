@@ -57,6 +57,8 @@ import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS, SshSftpTransport } from './ssh-sftp-client.ts'
 import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
+import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
+import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
 import { TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
@@ -1439,6 +1441,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   }, 10_000)
   activeHostPollTimer.unref?.()
 
+  // Open terminal here, Hand to an agent (terminal-agent.ts)
+  registerTerminalAgent({
+    orca,
+    handle,
+    getHostProfile,
+    liveTransport: (id) => {
+      const live = transports.get(id)
+      return live && live.isAlive ? live : null
+    },
+    resolveTransport: (id) => resolveActiveTransport(id),
+    terminalSshRoute: resolveTerminalSshRoute
+  })
+
   orca.log('SFTP Commander worker activated')
 }
 
@@ -1455,6 +1470,7 @@ export async function deactivate(): Promise<void> {
   // Stop running archive jobs (local process groups, remote commands) before the connections close.
   await activeArchiveJobs?.cancelAll()
   activeArchiveJobs = null
+  await deactivateTerminalAgent()
   // Stop the tails (remote ones over their still open connection) before the connections close.
   await activeTailSessions?.stopAll()
   activeTailSessions = null
