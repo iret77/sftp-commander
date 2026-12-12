@@ -1,20 +1,29 @@
 import './helpers/isolated-home.ts'
-import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import childProcess, { type ChildProcessWithoutNullStreams, execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
+import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
 import { ArchiveJobs } from '../src/worker/archive-jobs.ts'
 import {
+  buildRemoteKillScript,
   collectLinesWithBudget,
   type ExecChannel,
   type ExecOpener,
   openSshExecOpener,
   startRemoteCommand
 } from '../src/worker/remote-exec.ts'
-import { CancelledError, type RunningTask } from '../src/worker/running-command.ts'
+import {
+  CancelledError,
+  type ClaimPath,
+  type RunningTask,
+  startLocalCommand
+} from '../src/worker/running-command.ts'
 import { waitForJob } from './helpers/archive-jobs.ts'
 import { writeFakeSsh } from './helpers/exec-ssh-server.ts'
 import { assertAllGone, isRunning, readPids, waitUntil } from './helpers/processes.ts'
@@ -93,30 +102,69 @@ async function waitForFakeProcesses(pidsFile: string, count = 2): Promise<number
 const tempFiles = async (dir: string) =>
   (await readdir(dir)).filter((n) => n.startsWith('.') && (n.includes('.tmp') || n.endsWith('.part') || n.endsWith('.list')))
 
+/**
+ * Records every process the code under test starts through `spawn`/`execFile` (the worker bundle
+ * imports them from node:child_process, so the builtin's ESM exports are synced to the spies).
+ */
+function recordLaunches(): { launches: Array<{ file: string; options: Record<string, unknown> }>; restore: () => void } {
+  const launches: Array<{ file: string; options: Record<string, unknown> }> = []
+  const record = (args: unknown[]): void => {
+    const options = args.slice(1).find((a): a is Record<string, unknown> => !!a && typeof a === 'object' && !Array.isArray(a))
+    launches.push({ file: String(args[0]), options: options ?? {} })
+  }
+  const spies = (['spawn', 'execFile'] as const).map((name) => {
+    const original = childProcess[name] as (...args: unknown[]) => unknown
+    return mock.method(childProcess, name, function (this: unknown, ...args: unknown[]) {
+      record(args)
+      return original.apply(this, args)
+    })
+  })
+  syncBuiltinESMExports()
+  return {
+    launches,
+    restore: () => {
+      for (const spy of spies) spy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+}
+
 test('local compress is a job without time limit: the request answers at once, a run that outlives any fixed limit ends as done', async () => {
   await withFakeTools(async ({ root, bin, pidsFile }) => {
     // tar runs until the test releases it. Meanwhile a fake clock moves 15 minutes on, far beyond
     // the fixed limits this used to have (Orca's 30 s request timeout, 60 s, 120 s, 180 s): a
-    // reintroduced timer-based limit fires and ends the job before tar is released.
+    // reintroduced timer-based limit fires and ends the job before tar is released. Node's own
+    // child-process `timeout` option does not use the faked timers, so the processes the job starts
+    // are also checked for it where they are launched.
     const release = join(root, 'release')
     await fakeTool(bin, 'tar', { thenRun: REAL_TAR, untilFile: release })
     await mkdir(join(root, 'docs'))
     await writeFile(join(root, 'docs', 'a.txt'), 'A')
     const realTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
     const realSleep = (ms: number) => new Promise((r) => realTimeout(r, ms))
     const worker = await newWorker()
+    const spawned = recordLaunches()
     mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
     try {
-      // (performance.now is not faked)
-      const started = performance.now()
-      const res = await worker.request('fs.compress', {
-        side: 'local',
-        cwd: root,
-        names: ['docs'],
-        archiveName: 'bundle',
-        format: 'tar.gz'
-      })
-      assert.ok(performance.now() - started < 1500, 'fs.compress answers at once, without waiting for tar')
+      // tar cannot end before the test releases it: a request that waited for tar would never
+      // answer, so a real-time watchdog fails the test instead of letting it hang.
+      let watchdog: ReturnType<typeof setTimeout> | undefined
+      const res = await Promise.race([
+        worker.request('fs.compress', {
+          side: 'local',
+          cwd: root,
+          names: ['docs'],
+          archiveName: 'bundle',
+          format: 'tar.gz'
+        }),
+        new Promise<never>((_, reject) => {
+          watchdog = realTimeout(
+            () => reject(new Error('fs.compress did not answer while tar was still running: it waits for the archiver')),
+            20_000
+          )
+        })
+      ]).finally(() => realClearTimeout(watchdog))
       assert.equal(typeof res.jobId, 'string')
       assert.equal(res.archivePath, join(root, 'bundle.tar.gz'))
       const [tarPid] = await (async () => {
@@ -124,6 +172,11 @@ test('local compress is a job without time limit: the request answers at once, a
         return readPids(pidsFile)
       })()
       assert.ok(tarPid && isRunning(tarPid), 'tar runs')
+      const shells = spawned.launches.filter((l) => l.file === '/bin/sh')
+      assert.equal(shells.length, 1, 'the job started its shell through child_process')
+      for (const l of spawned.launches) {
+        assert.ok(!l.options.timeout, `${l.file} is started without a child-process timeout (${String(l.options.timeout)})`)
+      }
 
       // Like the panel: one archive.wait open at a time, a new one when it answers "running".
       let last: Awaited<ReturnType<typeof waitForJob>> | null = null
@@ -156,7 +209,10 @@ test('local compress is a job without time limit: the request answers at once, a
       assert.equal(execFileSync(REAL_TAR, ['-tzf', res.archivePath], { encoding: 'utf8' }).trim(), 'docs/\ndocs/a.txt')
       assert.deepEqual(await worker.request('archive.wait', { jobId: res.jobId }), { status: 'unknown' })
     } finally {
+      // Release tar also when an assertion failed, so nothing waits for it.
+      await writeFile(release, '').catch(() => undefined)
       mock.timers.reset()
+      spawned.restore()
       await worker.deactivate()
     }
   })
@@ -342,10 +398,13 @@ test('OpenSSH exec channels: cancel stops the remote command although closing ss
   })
 })
 
-/** An exec channel the test drives by hand; records whether anything was attached and closing. */
+/** An exec channel the test drives by hand; records attaching, the stdin it got and closing. */
 interface FakeChannel extends ExecChannel {
   closed: boolean
   attached: boolean
+  /** What the client wrote to the command's stdin; `inputEnded` once it sent EOF. */
+  input: string
+  inputEnded: boolean
   stdout(text: string): void
   exit(code: number | null): void
 }
@@ -356,6 +415,8 @@ function fakeChannel(): FakeChannel {
   const ch: FakeChannel = {
     closed: false,
     attached: false,
+    input: '',
+    inputEnded: false,
     onStdout: (cb) => {
       ch.attached = true
       stdoutCb = cb
@@ -363,6 +424,10 @@ function fakeChannel(): FakeChannel {
     onStderr: () => undefined,
     onClose: (cb) => {
       closeCb = cb
+    },
+    endInput: (text) => {
+      ch.input += text
+      ch.inputEnded = true
     },
     close: () => {
       ch.closed = true
@@ -390,47 +455,209 @@ const settle = async (): Promise<void> => {
 
 const MARKER_RE = /[0-9a-f]{16} PID /
 
-for (const when of ['after cancel gave up waiting for it', 'after the job ended'] as const) {
-  test(`remote exec: a channel that opens only ${when} is not adopted; its command is stopped`, async () => {
+test('remote exec: the command starts only once its channel is adopted and its PID line was read', async () => {
+  const { open, pending } = heldOpener()
+  const output: string[] = []
+  const run = startRemoteCommand(open, 'tail -F /var/log/x', { onOutput: (text) => output.push(text) })
+  await settle()
+  const job = fakeChannel()
+  pending[0].open(job)
+  await settle()
+  assert.equal(job.attached, true)
+  assert.equal(job.input, '', 'no go before the PID is known')
+  const marker = MARKER_RE.exec(pending[0].command)?.[0]
+  job.stdout(`${marker}42`)
+  await settle()
+  assert.equal(job.input, '', 'no go before the PID line is complete')
+  job.stdout(`42\nfirst line\n`)
+  await settle()
+  assert.equal(job.input, 'go\n', 'the go line lets the command start')
+  assert.equal(job.inputEnded, true, 'then the command gets EOF on stdin, as before')
+  job.exit(0)
+  const outcome = await run.outcome
+  assert.deepEqual(output, ['first line\n'])
+  assert.equal(outcome.code, 0)
+  assert.equal(pending.length, 1, 'no kill helper for a command that ended by itself')
+})
+
+test('remote exec: a channel that opens only after the cancel is closed at once; its command never starts', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { open, pending } = heldOpener()
+    const output: string[] = []
+    const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs', {
+      tempPaths: ['/srv/x.tar.gz'],
+      onOutput: (text) => output.push(text)
+    })
+    await settle()
+    assert.equal(pending.length, 1, 'the command channel is being opened')
+    const cancelled = run.cancel()
+    await settle()
+    // Without a timer having to run: there is nothing to wait for, the command has not started.
+    const ended = await Promise.race([run.outcome.then(() => true), settle().then(() => false)])
+    assert.equal(ended, true, 'the cancel ends the job at once')
+    assert.equal((await run.outcome).cancelled, true)
+    await cancelled
+
+    // The channel is acknowledged late. Its wrapper waits for the go line: closing the channel
+    // ends it before the command started. It is never attached, so even output the wrapper
+    // printed does not reach the job, and no kill helper is needed.
+    const late = fakeChannel()
+    pending[0].open(late)
+    late.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\nlate output\n`)
+    await settle()
+    late.stdout('more late output\n')
+    mock.timers.tick(60_000)
+    await settle()
+    assert.deepEqual(output, [], 'nothing from the late channel reaches the job')
+    assert.equal(late.closed, true, 'the late channel is closed')
+    assert.equal(late.attached, false, 'and never adopted')
+    assert.equal(late.input, '', 'its command never gets the go line')
+    assert.equal(pending.length, 1, 'no kill helper is started')
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+/**
+ * Exec channels that run the command in a real local `/bin/sh` (in its own process group, like
+ * sshd): the channel's input goes to the shell's stdin, and closing the channel ends that stdin and
+ * drops the output, without signalling the shell, as sshd does. `holdOpen` keeps the first
+ * channel's open pending (the command is already running) until `ack()`; `holdStdout` holds that
+ * channel's output back until `deliver()`. After `connectionLost()`, every channel's stdin ends
+ * (SSH EOF) and no new channel opens.
+ */
+function shellOpener(opts: { holdOpen?: boolean; holdStdout?: boolean } = {}) {
+  const shells: Array<{ command: string; exited: Promise<void> }> = []
+  const children: ChildProcessWithoutNullStreams[] = []
+  let ack: () => void = () => undefined
+  const acked = opts.holdOpen ? new Promise<void>((r) => (ack = r)) : Promise.resolve()
+  let deliver: () => void = () => undefined
+  const delivered = opts.holdStdout ? new Promise<void>((r) => (deliver = r)) : Promise.resolve()
+  let lost = false
+  const open: ExecOpener = async (command) => {
+    if (lost) throw new Error('connection lost')
+    const first = shells.length === 0
+    const child = spawn('/bin/sh', ['-c', command], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    children.push(child)
+    child.stdin.on('error', () => undefined)
+    const exited = new Promise<void>((r) => child.once('exit', () => r()))
+    shells.push({ command, exited })
+    if (first) await acked
+    let dropped = false
+    return {
+      onStdout: (cb) => {
+        child.stdout.on('data', (d: Buffer) => {
+          void (first ? delivered : Promise.resolve()).then(() => dropped || cb(d))
+        })
+      },
+      onStderr: (cb) => {
+        child.stderr.on('data', cb)
+      },
+      onClose: (cb) => {
+        void exited.then(() => cb(child.exitCode))
+      },
+      endInput: (text) => {
+        if (!child.stdin.writableEnded) child.stdin.end(text)
+      },
+      close: () => {
+        dropped = true
+        child.stdin.destroy()
+      }
+    }
+  }
+  return {
+    open,
+    shells,
+    ack: () => ack(),
+    deliver: () => deliver(),
+    connectionLost: () => {
+      lost = true
+      for (const c of children) c.stdin.destroy()
+    },
+    /** Kills what is left (a failed test). */
+    killAll: () => {
+      for (const c of children) {
+        try {
+          if (c.pid) process.kill(-c.pid, 'SIGKILL')
+        } catch {
+          // gone
+        }
+      }
+    }
+  }
+}
+
+/** Waits for a promise without faked timers (setImmediate is not faked); fails after ~10 s. */
+async function within<T>(p: Promise<T>, what: string): Promise<T> {
+  let done = false
+  let value: T | undefined
+  void p.then((v) => {
+    done = true
+    value = v
+  })
+  const started = performance.now()
+  while (!done) {
+    if (performance.now() - started > 10_000) assert.fail(`timed out: ${what}`)
+    await new Promise((r) => setImmediate(r))
+  }
+  return value as T
+}
+
+for (const window of [
+  {
+    name: 'the channel is acknowledged only after cancel gave up waiting for it',
+    // finishes long before any kill could arrive
+    command: (out: string) => `printf done > '${out}'`,
+    opts: { holdOpen: true }
+  },
+  {
+    name: 'the channel is acknowledged late and the connection drops before its cleanup ran',
+    command: (out: string) => `sleep 0.3; printf done > '${out}'`,
+    opts: { holdOpen: true, holdStdout: true },
+    connectionLost: true
+  },
+  {
+    name: "the channel is adopted but its PID line arrives only after cancel's deadline",
+    command: (out: string) => `printf done > '${out}'`,
+    opts: { holdStdout: true }
+  }
+]) {
+  test(`remote exec: a cancelled command never starts when ${window.name}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sftp-commander-gate-'))
+    const out = join(root, 'out')
+    const shell = shellOpener(window.opts)
     mock.timers.enable({ apis: ['setTimeout'] })
     try {
-      const { open, pending } = heldOpener()
-      const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs', { tempPaths: ['/srv/x.tar.gz'] })
-      await settle()
-      assert.equal(pending.length, 1, 'the command channel is being opened')
+      const run = startRemoteCommand(shell.open, window.command(out), { tempPaths: [out] })
+      await within(
+        (async () => {
+          while (!shell.shells.length) await settle()
+        })(),
+        'the command shell started'
+      )
       const cancelled = run.cancel()
       await settle()
-      // cancel waits (bounded) for the command's PID, which never comes: the channel is not open.
+      // (a cancel that waits for the PID gives up after its 30 s bound)
       mock.timers.tick(30_000)
       await settle()
-      const late = fakeChannel()
-      if (when === 'after cancel gave up waiting for it') pending[0].open(late)
+      shell.ack()
       await settle()
-      mock.timers.tick(5_000)
-      await settle()
-      const outcome = await run.outcome
-      assert.equal(outcome.cancelled, true)
-      if (when === 'after the job ended') pending[0].open(late)
-      await settle()
-
-      // The late channel's command started anyway: its PID line is read, the kill helper stops it.
-      late.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\nlate output\n`)
-      await settle()
-      assert.equal(pending.length, 2, 'a kill helper is started for the late command')
-      assert.ok(pending[1].command.includes('sftpb_p=4242'), 'the helper stops the late command')
-      assert.ok(pending[1].command.includes(`rm -f -- '/srv/x.tar.gz'`), 'and removes its temp file')
-      assert.equal(late.closed, false, 'the late channel stays open until the helper ran')
-      const helper = fakeChannel()
-      pending[1].open(helper)
-      await settle()
-      helper.exit(0)
-      await settle()
-      assert.equal(late.closed, true, 'the late channel is closed')
-      assert.equal(helper.closed, true)
-      assert.equal((await run.outcome).stdout, '', 'nothing from the late channel reaches the job')
-      await cancelled
+      if (window.connectionLost) shell.connectionLost()
+      shell.deliver()
+      for (let i = 0; i < 20; i++) {
+        mock.timers.tick(5_000)
+        await settle()
+      }
+      await within(cancelled, 'cancel finished')
+      assert.equal((await run.outcome).cancelled, true)
+      // The command shell exits: the command after the wrapper either never ran or has finished.
+      await within(shell.shells[0].exited, 'the command shell exited')
+      assert.equal(existsSync(out), false, 'the cancelled command did not run')
     } finally {
       mock.timers.reset()
+      shell.killAll()
+      await rm(root, { recursive: true, force: true })
     }
   })
 }
@@ -445,6 +672,7 @@ test('remote exec: a kill helper channel that opens after the helper gave up is 
     pending[0].open(job)
     await settle()
     job.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\n`)
+    assert.equal(job.input, 'go\n', 'the command was released')
     const cancelled = run.cancel()
     await settle()
     assert.equal(pending.length, 2, 'cancel starts the kill helper')
@@ -529,4 +757,69 @@ test('ArchiveJobs: wait slices, panel close (aborted wait) and an unattended job
   await jobs.cancelAll()
   assert.equal(b.cancels, 1)
   assert.equal(jobs.cancel('job-unknown'), false)
+})
+
+// ---- Cancel removes a name the command claimed (a symlink) only while it is still the command's own ----
+
+async function withClaims(
+  fn: (paths: { dir: string; mine: string; theirs: string; claims: ClaimPath[] }) => Promise<void>
+): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-claim-'))
+  try {
+    const mine = join(dir, 'out.tar.gz')
+    const theirs = join(dir, 'other.tar.gz')
+    // `theirs` names the same path in the claim list, but another job's symlink is there now
+    await symlink('.sftpc-claim-n1/sftpc-claim-n1', mine)
+    await symlink('.sftpc-claim-n2/sftpc-claim-n2', theirs)
+    const target = '.sftpc-claim-n1/sftpc-claim-n1'
+    await fn({ dir, mine, theirs, claims: [{ path: mine, target }, { path: theirs, target }] })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('local cancel removes a claimed name only while it is still the command\'s own symlink', async () => {
+  await withClaims(async ({ dir, claims }) => {
+    // The command never runs its own cleanup (as after SIGKILL): cancel has to do it
+    const command = startLocalCommand('exec sleep 300', { claims })
+    await new Promise((r) => setTimeout(r, 100))
+    await command.cancel()
+    assert.equal((await command.outcome).cancelled, true)
+    assert.deepEqual(await readdir(dir), ['other.tar.gz'], 'the own claim is removed, the foreign one kept')
+  })
+})
+
+test('the remote kill helper removes a claimed name only while it is still the command\'s own symlink', async () => {
+  await withClaims(async ({ dir, claims }) => {
+    const sleeper = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' })
+    const closed = new Promise((r) => sleeper.on('close', r))
+    try {
+      // Asynchronously, so Node reaps the stopped sleeper and the helper sees it gone at once
+      await new Promise((done) =>
+        execFile('/bin/sh', ['-c', buildRemoteKillScript(sleeper.pid as number, [], claims)], done)
+      )
+      await closed
+      assert.deepEqual(await readdir(dir), ['other.tar.gz'], 'the own claim is removed, the foreign one kept')
+    } finally {
+      if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill('SIGKILL')
+    }
+  })
+})
+
+test('archive plans list the claim their command creates, so cancel can remove it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-claim-'))
+  try {
+    await writeFile(join(dir, 'data.txt'), 'payload')
+    const plan = buildCompressCommand(dir, ['data.txt'], 'out', 'tar.gz', { nonce: 'n1' })
+    // No hard links; the job is killed (no trap runs) right before it moves the archive over its claim
+    const wrappers = ['link() { return 1; }', 'ln() { [ "$1" = -s ] || return 1; command ln "$@"; }']
+    wrappers.push('mv() { if [ "$1" != --help ]; then kill -KILL $$; fi; command mv "$@"; }')
+    spawnSync('/bin/sh', ['-c', [...wrappers, plan.command].join('\n')])
+    assert.deepEqual(plan.claims, [{ path: join(dir, 'out.tar.gz'), target: await readlink(join(dir, 'out.tar.gz')) }])
+    const gz = buildExtractCommand(join(dir, 'x.gz'), dir, false, { mode: 'keep', nonce: 'n2' })
+    assert.deepEqual(gz.claims, [{ path: join(dir, 'x'), target: '.sftpc-claim-n2/sftpc-claim-n2' }])
+    assert.deepEqual(buildCompressCommand(dir, ['data.txt'], 'out', 'tar.gz', { replace: true }).claims, [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

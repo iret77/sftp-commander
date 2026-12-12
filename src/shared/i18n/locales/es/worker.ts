@@ -57,6 +57,8 @@ export default {
   'worker.side.local': 'Local',
 
   'worker.error.hostNotFound': 'Host no encontrado: {hostId}',
+  'worker.error.bookmarkPathMissing': 'Un favorito necesita la ruta de una carpeta.',
+  'worker.error.bookmarkHostMissing': 'Un favorito remoto necesita su host.',
   'worker.error.needsSshBinding':
     'El servidor remoto de Orca "{name}" necesita vincular un usuario/SSH una vez antes de abrir SFTP.',
   'worker.error.noRemoteHost': 'No hay ningún host remoto conectado. Selecciona un host para abrir el puente SFTP.',
@@ -78,8 +80,17 @@ export default {
   'worker.error.noFreeStagingName': 'No se encontró ningún nombre temporal libre junto a "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" ya existe y otro programa volvió a crear "{source}" mientras tanto. No se reemplazó nada; el archivo que renombraste se conserva como "{kept}".',
+  'worker.error.renameFailed': 'No se pudo renombrar "{name}": {reason}',
+  'worker.error.toolExited': '{tool} terminó con el estado {code}.',
+  'worker.error.renameNotRestored':
+    '"{source}" no se pudo renombrar a "{name}" ni volver a dejar con su nombre anterior. No se borró nada; el archivo se conserva como "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" no se renombró y vuelve a tener su nombre anterior, pero no se pudo quitar el nombre temporal "{path}"; es un segundo nombre del mismo archivo. No se borró nada.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" se renombró, pero no se pudo quitar el nombre temporal "{path}"; es un segundo nombre del mismo archivo. No se borró nada.',
   'worker.error.noFreeBackupName': 'No se encontró un nombre libre para la copia de seguridad de "{name}".',
   'worker.error.unsafeTargetName': 'Rechazado "{name}": este nombre escribiría fuera de la carpeta de destino.',
+  'worker.error.plannedEntryChanged': '"{path}" cambió desde la comparación: compara de nuevo.',
   'worker.error.deleteRootBlocked': 'Bloqueado por seguridad: no se permite eliminar "/".',
   'worker.error.deletePathBlocked': 'Bloqueado por seguridad para esta ruta: {path}',
   'worker.error.invalidMode': 'Permisos no válidos. Usa formato octal, como 644 o 755.',
@@ -96,6 +107,7 @@ export default {
   'worker.ssh.spawnFailed': 'No se pudo iniciar OpenSSH: {message}',
   'worker.ssh.closedWithCode': 'Conexión SSH cerrada (código {code}).',
   'worker.ssh.unknownCode': 'desconocido',
+  'worker.ssh.commandHandshakeFailed': 'El comando remoto no se inició: el servidor nunca lo confirmó (sin ID de proceso). No se ejecutó nada.',
   'worker.ssh.commandFailed': 'Error al ejecutar el comando remoto.',
   'worker.ssh.passwordMissing': 'No hay contraseña configurada para "{name}". Edita el host y guarda la contraseña.',
   'worker.ssh.closedBeforeReady': 'La conexión SSH se cerró antes de estar lista.',
@@ -105,6 +117,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'La clave del host {host} ha cambiado y ya no coincide con tu archivo known_hosts. Alguien podría estar interceptando la conexión (ataque man-in-the-middle), así que se rechazó la conexión. Confirma la nueva clave con el administrador del servidor y luego actualiza known_hosts.',
   'worker.ssh.hostKeyRevoked': 'La clave del host {host} está marcada como revocada en tu archivo known_hosts. Se rechazó la conexión.',
+  'worker.ssh.hostKeyIpMismatch':
+    'La clave del host {host} coincide con tu archivo known_hosts, pero la clave registrada allí para su dirección IP {ip} es otra (CheckHostIP yes). Alguien podría estar desviando la conexión (suplantación de DNS), así que se rechazó la conexión. Confirma la clave con el administrador del servidor y luego corrige la entrada de {ip} en known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'No se pudo verificar la clave del host {host}, así que se rechazó la conexión: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'La clave del host {host} no está en tu archivo known_hosts y tu configuración de SSH (StrictHostKeyChecking yes) no permite añadir claves nuevas automáticamente. Ejecuta una vez "{command}" en una terminal, comprueba la huella que muestra y confírmala; luego vuelve a conectarte.',
@@ -125,6 +139,8 @@ export default {
   'worker.archive.outputIsInput': 'El archivo comprimido "{name}" reemplazaría uno de los elementos que estás comprimiendo. Elige otro nombre.',
   'worker.archive.targetExists': '"{name}" ya existe y no se ha modificado.',
   'worker.archive.targetIsFolder': '"{name}" es una carpeta y no se puede reemplazar.',
+  'worker.archive.keptInFolder':
+    'Mientras tanto, una carpeta ocupó el nombre "{name}"; no se reemplazó nada. El archivo nuevo se movió a esa carpeta y se conserva como "{path}".',
   'worker.archive.invalidFolderName': 'Nombre de carpeta no válido: "{name}"',
   'worker.archive.commandFailed': 'El comando de compresión/descompresión ha fallado.',
   'worker.archive.keptWithErrors': 'Los archivos existentes no se han modificado; tar informó de los problemas anteriores.',

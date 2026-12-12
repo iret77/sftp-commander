@@ -1,0 +1,95 @@
+import type { MutableRef } from 'preact/hooks'
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
+import '../protocol.ts'
+import type { HostProfile, HostSftpState, PaneEndpoint, PaneId } from '../shared/types.ts'
+import {
+  DEFAULT_FOLLOW_FLAGS,
+  type FollowWorkspaceFlags,
+  sanitizeFollowFlags,
+  type WorkspaceFollowTarget
+} from '../shared/workspace-follow.ts'
+import { type FollowJumpDeps, type PaneNavTokens, runFollowJump } from './follow-navigation.ts'
+import type { PaneState } from './pane-state.ts'
+
+export interface WorkspaceFollowDeps {
+  getPane: (paneId: PaneId) => PaneState
+  patchPane: (paneId: PaneId, updater: (prev: PaneState) => PaneState) => PaneState
+  loadPaneDirectory: FollowJumpDeps['loadPaneDirectory']
+  /** Connects to the host without navigating any pane; true once it is connected. */
+  connectHost: (hostId: string) => Promise<boolean>
+  /** Per-pane navigation tokens shared with every other navigation in the panel. */
+  navTokens: PaneNavTokens
+  notify: (text: string, isError?: boolean) => void
+  hostsRef: MutableRef<HostProfile[]>
+  hostStatesRef: MutableRef<Record<string, HostSftpState>>
+  localHomeRef: MutableRef<string>
+}
+
+function saveEndpoint(paneId: PaneId, endpoint: PaneEndpoint | null): void {
+  const patch =
+    paneId === 'left'
+      ? { leftEndpoint: endpoint ?? { kind: 'local' as const } }
+      : { rightEndpoint: endpoint, ...(endpoint?.kind === 'remote' ? { lastHostId: endpoint.hostId } : {}) }
+  void orca.plugin.request('session.save', patch).catch(() => undefined)
+}
+
+/**
+ * Follow workspace: when Orca's focused workspace changes, the left pane shows a local workspace's
+ * folder and the right pane a remote workspace's host and folder, each only while its "Follow
+ * workspace" checkbox is on. Only a change of the focused workspace moves a pane (the worker decides);
+ * the jump itself is `runFollowJump`.
+ */
+export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
+  const [target, setTarget] = useState<WorkspaceFollowTarget | null>(null)
+  const [follow, setFollowState] = useState<FollowWorkspaceFlags>(DEFAULT_FOLLOW_FLAGS)
+  const followRef = useRef(follow)
+  const depsRef = useRef(deps)
+  depsRef.current = deps
+  const jumpSeq = useRef(0)
+
+  const jumpTo = useCallback(async (next: WorkspaceFollowTarget) => {
+    const d = depsRef.current
+    const seq = ++jumpSeq.current
+    await runFollowJump(next, seq, {
+      follow: () => followRef.current,
+      navTokens: d.navTokens,
+      isLatestJump: (s) => s === jumpSeq.current,
+      getPane: d.getPane,
+      patchPane: d.patchPane,
+      loadPaneDirectory: d.loadPaneDirectory,
+      connectHost: d.connectHost,
+      isConnected: (hostId) => d.hostStatesRef.current[hostId]?.state === 'connected',
+      remoteHome: (hostId) => d.hostStatesRef.current[hostId]?.remoteHome || '.',
+      hosts: () => d.hostsRef.current,
+      localHome: () => d.localHomeRef.current,
+      saveEndpoint,
+      notify: (text) => d.notify(text)
+    })
+  }, [])
+
+  useEffect(() => {
+    const sub = orca.plugin.on('workspace.follow', (event) => {
+      setTarget(event.target)
+      if (event.jump && event.target) void jumpTo(event.target)
+    })
+    void orca.plugin
+      .request('workspace.follow.current')
+      .then((res) => {
+        setTarget((prev) => prev ?? res.target)
+        const flags = sanitizeFollowFlags(res.follow)
+        followRef.current = flags
+        setFollowState(flags)
+      })
+      .catch(() => undefined)
+    return () => sub.dispose()
+  }, [jumpTo])
+
+  const setFollow = useCallback((paneId: PaneId, on: boolean) => {
+    const next = { ...followRef.current, [paneId]: on }
+    followRef.current = next
+    setFollowState(next)
+    void orca.plugin.request('session.save', { followWorkspace: next }).catch(() => undefined)
+  }, [])
+
+  return { target, follow, setFollow }
+}

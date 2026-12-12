@@ -1,9 +1,9 @@
+import type { ComponentChildren } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { formatBytes, formatTimestamp, posixDirname } from '../../shared/file-utils.ts'
 import { deduplicateHostsForDisplay } from '../../shared/host-display.ts'
 import { t } from '../../shared/i18n/index.ts'
 import type {
-  BookmarkEntry,
   FileEntry,
   HostConnectionState,
   HostProfile,
@@ -37,14 +37,14 @@ export interface FilePaneProps {
   connected: boolean
   showHidden: boolean
   narrow?: boolean
-  bookmarks: BookmarkEntry[]
+  /** Shown in the pane header after the endpoint picker (workspace chip, follow toggle, bookmarks). */
+  headerAccessory?: ComponentChildren
   selectedPaths: Set<string>
   onSelectEndpoint: (endpoint: PaneEndpoint) => void
   onOpenConnectionsManager: () => void
   onToggleHidden: () => void
   onNavigate: (path: string, relativeAction?: { kind: 'enter'; name: string } | { kind: 'up' }) => void
   onRefresh: () => void
-  onToggleBookmark: () => void
   onSelectChange: (next: Set<string>) => void
   onOpenEntry: (entry: FileEntry) => void
   onContextMenu: (e: MouseEvent, entries: FileEntry[]) => void
@@ -83,7 +83,6 @@ export function FilePane(props: FilePaneProps) {
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [dragOver, setDragOver] = useState(false)
   const [dragHint, setDragHint] = useState<string | null>(null)
-  const [showBookmarks, setShowBookmarks] = useState(false)
   const [endpointMenuOpen, setEndpointMenuOpen] = useState(false)
   const lastClickedIdx = useRef<number>(-1)
   const endpointMenuRef = useRef<HTMLDivElement>(null)
@@ -180,16 +179,6 @@ export function FilePane(props: FilePaneProps) {
 
     return list
   }, [props.entries, props.showHidden, search, sortField, sortDir])
-
-  const isBookmarked = useMemo(
-    () => props.bookmarks.some((b) => b.side === props.side && b.path === props.path),
-    [props.bookmarks, props.side, props.path]
-  )
-
-  const sideBookmarks = useMemo(
-    () => props.bookmarks.filter((b) => b.side === props.side),
-    [props.bookmarks, props.side]
-  )
 
   // Sort hosts for the pane endpoint picker: active SFTP/Orca sessions first, then available hosts.
   // Hide hosts currently in 'connecting' state (user can monitor/reconnect them in Orca or Connections Manager).
@@ -472,6 +461,8 @@ export function FilePane(props: FilePaneProps) {
           )}
         </div>
 
+        {props.headerAccessory}
+
         {props.connected && selectedEntries.length > 0 && props.canTransfer && (
           <button
             class="btn primary xs"
@@ -556,51 +547,6 @@ export function FilePane(props: FilePaneProps) {
             >
               <Icon name="home" size={13} />
             </button>
-
-            <div style={{ position: 'relative' }}>
-              <button
-                class={`icon-btn ${isBookmarked ? 'active' : ''}`}
-                title={t('panes.pane.bookmarksTitle')}
-                onClick={() => setShowBookmarks((v) => !v)}
-              >
-                <Icon name="star" size={13} color={isBookmarked ? '#eab308' : undefined} />
-              </button>
-              {showBookmarks && (
-                <div class="popover-menu" style={props.narrow ? { left: 0, right: 'auto' } : undefined}>
-                  <button
-                    class="ctx-item"
-                    onClick={() => {
-                      props.onToggleBookmark()
-                      setShowBookmarks(false)
-                    }}
-                  >
-                    <span class="ctx-item-left">
-                      <Icon name="star" size={12} />
-                      {isBookmarked ? t('panes.pane.removeBookmark') : t('panes.pane.addBookmark')}
-                    </span>
-                  </button>
-                  {sideBookmarks.length > 0 && <div class="ctx-sep" />}
-                  {sideBookmarks.map((bm) => (
-                    <button
-                      key={bm.id}
-                      class="ctx-item"
-                      title={bm.path}
-                      onClick={() => {
-                        props.onNavigate(bm.path)
-                        setShowBookmarks(false)
-                      }}
-                    >
-                      <span class="ctx-item-left" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        <Icon name="folder" size={12} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {bm.label}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
           {props.narrow && (

@@ -57,6 +57,8 @@ export default {
   'worker.side.local': 'Lokal',
 
   'worker.error.hostNotFound': 'Host nicht gefunden: {hostId}',
+  'worker.error.bookmarkPathMissing': 'Ein Lesezeichen braucht einen Ordnerpfad.',
+  'worker.error.bookmarkHostMissing': 'Ein Remote-Lesezeichen braucht seinen Host.',
   'worker.error.needsSshBinding':
     'Der Orca-Remote-Server „{name}“ braucht einmalig eine Benutzer-/SSH-Zuordnung, bevor SFTP geöffnet werden kann.',
   'worker.error.noRemoteHost': 'Kein Remote-Host verbunden. Wähle einen Host, um die SFTP-Bridge zu öffnen.',
@@ -78,8 +80,17 @@ export default {
   'worker.error.noFreeStagingName': 'Neben „{name}“ wurde kein freier temporärer Name gefunden.',
   'worker.error.renameSourceReplaced':
     '„{name}“ existiert bereits, und ein anderes Programm hat „{source}“ inzwischen neu angelegt. Nichts wurde ersetzt; die umbenannte Datei liegt jetzt unter „{kept}“.',
+  'worker.error.renameFailed': '„{name}“ konnte nicht umbenannt werden: {reason}',
+  'worker.error.toolExited': '{tool} wurde mit Status {code} beendet.',
+  'worker.error.renameNotRestored':
+    '„{source}“ konnte nicht in „{name}“ umbenannt und auch nicht unter den alten Namen zurückgelegt werden. Nichts wurde gelöscht; die Datei liegt unter „{kept}“.',
+  'worker.error.renameRefusedLeftStaged':
+    '„{source}“ wurde nicht umbenannt und liegt wieder unter dem alten Namen, aber der temporäre Name „{path}“ ließ sich nicht entfernen; er ist ein zweiter Name derselben Datei. Nichts wurde gelöscht.',
+  'worker.error.renameDoneLeftStaged':
+    '„{name}“ wurde umbenannt, aber der temporäre Name „{path}“ ließ sich nicht entfernen; er ist ein zweiter Name derselben Datei. Nichts wurde gelöscht.',
   'worker.error.noFreeBackupName': 'Für das Backup von „{name}“ wurde kein freier Name gefunden.',
   'worker.error.unsafeTargetName': '„{name}“ abgelehnt: Dieser Name würde außerhalb des Zielordners schreiben.',
+  'worker.error.plannedEntryChanged': '„{path}“ hat sich seit dem Vergleich geändert: Bitte neu vergleichen.',
   'worker.error.deleteRootBlocked': 'Aus Sicherheitsgründen blockiert: „/“ darf nicht gelöscht werden.',
   'worker.error.deletePathBlocked': 'Aus Sicherheitsgründen blockiert für diesen Pfad: {path}',
   'worker.error.invalidMode': 'Ungültige Berechtigungen. Nutze das Oktalformat, z. B. 644 oder 755.',
@@ -95,6 +106,7 @@ export default {
   'worker.ssh.spawnFailed': 'OpenSSH konnte nicht gestartet werden: {message}',
   'worker.ssh.closedWithCode': 'SSH-Verbindung beendet (Code {code}).',
   'worker.ssh.unknownCode': 'unbekannt',
+  'worker.ssh.commandHandshakeFailed': 'Der Remote-Befehl wurde nicht gestartet: Der Server hat ihn nie bestätigt (keine Prozess-ID). Es wurde nichts ausgeführt.',
   'worker.ssh.commandFailed': 'Fehler beim Ausführen des Remote-Befehls.',
   'worker.ssh.passwordMissing': 'Kein Passwort für „{name}“ hinterlegt. Bearbeite den Host und speichere das Passwort.',
   'worker.ssh.closedBeforeReady': 'Die SSH-Verbindung wurde beendet, bevor sie bereit war.',
@@ -104,6 +116,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'Der Host-Schlüssel von {host} hat sich geändert und passt nicht mehr zu deiner known_hosts-Datei. Jemand könnte die Verbindung abfangen (Man-in-the-Middle-Angriff), deshalb wurde die Verbindung abgelehnt. Prüfe den neuen Schlüssel mit dem Administrator des Servers und aktualisiere dann known_hosts.',
   'worker.ssh.hostKeyRevoked': 'Der Host-Schlüssel von {host} ist in deiner known_hosts-Datei als widerrufen markiert. Die Verbindung wurde abgelehnt.',
+  'worker.ssh.hostKeyIpMismatch':
+    'Der Host-Schlüssel von {host} passt zu deiner known_hosts-Datei, aber für seine IP-Adresse {ip} ist dort ein anderer Schlüssel eingetragen (CheckHostIP yes). Jemand könnte die Verbindung umleiten (DNS-Spoofing), deshalb wurde die Verbindung abgelehnt. Prüfe den Schlüssel mit dem Administrator des Servers und korrigiere dann den Eintrag für {ip} in known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'Der Host-Schlüssel von {host} konnte nicht geprüft werden, deshalb wurde die Verbindung abgelehnt: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'Der Host-Schlüssel von {host} steht nicht in deiner known_hosts-Datei, und deine SSH-Konfiguration (StrictHostKeyChecking yes) erlaubt nicht, neue Host-Schlüssel automatisch hinzuzufügen. Führe einmal „{command}“ in einem Terminal aus, prüfe den angezeigten Fingerprint und bestätige ihn; verbinde dich dann erneut.',
@@ -124,6 +138,8 @@ export default {
   'worker.archive.outputIsInput': 'Das Archiv „{name}“ würde eines der Elemente ersetzen, die du komprimierst. Wähle einen anderen Namen.',
   'worker.archive.targetExists': '„{name}“ existiert bereits und wurde nicht verändert.',
   'worker.archive.targetIsFolder': '„{name}“ ist ein Ordner und kann nicht ersetzt werden.',
+  'worker.archive.keptInFolder':
+    'Ein Ordner hat den Namen „{name}“ inzwischen belegt; nichts wurde ersetzt. Die neue Datei wurde in diesen Ordner verschoben und liegt unter „{path}“.',
   'worker.archive.invalidFolderName': 'Ungültiger Ordnername: „{name}“',
   'worker.archive.commandFailed': 'Der Archivbefehl ist fehlgeschlagen.',
   'worker.archive.keptWithErrors': 'Vorhandene Dateien blieben unverändert; tar hat die Probleme oben gemeldet.',

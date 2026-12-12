@@ -560,3 +560,87 @@ test('non-default port: a key @revoked under the plain host passes only under St
     assert.deepEqual(hostKeyDecision(check.verify(ED_B), 'no', false), { accept: true, record: true })
   })
 })
+
+// ---------------------------------------------------------------- CheckHostIP (#8, unit)
+
+// OpenSSH sshconnect.c check_host_key with CheckHostIP yes: the key is also looked up under the
+// peer's IP address (`[ip]:port` for another port); see src/worker/known-hosts.ts for the lines.
+test('CheckHostIP (#8): a matching host whose IP lists another key is refused unless StrictHostKeyChecking is no', async () => {
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    await mkdir(join(home, 'kh'))
+    await writeFile(user, `${line('host.example', ED_A)}\n${line('192.0.2.20', ED_B)}\n`)
+    const files = { user: [user], global: [] }
+    const check = await prepareHostKeyCheck('host.example', 22, ['ssh-ed25519'], files, { checkHostIp: true })
+    const verdict = check.verify(ED_A, '192.0.2.20')
+    assert.equal(verdict.status, 'match')
+    assert.deepEqual(verdict.ip, { name: '192.0.2.20', status: 'changed' })
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'ipChanged' })
+    assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: false, reason: 'ipChanged' })
+    assert.deepEqual(hostKeyDecision(verdict, 'no', true), { accept: true, record: false }, '`no` only warns, password stays allowed')
+
+    // Without CheckHostIP (OpenSSH's default) the IP is not looked at.
+    const off = await prepareHostKeyCheck('host.example', 22, ['ssh-ed25519'], files)
+    assert.deepEqual(hostKeyDecision(off.verify(ED_A, '192.0.2.20'), 'yes', false), { accept: true, record: false })
+    // Turned off for a loopback peer, and when the host name is the IP itself.
+    assert.equal(check.verify(ED_A, '127.0.0.1').ip, undefined)
+    assert.equal(check.verify(ED_A, '::1').ip, undefined)
+    const literal = await prepareHostKeyCheck('192.0.2.20', 22, ['ssh-ed25519'], files, { checkHostIp: true })
+    assert.equal(literal.verify(ED_B, '192.0.2.20').ip, undefined)
+  })
+})
+
+test('CheckHostIP (#8): a new host is recorded as host,ip (hashed: one line each), a known host gains its IP', async () => {
+  const { writeKnownHosts } = await import('../src/worker/known-hosts.ts')
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    await mkdir(join(home, 'kh'))
+    await writeFile(user, '')
+    const files = { user: [user], global: [] }
+    const fresh = await prepareHostKeyCheck('new.example', 2222, ['ssh-ed25519'], files, { checkHostIp: true })
+    const verdict = fresh.verify(ED_A, '192.0.2.21')
+    assert.deepEqual(verdict.ip, { name: '[192.0.2.21]:2222', status: 'unknown' }, 'the IP name carries the port')
+    const decision = hostKeyDecision(verdict, 'accept-new', false)
+    assert.deepEqual(decision, { accept: true, record: true, recordIp: true })
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'unknown' })
+    await writeKnownHosts(fresh.plannedWrites(true, verdict.ip?.name), ED_A)
+    assert.equal(await readFile(user, 'utf8'), `${line('[new.example]:2222,[192.0.2.21]:2222', ED_A)}\n`)
+
+    const hashed = await prepareHostKeyCheck('hashed.example', 22, ['ssh-ed25519'], files, { checkHostIp: true, hashNames: true })
+    const hv = hashed.verify(ED_A, '192.0.2.22')
+    await writeKnownHosts(hashed.plannedWrites(true, hv.ip?.name), ED_A)
+    const entries = parseKnownHosts(await readFile(user, 'utf8')).slice(1)
+    assert.equal(entries.length, 2, 'host and IP hashed separately')
+    assert.ok(hostMatches('hashed.example', entries[0].hosts) && hostMatches('192.0.2.22', entries[1].hosts))
+
+    // Known host, IP not listed: the IP is added, even under yes.
+    const known = await prepareHostKeyCheck('hashed.example', 22, ['ssh-ed25519'], files, { checkHostIp: true })
+    const kv = known.verify(ED_A, '192.0.2.23')
+    assert.deepEqual(hostKeyDecision(kv, 'yes', false), { accept: true, record: false, recordIp: true })
+    assert.deepEqual(hostKeyDecision(kv, 'yes', false, false), { accept: true, record: false }, 'read-only: nothing is added')
+    await writeKnownHosts(known.plannedWrites(false, kv.ip?.name), ED_A)
+    assert.equal(parseKnownHosts(await readFile(user, 'utf8')).at(-1)?.hosts, '192.0.2.23')
+  })
+})
+
+test('CheckHostIP (#8): the port-less retry fails on a plain IP listed with another key unless StrictHostKeyChecking is no', async () => {
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    await mkdir(join(home, 'kh'))
+    await writeFile(user, `${line('retry.example', ED_A)}\n${line('192.0.2.24', ED_B)}\n`)
+    const files = { user: [user], global: [] }
+    const check = await prepareHostKeyCheck('retry.example', 2222, ['ssh-ed25519'], files, { checkHostIp: true })
+    const verdict = check.verify(ED_A, '192.0.2.24')
+    assert.equal(verdict.status, 'unknown', 'the plain host matches, but the retry fails on the IP')
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'unknown' })
+    assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: true, record: true, recordIp: true })
+    assert.deepEqual(hostKeyDecision(verdict, 'no', true), { accept: true, record: false })
+
+    // Without the conflicting IP the retry succeeds and nothing is recorded, not even the IP.
+    await writeFile(user, `${line('retry.example', ED_A)}\n`)
+    const clean = await prepareHostKeyCheck('retry.example', 2222, ['ssh-ed25519'], files, { checkHostIp: true })
+    const cv = clean.verify(ED_A, '192.0.2.24')
+    assert.equal(cv.status, 'match')
+    assert.deepEqual(hostKeyDecision(cv, 'yes', false), { accept: true, record: false })
+  })
+})

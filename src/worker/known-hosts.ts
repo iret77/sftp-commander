@@ -22,6 +22,10 @@ import type { HostKeyPolicy } from './ssh-config.ts'
  *   "checking without port identifier", a read-only `ROQUIET` call with `clobber_port`). A key listed
  *   there is accepted and nothing is recorded; a key `@revoked` there is accepted only under `no`
  *   (as above); another key there (`ROQUIET` fails quietly) or no entry leaves the host new.
+ * - `CheckHostIP yes` (#8): the key is also looked up under the peer's IP address (`ip`, or
+ *   `[ip]:port` for another port); see `prepareHostKeyCheck` and `hostKeyDecision`.
+ *
+ * References are to openssh-portable V_10_6_P2 (same logic in V_9_6_P1) unless stated otherwise.
  */
 
 const DEFAULT_SSH_PORT = 22
@@ -37,14 +41,36 @@ export interface KnownHostEntry {
   keyBase64: string
 }
 
+/**
+ * `CheckHostIP yes`: the presented key looked up under the peer's IP address. `name` is what
+ * OpenSSH looks up and records (`ip`, or `[ip]:port` for another port).
+ */
+export interface IpVerdict {
+  name: string
+  status: 'match' | 'revoked' | 'changed' | 'unknown'
+}
+
+/** The lookup under the host name; `ip` is set only while `CheckHostIP` is in effect. */
 export type HostKeyVerdict =
-  | { status: 'match'; line: number }
-  | { status: 'revoked'; line: number }
-  | { status: 'changed'; line: number }
+  | {
+      status: 'match'
+      line: number
+      /** Found by the port-less retry (see the header comment): OpenSSH records nothing then. */
+      withoutPort?: true
+      ip?: IpVerdict
+    }
+  | { status: 'revoked'; line: number; ip?: IpVerdict }
+  | { status: 'changed'; line: number; ip?: IpVerdict }
   | {
       status: 'unknown'
       /** The key is `@revoked` under the plain host name (port fallback, see the header comment). */
       revokedWithoutPort?: { line: number }
+      /**
+       * The key matches under the plain host name, but the plain IP address lists another key: the
+       * port-less retry succeeds only under `StrictHostKeyChecking no` (sshconnect.c 1429–1456 in the retry).
+       */
+      ipChangedWithoutPort?: { line: number }
+      ip?: IpVerdict
     }
 
 /** Thrown when a host key is rejected; callers must not fall back to another transport. */
@@ -213,13 +239,28 @@ export async function appendKnownHost(path: string, name: string, keyBlob: Buffe
   await appendFile(path, `${prefix}${recordedName} ${keyType} ${keyBlob.toString('base64')}\n`, { mode: 0o600 })
 }
 
-export type HostKeyDecision =
-  | { accept: true; record: boolean }
-  | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked' }
+export type HostKeyRefusal = 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked' | 'ipChanged'
 
 /**
- * Applies the effective `StrictHostKeyChecking` policy to a verdict (see the header comment).
- * `canRecord` is false when there is no user known_hosts file (`UserKnownHostsFile none`).
+ * `record`: add the key under the host name; `recordIp` (only with `CheckHostIP`): add it under the
+ * IP address too, or only there when `record` is false.
+ */
+export type HostKeyDecision =
+  | { accept: true; record: boolean; recordIp?: true }
+  | { accept: false; reason: HostKeyRefusal }
+
+/**
+ * Applies the effective `StrictHostKeyChecking` policy to a verdict (see the header comment), like
+ * sshconnect.c check_host_key. `canRecord` is false when there is no user known_hosts file
+ * (`UserKnownHostsFile none`, which makes the check `readonly`, 1092–1094).
+ *
+ * With `CheckHostIP` (`verdict.ip` set):
+ * - host known and matching, IP not listed: the IP is added, under every policy (1153–1165);
+ * - new host, IP not listed: recorded as `host,ip` (1259–1279);
+ * - host not `changed`, IP listed with another key: refused unless the policy is `no` (1429–1456).
+ *   OpenSSH has already added a new host's key at that point (it records first and checks the IP
+ *   afterwards); the plugin records nothing for a refused connection.
+ * - host `changed` or `@revoked`: as without CheckHostIP (the IP only changes the warning text).
  */
 export function hostKeyDecision(
   verdict: HostKeyVerdict,
@@ -227,17 +268,27 @@ export function hostKeyDecision(
   passwordAuth: boolean,
   canRecord = true
 ): HostKeyDecision {
+  // The IP address lists another key while the host key itself is not `changed` (1429–1456).
+  const ipRefuses = verdict.ip?.status === 'changed' && policy !== 'no'
   switch (verdict.status) {
-    case 'match':
-      return { accept: true, record: false }
+    case 'match': {
+      if (ipRefuses) return { accept: false, reason: 'ipChanged' }
+      // A key found by the port-less retry leaves the outer check at HOST_NEW: nothing is added.
+      const addIp = !verdict.withoutPort && verdict.ip?.status === 'unknown' && canRecord
+      return addIp ? { accept: true, record: false, recordIp: true } : { accept: true, record: false }
+    }
     case 'unknown':
       // OpenSSH's port-less retry runs with the same StrictHostKeyChecking; only `no` gets past a
-      // revoked key there, with password authentication disabled.
+      // revoked key there, with password authentication disabled, or a plain IP listed with
+      // another key (1429–1456 in the retry); nothing is recorded then (1181–1193).
+      if (verdict.ipChangedWithoutPort && policy === 'no') return { accept: true, record: false }
       if (verdict.revokedWithoutPort && policy === 'no') {
         return passwordAuth ? { accept: false, reason: 'revoked' } : { accept: true, record: false }
       }
       if (!canRecord) return { accept: false, reason: 'unknownNoUserFile' }
-      return policy === 'yes' ? { accept: false, reason: 'unknown' } : { accept: true, record: true }
+      if (policy === 'yes') return { accept: false, reason: 'unknown' }
+      if (ipRefuses) return { accept: false, reason: 'ipChanged' }
+      return verdict.ip?.status === 'unknown' ? { accept: true, record: true, recordIp: true } : { accept: true, record: true }
     default:
       if (policy === 'no' && !passwordAuth) return { accept: true, record: false }
       return { accept: false, reason: verdict.status }
@@ -247,20 +298,35 @@ export function hostKeyDecision(
 /**
  * Known key types of several identities in the order to prefer them: types known under more
  * identities first, so a server that still has the recorded key presents one every pin accepts.
+ * Types known under as many identities keep the order of `algorithms` (the client's
+ * HostKeyAlgorithms), like OpenSSH's order_hostkeyalgs (sshconnect2.c 161–196), not the order of
+ * the known_hosts lines: a stale RSA pin listed before a valid Ed25519 one must not win.
  */
-export function preferredKeyTypes(perIdentity: ReadonlyArray<readonly string[]>): string[] {
+export function preferredKeyTypes(
+  perIdentity: ReadonlyArray<readonly string[]>,
+  algorithms: readonly string[] = []
+): string[] {
   const all: string[] = []
   for (const types of perIdentity) for (const type of types) if (!all.includes(type)) all.push(type)
   const count = (type: string) => perIdentity.filter((types) => types.includes(type)).length
+  const rank = (type: string) => {
+    const at = algorithms.findIndex((algo) => algorithmKeyType(algo) === type)
+    return at < 0 ? algorithms.length : at
+  }
   return all
-    .map((type, index) => ({ type, index, n: count(type) }))
-    .sort((a, b) => b.n - a.n || a.index - b.index)
+    .map((type, index) => ({ type, index, n: count(type), rank: rank(type) }))
+    .sort((a, b) => b.n - a.n || a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.type)
 }
 
+/** The key type a host key algorithm negotiates (`rsa-sha2-*` use `ssh-rsa` keys). */
+function algorithmKeyType(algo: string): string {
+  return algo === 'rsa-sha2-512' || algo === 'rsa-sha2-256' ? 'ssh-rsa' : algo
+}
+
 export type CombinedHostKeyDecision =
-  | { accept: true; record: boolean[] }
-  | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked'; index: number }
+  | { accept: true; record: boolean[]; recordIp?: boolean[] }
+  | { accept: false; reason: HostKeyRefusal; index: number }
 
 /**
  * The decision for a host checked under several identities: a ~/.ssh/config alias's (its files and
@@ -278,19 +344,30 @@ export function combinedHostKeyDecision(
   passwordAuth: boolean
 ): CombinedHostKeyDecision {
   const decisions = checks.map((c) => hostKeyDecision(c.verdict, policy, passwordAuth, c.canRecord))
-  const conflict = decisions.findIndex((d) => !d.accept && (d.reason === 'changed' || d.reason === 'revoked'))
+  const conflict = decisions.findIndex(
+    (d) => !d.accept && (d.reason === 'changed' || d.reason === 'revoked' || d.reason === 'ipChanged')
+  )
   if (conflict >= 0) {
     const d = decisions[conflict] as Extract<HostKeyDecision, { accept: false }>
     return { accept: false, reason: d.reason, index: conflict }
   }
-  const record = decisions.map((d) => d.accept && d.record)
-  if (checks.some((c) => c.verdict.status === 'match')) return { accept: true, record }
+  // Under `no` without a password a key that is changed or revoked under one identity is let in,
+  // as OpenSSH does for a single check (continue_unsafe), but it is untrusted: it must not be
+  // recorded under the other identity either (#11).
+  const untrusted = checks.some(
+    (c) => c.verdict.status === 'changed' || c.verdict.status === 'revoked' || (c.verdict.status === 'unknown' && c.verdict.revokedWithoutPort)
+  )
+  const record = decisions.map((d) => !untrusted && d.accept && d.record)
+  const recordIp = decisions.map((d) => !untrusted && d.accept && d.recordIp === true)
+  const accepted = (): CombinedHostKeyDecision =>
+    recordIp.some(Boolean) ? { accept: true, record, recordIp } : { accept: true, record }
+  if (checks.some((c) => c.verdict.status === 'match')) return accepted()
   const refused = decisions.findIndex((d) => !d.accept)
   if (refused >= 0) {
     const d = decisions[refused] as Extract<HostKeyDecision, { accept: false }>
     return { accept: false, reason: d.reason, index: refused }
   }
-  return { accept: true, record }
+  return accepted()
 }
 
 export interface HostKeyCheck {
@@ -304,11 +381,62 @@ export interface HostKeyCheck {
   knownKeyTypes: string[]
   /**
    * Checks the presented key against all known_hosts files under `name`, and for a non-default port
-   * without `HostKeyAlias` also under the plain host when `name` is not listed, like OpenSSH.
+   * without `HostKeyAlias` also under the plain host when `name` is not listed, like OpenSSH. With
+   * `checkHostIp` and the peer's address, also under that address (see `prepareHostKeyCheck`).
    */
-  verify(keyBlob: Buffer): HostKeyVerdict
+  verify(keyBlob: Buffer, peerAddress?: string): HostKeyVerdict
   /** Records the key for this host in `path` (name hashed when `hashNames` was requested). */
   record(keyBlob: Buffer): Promise<void>
+  /**
+   * The known_hosts lines a decision adds, one entry per line: the host name, the IP name, or both.
+   * Like OpenSSH, an unhashed host and IP share one `host,ip` line and hashed names get one line
+   * each (sshconnect.c 1259–1279).
+   */
+  plannedWrites(record: boolean, ipName: string | undefined): KnownHostsWrite[]
+}
+
+/** One known_hosts line to add. */
+export interface KnownHostsWrite {
+  path: string
+  /** Names on the line (more than one only unhashed). */
+  names: string[]
+  hash: boolean
+}
+
+/**
+ * Appends the planned lines, skipping a name already added to the same file by an earlier line
+ * (#11: two identities that resolve to the same name and file, e.g. one hashed and one not, must
+ * not produce two entries). Failures are ignored, like OpenSSH ("Failed to add the host to the
+ * list of known hosts") does for a first connection.
+ */
+export async function writeKnownHosts(writes: readonly KnownHostsWrite[], keyBlob: Buffer): Promise<void> {
+  const done = new Set<string>()
+  for (const write of writes) {
+    const names = write.names.filter((name) => !done.has(`${write.path}\n${name}`))
+    if (!names.length) continue
+    for (const name of names) done.add(`${write.path}\n${name}`)
+    try {
+      if (write.hash) for (const name of names) await appendKnownHost(write.path, name, keyBlob, true)
+      else await appendKnownHost(write.path, names.join(','), keyBlob, false)
+    } catch {
+      // See above: a key that cannot be recorded does not block the connection.
+    }
+  }
+}
+
+/**
+ * sshconnect.c sockaddr_is_local (V_10_6_P2 630–642, used by check_host_key): an IPv4 address in
+ * 127.0.0.0/8 or the IPv6 loopback address.
+ */
+function isLoopbackAddress(address: string): boolean {
+  const v4 = address.startsWith('::ffff:') && address.includes('.') ? address.slice(7) : address
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(v4)) return v4.split('.')[0] === '127'
+  return address === '::1' || /^(0{1,4}:){7}0{0,3}1$/.test(address)
+}
+
+/** The numeric address as OpenSSH prints it (an IPv4 peer of a dual-stack socket without `::ffff:`). */
+function numericAddress(address: string): string {
+  return (address.startsWith('::ffff:') && address.includes('.') ? address.slice(7) : address).toLowerCase()
 }
 
 /** The known_hosts files of one connection, as `ssh -G` reports them. */
@@ -330,7 +458,19 @@ export async function prepareHostKeyCheck(
   port: number,
   availableAlgorithms: readonly string[],
   files: string | KnownHostsFiles = defaultKnownHostsPath(),
-  options: { hashNames?: boolean; hostKeyAlias?: string } = {}
+  options: {
+    hashNames?: boolean
+    hostKeyAlias?: string
+    /** `CheckHostIP yes` for this identity. */
+    checkHostIp?: boolean
+    /**
+     * The endpoint the plugin actually connects to, when the key is looked up under another name
+     * (an alias's HostName and Port): CheckHostIP compares and names the IP with these, as OpenSSH
+     * does for the connection it makes. Defaults to `host` and `port`.
+     */
+    connectHost?: string
+    connectPort?: number
+  } = {}
 ): Promise<HostKeyCheck> {
   const userFiles = typeof files === 'string' ? [files] : [...files.user]
   const paths = typeof files === 'string' ? userFiles : [...userFiles, ...files.global]
@@ -350,18 +490,48 @@ export async function prepareHostKeyCheck(
     }
     entries.push(...parseKnownHosts(text))
   }
+  const connectHost = (options.connectHost ?? host).toLowerCase()
+  const connectPort = options.connectPort ?? port
+  const ipStatus = (ipName: string, keyBlob: Buffer): IpVerdict['status'] => checkHostKey(entries, ipName, keyBlob).status
   return {
     name,
     path: recordPath,
     serverHostKeyAlgorithms: orderHostKeyAlgorithms(knownKeyTypes(entries, name), availableAlgorithms),
     knownKeyTypes: knownKeyTypes(entries, name),
-    verify(keyBlob) {
+    verify(keyBlob, peerAddress) {
+      // CheckHostIP is turned off for a loopback peer and when the host name already is the IP
+      // name (sshconnect.c 1040–1045; the ProxyCommand case does not arise: the plugin's ssh2
+      // connection never uses one). The IP name carries the port like the host name (1036–1037,
+      // put_host_port in 679).
+      const ip = peerAddress === undefined ? undefined : numericAddress(peerAddress)
+      let checkIp = options.checkHostIp === true && ip !== undefined && !isLoopbackAddress(ip)
+      const ipName = ip === undefined ? '' : knownHostsName(ip, connectPort)
+      if (checkIp && connectHost === ipName) checkIp = false
+      const withIp = <V extends HostKeyVerdict>(v: V): V =>
+        checkIp ? { ...v, ip: { name: ipName, status: ipStatus(ipName, keyBlob) } } : v
       const verdict = checkHostKey(entries, name, keyBlob)
-      if (verdict.status !== 'unknown' || nameWithoutPort === name) return verdict
+      if (verdict.status !== 'unknown' || nameWithoutPort === name) return withIp(verdict)
+      // The port-less retry (1181–1193) is a nested check_host_key with port 0: its IP name has no
+      // port, and when the host name equals that plain IP it turns CheckHostIP off for the outer
+      // check too (options.check_host_ip is global).
+      const plainIp = ip ?? ''
+      if (checkIp && connectHost === plainIp) checkIp = false
       const withoutPort = checkHostKey(entries, nameWithoutPort, keyBlob)
-      if (withoutPort.status === 'match') return withoutPort
-      if (withoutPort.status === 'revoked') return { status: 'unknown', revokedWithoutPort: { line: withoutPort.line } }
-      return verdict
+      if (withoutPort.status === 'match') {
+        if (checkIp && ipStatus(plainIp, keyBlob) === 'changed') {
+          return withIp({ status: 'unknown', ipChangedWithoutPort: { line: withoutPort.line } })
+        }
+        return withIp({ status: 'match', line: withoutPort.line, withoutPort: true })
+      }
+      if (withoutPort.status === 'revoked') return withIp({ status: 'unknown', revokedWithoutPort: { line: withoutPort.line } })
+      return withIp(verdict)
+    },
+    plannedWrites(record, ipName) {
+      if (!recordPath) return []
+      const names = [...(record ? [name] : []), ...(ipName !== undefined ? [ipName] : [])]
+      if (!names.length) return []
+      const hash = options.hashNames === true
+      return hash ? names.map((n) => ({ path: recordPath, names: [n], hash })) : [{ path: recordPath, names, hash }]
     },
     async record(keyBlob) {
       if (!recordPath) return

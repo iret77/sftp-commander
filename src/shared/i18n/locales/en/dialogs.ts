@@ -136,6 +136,7 @@ export default {
   'dialogs.contextMenu.newFolder': 'New folder',
   'dialogs.contextMenu.newFile': 'New file',
   'dialogs.contextMenu.copyPath': 'Copy path',
+  'dialogs.contextMenu.bookmarkFolder': 'Bookmark folder',
   'dialogs.contextMenu.permissions': 'Permissions (chmod)',
   'dialogs.contextMenu.refresh': 'Refresh',
 

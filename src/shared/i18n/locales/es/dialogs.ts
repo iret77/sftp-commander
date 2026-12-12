@@ -139,6 +139,7 @@ export default {
   'dialogs.contextMenu.newFolder': 'Nueva carpeta',
   'dialogs.contextMenu.newFile': 'Nuevo archivo',
   'dialogs.contextMenu.copyPath': 'Copiar ruta',
+  'dialogs.contextMenu.bookmarkFolder': 'Añadir carpeta a favoritos',
   'dialogs.contextMenu.permissions': 'Permisos (chmod)',
   'dialogs.contextMenu.refresh': 'Actualizar',
 

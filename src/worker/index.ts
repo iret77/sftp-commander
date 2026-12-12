@@ -30,6 +30,10 @@ import {
   type StoredHostBinding
 } from './host-discovery.ts'
 import { ArchiveJobs } from './archive-jobs.ts'
+import { registerFolderSync, shutdownFolderSync } from './folder-sync.ts'
+import { addBookmark, bookmarksOfHost, removeBookmark } from '../shared/bookmarks.ts'
+import { sanitizeFollowFlags } from '../shared/workspace-follow.ts'
+import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
   chmodLocal,
@@ -53,6 +57,8 @@ import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS, SshSftpTransport } from './ssh-sftp-client.ts'
 import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
+import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
+import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
 import { TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
@@ -340,7 +346,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         rightEndpoint:
           raw?.rightEndpoint && (raw.rightEndpoint.kind === 'local' || raw.rightEndpoint.kind === 'remote')
             ? raw.rightEndpoint
-            : undefined
+            : undefined,
+        followWorkspace: sanitizeFollowFlags(raw?.followWorkspace)
       }
     } catch {
       cachedSession = { ...DEFAULT_SESSION, remotePathsByHost: {} }
@@ -610,10 +617,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     void loadSettings().then((s) => transferManager.setMaxConcurrent(s.maxConcurrentTransfers))
   })
 
+  const workspaceFollower = new WorkspaceFollower({
+    host: orca.host,
+    getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
+    post: (payload) => post('workspace.follow', payload)
+  })
+
   // Live workspace sync
-  orca.events.on('workspace.changed', async () => {
+  orca.events.on('workspace.changed', async (event) => {
     const hint = await computeWorkspaceHint()
     post('workspace.hint', hint)
+    await workspaceFollower.onChanged(event?.context ?? null)
+  })
+
+  handle('workspace.follow.current', async () => {
+    const [target, session] = await Promise.all([workspaceFollower.readCurrent(), loadSession()])
+    return { target, follow: sanitizeFollowFlags(session.followWorkspace) }
+  })
+
+  // Folder sync: compare, preview, apply through the queue, saved pairs (see folder-sync.ts)
+  registerFolderSync({
+    handle,
+    storage: orca.storage,
+    transferManager,
+    resolveTransport: (hostId) => resolveActiveTransport(hostId),
+    getHostProfile
   })
 
   // === Panel RPC Handlers ===
@@ -1319,6 +1347,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { bookmarks: list }
   })
 
+  handle('bookmarks.list', async ({ side, hostId }) => ({
+    bookmarks: bookmarksOfHost(await loadBookmarks(), side, hostId)
+  }))
+
+  handle('bookmarks.add', async ({ side, path, label, hostId }) => {
+    if (typeof path !== 'string' || !path.trim()) throw new Error(t('worker.error.bookmarkPathMissing'))
+    if (side === 'remote' && !hostId) throw new Error(t('worker.error.bookmarkHostMissing'))
+    const result = addBookmark(
+      await loadBookmarks(),
+      { side, path, label, hostId },
+      () => `bm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    )
+    if (result.added) await saveBookmarks(result.list)
+    return { bookmark: result.entry, added: result.added, bookmarks: result.list }
+  })
+
+  handle('bookmarks.remove', async ({ id }) => {
+    const before = await loadBookmarks()
+    const list = removeBookmark(before, id)
+    if (list.length !== before.length) await saveBookmarks(list)
+    return { bookmarks: list }
+  })
+
   // === Palette Commands ===
 
   orca.commands.register('sftp.status', () => {
@@ -1390,6 +1441,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   }, 10_000)
   activeHostPollTimer.unref?.()
 
+  // Open terminal here, Hand to an agent (terminal-agent.ts)
+  registerTerminalAgent({
+    orca,
+    handle,
+    getHostProfile,
+    liveTransport: (id) => {
+      const live = transports.get(id)
+      return live && live.isAlive ? live : null
+    },
+    resolveTransport: (id) => resolveActiveTransport(id),
+    terminalSshRoute: resolveTerminalSshRoute,
+    getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts)
+  })
+
   orca.log('SFTP Commander worker activated')
 }
 
@@ -1406,9 +1471,12 @@ export async function deactivate(): Promise<void> {
   // Stop running archive jobs (local process groups, remote commands) before the connections close.
   await activeArchiveJobs?.cancelAll()
   activeArchiveJobs = null
+  await deactivateTerminalAgent()
   // Stop the tails (remote ones over their still open connection) before the connections close.
   await activeTailSessions?.stopAll()
   activeTailSessions = null
+  // Stop comparisons and pending sync deletions before the queue and the connections go away.
+  shutdownFolderSync()
   activeManager?.shutdown()
   if (activeTransportsRef) {
     for (const t of activeTransportsRef.values()) t.destroy()

@@ -57,6 +57,8 @@ export default {
   'worker.side.local': 'Local',
 
   'worker.error.hostNotFound': 'Host não encontrado: {hostId}',
+  'worker.error.bookmarkPathMissing': 'Um favorito precisa do caminho de uma pasta.',
+  'worker.error.bookmarkHostMissing': 'Um favorito remoto precisa do host dele.',
   'worker.error.needsSshBinding':
     'O Servidor Orca Remoto "{name}" precisa vincular usuário/SSH uma vez antes de abrir SFTP.',
   'worker.error.noRemoteHost': 'Nenhum host remoto conectado. Selecione um host para abrir a ponte SFTP.',
@@ -78,8 +80,17 @@ export default {
   'worker.error.noFreeStagingName': 'Nenhum nome temporário livre foi encontrado ao lado de "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" já existe e outro programa criou "{source}" de novo nesse meio-tempo. Nada foi substituído; o arquivo que você renomeou foi mantido como "{kept}".',
+  'worker.error.renameFailed': 'Não foi possível renomear "{name}": {reason}',
+  'worker.error.toolExited': '{tool} terminou com o status {code}.',
+  'worker.error.renameNotRestored':
+    '"{source}" não pôde ser renomeado para "{name}" nem voltar ao nome antigo. Nada foi apagado; o arquivo foi mantido como "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" não foi renomeado e voltou ao nome antigo, mas o nome temporário "{path}" não pôde ser removido; ele é um segundo nome do mesmo arquivo. Nada foi apagado.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" foi renomeado, mas o nome temporário "{path}" não pôde ser removido; ele é um segundo nome do mesmo arquivo. Nada foi apagado.',
   'worker.error.noFreeBackupName': 'Nenhum nome livre encontrado para o backup de "{name}".',
   'worker.error.unsafeTargetName': 'Recusado "{name}": esse nome gravaria fora da pasta de destino.',
+  'worker.error.plannedEntryChanged': '"{path}" mudou desde a comparação: compare novamente.',
   'worker.error.deleteRootBlocked': 'Operação bloqueada por segurança: não é permitido excluir "/".',
   'worker.error.deletePathBlocked': 'Operação bloqueada por segurança para o caminho: {path}',
   'worker.error.invalidMode': 'Permissão inválida. Use formato octal como 644 ou 755.',
@@ -96,6 +107,7 @@ export default {
   'worker.ssh.spawnFailed': 'Falha ao iniciar OpenSSH: {message}',
   'worker.ssh.closedWithCode': 'Conexão SSH encerrada (código {code}).',
   'worker.ssh.unknownCode': 'desconhecido',
+  'worker.ssh.commandHandshakeFailed': 'O comando remoto não foi iniciado: o servidor nunca o confirmou (sem ID de processo). Nada foi executado.',
   'worker.ssh.commandFailed': 'Erro ao executar comando remoto.',
   'worker.ssh.passwordMissing': 'Senha não configurada para "{name}". Edite o host e salve a senha.',
   'worker.ssh.closedBeforeReady': 'Conexão SSH encerrada antes de ficar pronta.',
@@ -105,6 +117,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'A chave do host {host} mudou e não corresponde mais ao seu arquivo known_hosts. Alguém pode estar interceptando a conexão (ataque man-in-the-middle), por isso a conexão foi recusada. Confirme a nova chave com o administrador do servidor e depois atualize o known_hosts.',
   'worker.ssh.hostKeyRevoked': 'A chave do host {host} está marcada como revogada no seu arquivo known_hosts. A conexão foi recusada.',
+  'worker.ssh.hostKeyIpMismatch':
+    'A chave do host {host} corresponde ao seu arquivo known_hosts, mas a chave registrada lá para o endereço IP {ip} é diferente (CheckHostIP yes). Alguém pode estar desviando a conexão (falsificação de DNS), por isso a conexão foi recusada. Confirme a chave com o administrador do servidor e depois corrija a entrada de {ip} no known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'Não foi possível verificar a chave do host {host}, por isso a conexão foi recusada: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'A chave do host {host} não está no seu arquivo known_hosts, e sua configuração de SSH (StrictHostKeyChecking yes) não permite adicionar novas chaves automaticamente. Execute "{command}" uma vez em um terminal, confira a impressão digital exibida e confirme-a; depois conecte novamente.',
@@ -125,6 +139,8 @@ export default {
   'worker.archive.outputIsInput': 'O arquivo compactado "{name}" substituiria um dos itens que você está compactando. Escolha outro nome.',
   'worker.archive.targetExists': '"{name}" já existe e não foi alterado.',
   'worker.archive.targetIsFolder': '"{name}" é uma pasta e não pode ser substituída.',
+  'worker.archive.keptInFolder':
+    'Uma pasta ocupou o nome "{name}" nesse meio-tempo; nada foi substituído. O arquivo novo foi movido para essa pasta e foi mantido como "{path}".',
   'worker.archive.invalidFolderName': 'Nome de pasta inválido: "{name}"',
   'worker.archive.commandFailed': 'O comando de compactação/descompactação falhou.',
   'worker.archive.keptWithErrors': 'Os arquivos existentes não foram alterados; o tar relatou os problemas acima.',

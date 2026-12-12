@@ -23,6 +23,8 @@ import type {
   TransferSnapshot,
   WorkspaceHint
 } from './shared/types.ts'
+import type { SyncEndpoint, SyncJobState, SyncPair } from './shared/sync-types.ts'
+import type { FollowWorkspaceFlags, WorkspaceFollowTarget } from './shared/workspace-follow.ts'
 
 export {}
 
@@ -316,6 +318,62 @@ declare module 'orca' {
       input: { side: Side; path: string; label: string; hostId?: string }
       output: { bookmarks: BookmarkEntry[] }
     }
+
+    // Folder sync (compare two folders, preview, apply through the transfer queue)
+    /** Starts comparing; answers at once with a job id. Poll `sync.status` for progress and the preview. */
+    'sync.preview': {
+      input: { source: SyncEndpoint; target: SyncEndpoint; excludes: string[] }
+      output: { jobId: string }
+    }
+    /** A sync job's current state; answers at once. A preview job nobody polls for 30 s is cancelled. */
+    'sync.status': {
+      input: { jobId: string }
+      output: SyncJobState
+    }
+    'sync.cancel': {
+      input: { jobId: string }
+      output: { found: boolean }
+    }
+    /**
+     * Enqueues the preview's transfers at once. With `deleteTargetOnly`, the returned job deletes the
+     * target-only entries after every transfer of this sync has completed (none if one fails).
+     */
+    'sync.apply': {
+      input: { previewId: string; backupBeforeOverwrite: boolean; deleteTargetOnly: boolean }
+      output: { jobId: string; enqueued: number; deleting: number }
+    }
+    'sync.pairs.list': {
+      output: { pairs: SyncPair[] }
+    }
+    /** Saves a pair; the same folders and direction update the existing pair. */
+    'sync.pairs.save': {
+      input: { pair: Omit<SyncPair, 'id' | 'label'> & { id?: string; label?: string } }
+      output: { pair: SyncPair; pairs: SyncPair[] }
+    }
+    'sync.pairs.delete': {
+      input: { id: string }
+      output: { pairs: SyncPair[] }
+    }
+    /** The bookmarks of one host (this computer for `side: 'local'`), in the order they were added. */
+    'bookmarks.list': {
+      input: { side: Side; hostId?: string }
+      output: { bookmarks: BookmarkEntry[] }
+    }
+    /** Bookmarks a folder; a folder the host already has a bookmark for keeps it. `bookmarks`: all of them. */
+    'bookmarks.add': {
+      input: { side: Side; path: string; label?: string; hostId?: string }
+      output: { bookmark: BookmarkEntry; added: boolean; bookmarks: BookmarkEntry[] }
+    }
+    'bookmarks.remove': {
+      input: { id: string }
+      output: { bookmarks: BookmarkEntry[] }
+    }
+
+    // Follow workspace
+    /** The focused Orca workspace and which panes follow it; `workspace.follow` reports changes. */
+    'workspace.follow.current': {
+      output: { target: WorkspaceFollowTarget | null; follow: FollowWorkspaceFlags }
+    }
   }
 
   interface PluginPanelEvents {
@@ -323,6 +381,8 @@ declare module 'orca' {
     'connection.updated': ConnectionStatus
     'hostStates.updated': Record<string, HostSftpState>
     'workspace.hint': WorkspaceHint
+    /** The focused workspace; `jump` is true only when it changed (not for terminal changes or the first report). */
+    'workspace.follow': { target: WorkspaceFollowTarget | null; jump: boolean }
     'hosts.updated': { hosts: HostProfile[] }
     'tail.data': { tailId: string; chunk: string }
     'tail.closed': { tailId: string; reason?: string }

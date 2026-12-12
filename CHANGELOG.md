@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- **Follow workspace:** when Orca's focused workspace changes, the panel switches to that workspace's host and folder (local workspaces in the left pane, SSH and Remote Orca Server workspaces in the right pane). A "Follow workspace" checkbox per pane, on by default.
+- **Bookmarks per host:** a star in each pane header lists the active workspace's folder, the host's bookmarks and saved folder syncs; "Bookmark folder" in the context menu.
+- **Folder sync with preview:** compares the two panes' folders by size and modification time, shows new, changed and target-only files first, then transfers through the normal queue (pause, resume, `.bak`). Deleting target-only files is off until turned on and runs only after every transfer succeeded, inside the target folder. Syncs can be saved and rerun.
+- **Open terminal here:** a terminal in Orca's focused workspace, over SSH directly in the shown folder.
+- **Hand to an agent:** starts an Orca agent in the focused workspace with a task about a file: its last lines in the prompt (Orca allows up to 4,096 characters), the whole file as a private local copy outside any workspace (removed after 24 h or when the plugin stops), or host and path only.
+- The plugin asks for three new permissions for these features: send to terminals, read agents and launch agents. Orca asks you to approve them after the update.
+
+### Security
+- `CheckHostIP yes` is honoured on the ssh2 path: the server's IP address is checked too, a different key for it is refused, and new hosts are recorded as `host,ip`, as OpenSSH does (#8).
+- More host-key settings of a `~/.ssh/config` alias reach its other addresses (`RevokedHostKeys`, `KnownHostsCommand`, `CheckHostIP`), options are encoded the way OpenSSH parses them, and the hint for an unknown host records the key under the name the plugin checks (#11).
+
+### Fixed
+- A remote command (archive, search, `tail -f`) starts only after the plugin has its process ID, so cancelling it at any moment stops it; a server that never confirms the command ends the job after 30 s with a clear message instead of hanging (#10).
+- Archives and extracted `.gz` files are published on the server without ever replacing an entry that appears meanwhile, also on file systems without hard links; cancelling removes only the job's own placeholder (#12).
+- Local renames of folders and on volumes without hard links use an atomic no-replace rename where Linux and GNU coreutils provide one, never copying across file systems (#12).
+- A transfer whose target could not be opened no longer leaves its source file open.
+
 ## 0.5.3
 
 ### Changed

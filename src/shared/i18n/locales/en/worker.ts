@@ -62,6 +62,8 @@ export default {
 
   // Errors
   'worker.error.hostNotFound': 'Host not found: {hostId}',
+  'worker.error.bookmarkPathMissing': 'A bookmark needs a folder path.',
+  'worker.error.bookmarkHostMissing': 'A remote bookmark needs its host.',
   'worker.error.needsSshBinding':
     'The Orca remote server "{name}" needs a user/SSH binding once before SFTP can open.',
   'worker.error.noRemoteHost': 'No remote host connected. Select a host to open the SFTP bridge.',
@@ -83,8 +85,17 @@ export default {
   'worker.error.noFreeStagingName': 'No free temporary name was found next to "{name}".',
   'worker.error.renameSourceReplaced':
     '"{name}" already exists, and another program created "{source}" again meanwhile. Nothing was replaced; the file you renamed is kept as "{kept}".',
+  'worker.error.renameFailed': 'Could not rename "{name}": {reason}',
+  'worker.error.toolExited': '{tool} ended with status {code}.',
+  'worker.error.renameNotRestored':
+    '"{source}" could not be renamed to "{name}", and it could not be put back under its old name either. Nothing was deleted; the file is kept as "{kept}".',
+  'worker.error.renameRefusedLeftStaged':
+    '"{source}" was not renamed and is back under its old name, but the temporary name "{path}" could not be removed; it is a second name of the same file. Nothing was deleted.',
+  'worker.error.renameDoneLeftStaged':
+    '"{name}" was renamed, but the temporary name "{path}" could not be removed; it is a second name of the same file. Nothing was deleted.',
   'worker.error.noFreeBackupName': 'No free backup name found for "{name}".',
   'worker.error.unsafeTargetName': 'Refused "{name}": this name would write outside the target folder.',
+  'worker.error.plannedEntryChanged': '"{path}" changed since the comparison: compare again.',
   'worker.error.deleteRootBlocked': 'Blocked for safety: deleting "/" is not allowed.',
   'worker.error.deletePathBlocked': 'Blocked for safety for this path: {path}',
   'worker.error.invalidMode': 'Invalid permissions. Use octal format such as 644 or 755.',
@@ -99,6 +110,7 @@ export default {
   'worker.ssh.spawnFailed': "Couldn't start OpenSSH: {message}",
   'worker.ssh.closedWithCode': 'SSH connection closed (code {code}).',
   'worker.ssh.unknownCode': 'unknown',
+  'worker.ssh.commandHandshakeFailed': 'The remote command did not start: the server never confirmed it (no process ID). Nothing was run.',
   'worker.ssh.commandFailed': 'Error running the remote command.',
   'worker.ssh.passwordMissing': 'No password set for "{name}". Edit the host and save the password.',
   'worker.ssh.closedBeforeReady': 'SSH connection closed before it was ready.',
@@ -108,6 +120,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'The host key of {host} has changed and no longer matches your known_hosts file. Someone may be intercepting the connection (man-in-the-middle attack), so the connection was refused. Check the new key with the server\'s administrator, then update known_hosts.',
   'worker.ssh.hostKeyRevoked': 'The host key of {host} is marked as revoked in your known_hosts file. The connection was refused.',
+  'worker.ssh.hostKeyIpMismatch':
+    'The host key of {host} matches your known_hosts file, but the key recorded there for its IP address {ip} is different (CheckHostIP yes). Someone may be intercepting the connection (DNS spoofing), so the connection was refused. Check the key with the server\'s administrator, then correct the entry for {ip} in known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'The host key of {host} could not be verified, so the connection was refused: {detail}',
   'worker.ssh.hostKeyUnknownStrict':
     'The host key of {host} is not in your known_hosts file, and your SSH configuration (StrictHostKeyChecking yes) does not allow adding new host keys automatically. Run "{command}" once in a terminal, check the fingerprint it shows and confirm it, then connect again.',
@@ -130,6 +144,8 @@ export default {
   'worker.archive.outputIsInput': 'The archive "{name}" would replace one of the items being compressed. Choose another name.',
   'worker.archive.targetExists': '"{name}" already exists and was left unchanged.',
   'worker.archive.targetIsFolder': '"{name}" is a folder and cannot be replaced.',
+  'worker.archive.keptInFolder':
+    'A folder took the name "{name}" meanwhile; nothing was replaced. The new file was moved into it and is kept as "{path}".',
   'worker.archive.invalidFolderName': 'Invalid folder name: "{name}"',
   'worker.archive.commandFailed': 'The archive command failed.',
   'worker.archive.keptWithErrors': 'Existing files were left unchanged; tar reported the problems above.',

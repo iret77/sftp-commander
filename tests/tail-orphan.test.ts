@@ -191,6 +191,7 @@ test('startRemoteCommand streaming: the PID line is stripped when the channel de
         onStdout: (cb) => (stdoutCb = cb),
         onStderr: () => undefined,
         onClose: (cb) => (closeCb = cb),
+        endInput: () => undefined,
         close: () => undefined
       }
       return channel

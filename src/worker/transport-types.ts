@@ -48,6 +48,8 @@ export interface RemoteTransport {
   writeChunk(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number): Promise<void>
   closeHandle(handle: Buffer): Promise<void>
   unlink(remotePath: string): Promise<void>
+  /** Removes an empty folder; fails when it is not empty. */
+  rmdir(remotePath: string): Promise<void>
   /** Starts compressing on the host; no time limit, cancellable. Invalid input throws right away. */
   startCompress(
     cwd: string,

@@ -9,6 +9,7 @@ import {
 } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
 import type { ArchiveFormat, ArchiveType, ExtractCheckResult, ExtractMode } from '../shared/types.ts'
+import type { ClaimPath } from './running-command.ts'
 
 export interface ArchiveCommandPlan {
   command: string
@@ -16,6 +17,8 @@ export interface ArchiveCommandPlan {
   format: ArchiveFormat
   /** Temp files the command may leave behind when it is killed (removed on cancel). */
   tempPaths: string[]
+  /** Names the command may leave claimed when it is killed (removed on cancel while still its own). */
+  claims: ClaimPath[]
 }
 
 export interface ExtractCommandPlan {
@@ -24,6 +27,8 @@ export interface ExtractCommandPlan {
   archiveType: ArchiveType
   /** Temp files the command may leave behind when it is killed (removed on cancel). */
   tempPaths: string[]
+  /** Names the command may leave claimed when it is killed (removed on cancel while still its own). */
+  claims: ClaimPath[]
 }
 
 export interface ExtractCheckPlan {
@@ -131,32 +136,82 @@ export async function suggestFreeArchiveName(
 }
 
 /**
- * Shell code that moves the finished "$sftpb_tmp" to "$sftpb_out" (same folder; `tempBaseName` is the
- * temp file's own name) without replacing an entry another process created there meanwhile; a lost
- * race keeps that entry and exits 1 with the usual "already exists" message, so it is never silent. Works with GNU coreutils, BusyBox and BSD userlands (no `-T`, `-n` of mv
- * or renameat2 needed):
- * - `ln` (a hard link) fails atomically when the name is taken. `-n` keeps a symlink at the name from
- *   being followed. A folder that appears at the name would make `ln` link into it, so the result is
- *   checked with `-ef` and such a stray link inside the folder is removed again.
- * - Without hard links (some FUSE or network mounts), the name is claimed with a noclobber (O_EXCL)
- *   empty placeholder and `mv -f` replaces it. Remaining window: a process that deletes the
- *   placeholder and creates its own entry under the name before the `mv` has that entry replaced.
+ * Shell code that moves the finished "$sftpb_tmp" to "$sftpb_out" (same folder) without replacing an
+ * entry another process created there meanwhile; a lost race keeps that entry and exits 1 with the
+ * usual "already exists" message, so it is never silent. Every step publishes to the exact name, never
+ * into a folder that appears there, and never opens what is at the name (dash and BusyBox ash open an
+ * existing FIFO for writing even under `set -C`, which would hang the job). Works with GNU coreutils,
+ * BusyBox and BSD userlands; `tempBaseName` is the temp file's own name, `outPath` the full path of
+ * "$sftpb_out" (for messages), `nonce` the job's random token.
+ * 1. `link` (link(2) without the directory or symlink handling of `ln`) creates a hard link and fails
+ *    atomically when the name is taken. Where no `link` utility exists, `ln -n` is used and a link that
+ *    landed inside a folder at the name is removed again.
+ * 2. Without hard links (some FUSE or network mounts), the name is claimed with a dangling symlink whose
+ *    target names this job (inside a folder that does not exist, so nothing can be created through it);
+ *    creating it is atomic. The temp file then replaces that claim with
+ *    `mv -f -T` where mv has `-T` (GNU, BusyBox), so it never moves into a folder. Remaining window: a
+ *    process that deletes the claim and creates its own entry before the `mv` has that entry replaced
+ *    (and, where mv has no `-T`, a folder there receives the archive, which is then reported).
+ * 3. Without symlinks either, `mv -n` does the move; GNU mv uses renameat2(RENAME_NOREPLACE) for it where
+ *    the file system supports that (coreutils >= 8.30), others check first.
+ * The claim is tracked: the EXIT trap removes it while it is still this job's symlink, so an
+ * interrupted or failed move never leaves anything under the final name; when the job is killed
+ * before its trap runs, cancel does the same (the plan's `claims`).
  */
-function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string): string {
+/** Target of the symlink that claims a final name for the job with this nonce (see moveIntoPlaceNoClobber). */
+function claimTarget(nonce: string): string {
+  return `.sftpc-claim-${nonce}/sftpc-claim-${nonce}`
+}
+
+function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath: string, nonce: string): string {
   const existsTest = `{ [ -e "$sftpb_out" ] || [ -L "$sftpb_out" ]; }`
+  const isFolder = `{ [ -d "$sftpb_out" ] && [ ! -L "$sftpb_out" ]; }`
   const existsLine = stderrLine(t('worker.archive.targetExists', { name: finalName }))
   const folderLine = stderrLine(t('worker.archive.targetIsFolder', { name: finalName }))
+  const claimBase = `sftpc-claim-${nonce}`
+  const keptLine = stderrLine(
+    t('worker.archive.keptInFolder', { name: finalName, path: posixJoin(outPath, tempBaseName) })
+  )
   return [
-    `if ln -n -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then`,
-    `  if [ "$sftpb_out" -ef "$sftpb_tmp" ]; then rm -f -- "$sftpb_tmp"`,
+    `sftpb_ph=`,
+    `sftpb_own() { [ -n "$sftpb_ph" ] && [ -L "$1" ] && [ "$(readlink -- "$1" 2>/dev/null)" = "$sftpb_ph" ]; }`,
+    `trap 'rm -f -- "$sftpb_tmp"; if sftpb_own "$sftpb_out"; then rm -f -- "$sftpb_out"; fi' EXIT`,
+    `sftpb_ln=`,
+    `if command -v link >/dev/null 2>&1; then`,
+    `  if link "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then sftpb_ln=1; fi`,
+    `elif ln -n -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then`,
+    `  if [ "$sftpb_out" -ef "$sftpb_tmp" ]; then sftpb_ln=1`,
     `  else rm -f -- "$sftpb_out"/${shellQuotePosix(tempBaseName)}; ${folderLine}; exit 1`,
     `  fi`,
+    `fi`,
+    `if [ -n "$sftpb_ln" ]; then`,
+    `  rm -f -- "$sftpb_tmp"`,
     `elif ${existsTest}; then`,
-    `  ${existsLine}; exit 1`,
-    `elif (set -C; : > "$sftpb_out") 2>/dev/null; then`,
-    `  mv -f -- "$sftpb_tmp" "$sftpb_out"`,
+    `  if ${isFolder}; then ${folderLine}; else ${existsLine}; fi; exit 1`,
     `else`,
-    `  if ${existsTest}; then ${existsLine}; fi; exit 1`,
+    `  sftpb_T=`,
+    `  if LC_ALL=C mv --help 2>&1 | grep -e ' -T' -e 'T]' >/dev/null 2>&1; then sftpb_T=-T; fi`,
+    `  sftpb_ph=${claimTarget(nonce)}`,
+    `  if command -v readlink >/dev/null 2>&1 && ln -s "$sftpb_ph" "$sftpb_out" 2>/dev/null; then`,
+    `    if ! sftpb_own "$sftpb_out"; then`,
+    // ln put the claim into a folder that took the name meanwhile: remove that link of ours again
+    `      if sftpb_own "$sftpb_out"/${claimBase}; then rm -f -- "$sftpb_out"/${claimBase}; fi`,
+    `      if ${isFolder}; then ${folderLine}; else ${existsLine}; fi; exit 1`,
+    `    fi`,
+    `    mv -f $sftpb_T -- "$sftpb_tmp" "$sftpb_out"`,
+    `  elif ${existsTest}; then`,
+    `    sftpb_ph=`,
+    `    if ${isFolder}; then ${folderLine}; else ${existsLine}; fi; exit 1`,
+    `  else`,
+    `    sftpb_ph=`,
+    `    mv -n $sftpb_T -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null`,
+    `  fi`,
+    `  if [ -e "$sftpb_tmp" ] || [ -L "$sftpb_tmp" ]; then`,
+    `    if ${isFolder}; then ${folderLine}; elif ${existsTest} && ! sftpb_own "$sftpb_out"; then ${existsLine}; fi`,
+    `    exit 1`,
+    `  fi`,
+    `  if ${isFolder}; then ${keptLine}; exit 1; fi`,
+    `  sftpb_ph=`,
     `fi`
   ].join('\n')
 }
@@ -192,7 +247,8 @@ export function buildCompressCommand(
   const command = [
     `cd ${shellQuotePosix(cwd)} || exit 1`,
     `command -v ${tool} >/dev/null 2>&1 || { ${stderrLine(t('worker.archive.toolMissingOnServer', { tool }))}; exit 127; }`,
-    `sftpb_out=${shellQuotePosix(finalName)}`,
+    // "./" keeps a name that starts with "-" from being read as an option (`link` has no "--")
+    `sftpb_out=${shellQuotePosix(`./${finalName}`)}`,
     `sftpb_tmp=${shellQuotePosix(tempName)}`,
     `if [ -d "$sftpb_out" ]; then ${stderrLine(t('worker.archive.targetIsFolder', { name: finalName }))}; exit 1; fi`,
     options.replace
@@ -201,9 +257,12 @@ export function buildCompressCommand(
     `if [ -e "$sftpb_tmp" ] || [ -L "$sftpb_tmp" ]; then exit 1; fi`,
     cleanupTrap('sftpb_tmp'),
     archiveCmd + ' || exit $?',
-    options.replace ? `mv -f -- "$sftpb_tmp" "$sftpb_out"` : moveIntoPlaceNoClobber(finalName, tempName)
+    options.replace
+      ? `mv -f -- "$sftpb_tmp" "$sftpb_out"`
+      : moveIntoPlaceNoClobber(finalName, tempName, outputPath, nonce)
   ].join('\n')
-  return { command, outputPath, format, tempPaths: [posixJoin(cwd, tempName)] }
+  const claims = options.replace ? [] : [{ path: outputPath, target: claimTarget(nonce) }]
+  return { command, outputPath, format, tempPaths: [posixJoin(cwd, tempName)], claims }
 }
 
 function resolveExtractTarget(
@@ -278,6 +337,7 @@ export function buildExtractCommand(
 
   const nonce = options.nonce || newNonce()
   const tempPaths: string[] = []
+  const claims: ClaimPath[] = []
 
   const tarExtract = (flags: string): string => {
     const plain = `tar ${flags} ${quotedArchive} -C ${quotedTarget}`
@@ -348,6 +408,7 @@ export function buildExtractCommand(
       const tempName = `.${outName.slice(0, 100)}.${nonce}.part`
       const tempFile = posixJoin(targetDir, tempName)
       tempPaths.push(tempFile)
+      if (keep) claims.push({ path: outFile, target: claimTarget(nonce) })
       extractCmd = [
         `sftpb_out=${shellQuotePosix(outFile)}`,
         `sftpb_tmp=${shellQuotePosix(tempFile)}`,
@@ -358,7 +419,7 @@ export function buildExtractCommand(
         cleanupTrap('sftpb_tmp'),
         `gzip -dc ${quotedArchive} > "$sftpb_tmp" || exit $?`,
         // keep: a file that appeared during gzip is kept and reported (the archive still holds the data)
-        keep ? moveIntoPlaceNoClobber(outName, tempName) : `mv -f -- "$sftpb_tmp" "$sftpb_out"`
+        keep ? moveIntoPlaceNoClobber(outName, tempName, outFile, nonce) : `mv -f -- "$sftpb_tmp" "$sftpb_out"`
       ].join('\n')
       break
     }
@@ -371,7 +432,7 @@ export function buildExtractCommand(
   }
 
   const command = `mkdir -p ${quotedTarget} || exit $?\n${extractCmd}`
-  return { command, destinationDir: targetDir, archiveType, tempPaths }
+  return { command, destinationDir: targetDir, archiveType, tempPaths, claims }
 }
 
 /**

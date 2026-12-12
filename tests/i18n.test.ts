@@ -2,7 +2,9 @@ import { assert, test } from 'orca/testing'
 import { CATALOGS, createTranslator, resolveLocale, SUPPORTED_LOCALES } from '../src/shared/i18n/index.ts'
 import enApp from '../src/shared/i18n/locales/en/app.ts'
 import enDialogs from '../src/shared/i18n/locales/en/dialogs.ts'
+import enHandoff from '../src/shared/i18n/locales/en/handoff.ts'
 import enPanes from '../src/shared/i18n/locales/en/panes.ts'
+import enSync from '../src/shared/i18n/locales/en/sync.ts'
 import enWorker from '../src/shared/i18n/locales/en/worker.ts'
 
 const placeholders = (text: string): string[] => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
@@ -24,7 +26,9 @@ test('every English key lives in its own namespace, so namespaces cannot overwri
   const namespaces: Record<string, Record<string, string>> = {
     app: enApp,
     dialogs: enDialogs,
+    handoff: enHandoff,
     panes: enPanes,
+    sync: enSync,
     worker: enWorker
   }
   let total = 0

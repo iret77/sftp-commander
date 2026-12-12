@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { chmod, lstat, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, open, readdir, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,9 +11,11 @@ const { Server: Ssh2Server } = require('ssh2') as { Server: typeof Ssh2ServerTyp
 const { STATUS_CODE } = require('ssh2/lib/protocol/SFTP.js') as { STATUS_CODE: Record<string, number> }
 
 /**
- * In-process SSH server whose SFTP subsystem serves the real local file system (read-only subset)
+ * In-process SSH server whose SFTP subsystem serves the real local file system (read-only subset:
+ * stat, list, and reading files; every write is refused)
  * and whose `exec` runs the command in /bin/sh, so the remote archive commands run for real over
- * the ssh2 transport. Listens on 127.0.0.1 only, on a random port, for the duration of the test.
+ * the ssh2 transport. Like sshd, the channel's data goes to the command's stdin, and the client's
+ * EOF, closing the channel or dropping the connection ends that stdin. Listens on 127.0.0.1 only, on a random port, for the duration of the test.
  * With `setsid`, the command's shell leads its own process group, as under OpenSSH's sshd.
  */
 export async function startExecSshServer(
@@ -50,9 +52,20 @@ export async function startExecSshServer(
           // `setsid`: like sshd, which runs the command's shell in a new session and process group.
           // Closing the channel does not signal the command (like sshd without a tty).
           const child = spawn('/bin/sh', ['-c', info.command], {
-            stdio: ['ignore', 'pipe', 'pipe'],
+            stdio: ['pipe', 'pipe', 'pipe'],
             detached: Boolean(options.setsid)
           })
+          child.stdin.on('error', () => undefined)
+          const endStdin = () => {
+            if (!child.stdin.writableEnded) child.stdin.end()
+          }
+          stream.on('data', (d: Buffer) => {
+            if (!child.stdin.writableEnded) child.stdin.write(d)
+          })
+          stream.on('end', endStdin)
+          stream.on('close', endStdin)
+          client.once('close', endStdin)
+          child.on('close', () => client.removeListener('close', endStdin))
           // The client may have closed the channel already (a cancelled command): ignore that.
           const safe = (fn: () => void) => {
             try {
@@ -115,9 +128,34 @@ export async function startExecSshServer(
               sftp.name(reqId, items)
             })
           })
+          const fileHandles = new Map<string, Awaited<ReturnType<typeof open>>>()
+          sftp.on('OPEN', (reqId, p, flags) => {
+            // Read-only: any write, create or truncate flag is refused like a read-only mount would.
+            if (flags !== 0x01) return sftp.status(reqId, STATUS_CODE.PERMISSION_DENIED)
+            open(p, 'r').then(
+              (fd) => {
+                const id = `f${nextH++}`
+                fileHandles.set(id, fd)
+                sftp.handle(reqId, Buffer.from(id))
+              },
+              () => sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE)
+            )
+          })
+          sftp.on('READ', (reqId, handle, offset, length) => {
+            const fd = fileHandles.get(handle.toString())
+            if (!fd) return sftp.status(reqId, STATUS_CODE.FAILURE)
+            const buf = Buffer.alloc(length)
+            fd.read(buf, 0, length, offset).then(
+              ({ bytesRead }) =>
+                bytesRead > 0 ? sftp.data(reqId, buf.subarray(0, bytesRead)) : sftp.status(reqId, STATUS_CODE.EOF),
+              () => sftp.status(reqId, STATUS_CODE.FAILURE)
+            )
+          })
           sftp.on('CLOSE', (reqId, handle) => {
             dirHandles.delete(handle.toString())
-            sftp.status(reqId, STATUS_CODE.OK)
+            const fd = fileHandles.get(handle.toString())
+            fileHandles.delete(handle.toString())
+            void (fd ? fd.close() : Promise.resolve()).finally(() => sftp.status(reqId, STATUS_CODE.OK))
           })
         })
       })
@@ -138,7 +176,8 @@ export async function startExecSshServer(
 
 /**
  * Stands in for the ssh client: runs the last argument like sshd does (`sh -c` in a new session)
- * and relays its output. Like a real ssh client, being killed does not stop the remote command.
+ * and relays its stdin and output. Like a real ssh client, being killed does not stop the remote
+ * command; it only ends the command's stdin.
  */
 export async function writeFakeSsh(dir: string): Promise<string> {
   const fakeSsh = join(dir, 'fake-ssh.mjs')
@@ -148,7 +187,9 @@ export async function writeFakeSsh(dir: string): Promise<string> {
       `#!${process.execPath}`,
       `import { spawn } from 'node:child_process'`,
       `const cmd = process.argv[process.argv.length - 1]`,
-      `const child = spawn('/bin/sh', ['-c', cmd], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] })`,
+      `const child = spawn('/bin/sh', ['-c', cmd], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] })`,
+      `child.stdin.on('error', () => undefined)`,
+      `process.stdin.pipe(child.stdin)`,
       `child.stdout.pipe(process.stdout)`,
       `child.stderr.pipe(process.stderr)`,
       `child.on('close', (code) => process.exit(code ?? 255))`,

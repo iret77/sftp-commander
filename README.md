@@ -24,6 +24,11 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
 
 ## Features
 
+- **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. A "Follow workspace" checkbox per pane turns it off.
+- **Bookmarks per host:** the star in each pane header lists the active workspace's folder, your bookmarks for that host and your saved folder syncs; "Bookmark folder" is also in the context menu.
+- **Folder sync with preview:** "Sync folders" compares the two panes' folders by size and modification time and shows what is new, changed or only on the target before anything moves. Transfers run through the normal queue; deleting files that exist only on the target is off until you turn it on. Syncs can be saved and rerun from the bookmarks.
+- **Open terminal here:** opens a terminal in Orca's focused workspace, over SSH directly in the folder you are looking at.
+- **Hand to an agent:** starts an Orca agent in the focused workspace with a task about a file, with its last lines in the prompt, the whole file as a private local copy outside the workspace, or just host and path.
 - **Local ⇄ Remote and Remote A ⇄ Remote B (multi-session):**
   - Opens in **`Local × Remote`** by default; hover over the header of either pane (`LOCAL ⌄` or `REMOTE ⌄`) to switch its source to any other server and transfer files directly **between two remote servers** (SSH, Remote Orca Server via VPN/tunnel or manual, in either direction).
   - **Remote ⇄ Remote** transfers stream directly in memory (64 KB blocks) without temporary files on the local disk, while keeping **exact pause/resume**, **visual diff** and **`.bak` backup**.

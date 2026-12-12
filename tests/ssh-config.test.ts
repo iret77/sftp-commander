@@ -215,7 +215,7 @@ async function closedPort(): Promise<number> {
 }
 
 /** Minimal ssh2 server that accepts any (or only password) authentication and records user names. */
-async function startServer(mode: 'any' | 'password', opts: { alsoEd25519?: boolean } = {}): Promise<{
+async function startServer(mode: 'any' | 'password', opts: { alsoEd25519?: boolean; listenHost?: string } = {}): Promise<{
   port: number
   password: string
   hostKeyLine: (name: string) => string
@@ -267,7 +267,7 @@ async function startServer(mode: 'any' | 'password', opts: { alsoEd25519?: boole
     client.on('error', () => undefined)
   })
   for (;;) {
-    await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()))
+    await new Promise<void>((res) => server.listen(0, opts.listenHost ?? '127.0.0.1', () => res()))
     const { port } = server.address() as { port: number }
     if (!usedPorts.has(port)) break
     await new Promise<void>((res) => server.close(() => res()))
@@ -1017,7 +1017,7 @@ test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alia
       'userknownhostsfile /tmp/SSH Pins/known_hosts',
       'globalknownhostsfile none',
       'hashknownhosts yes',
-      'updatehostkeys yes'
+      'updatehostkeys true'
     ])
     await fake.setConfig('default', ['user tester', 'stricthostkeychecking false'])
     await withWorker(async (worker) => {
@@ -1044,7 +1044,7 @@ test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alia
       'UserKnownHostsFile="/tmp/SSH Pins/known_hosts"',
       'GlobalKnownHostsFile=none',
       'HashKnownHosts=yes',
-      'UpdateHostKeys=yes',
+      'UpdateHostKeys=true',
       'HostKeyAlias=[deploy.example]:2222',
       'StrictHostKeyChecking=accept-new'
     ]) {
@@ -1072,5 +1072,303 @@ test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alia
     assert.ok(address, 'the address is tried through the alias')
     assert.equal(strictOption(address), 'StrictHostKeyChecking=accept-new')
     assert.equal(address[address.indexOf('-p') + 1], '2299', 'the address\'s own port, not the alias\'s 2200')
+  })
+})
+
+// ---------------------------------------------------------------- #11: alias identity edge cases
+
+/** Runs one OpenSSH connection attempt for a host reached through `alias` at 127.0.0.1 and returns the address attempt's arguments. */
+async function aliasAddressAttempt(alias: string, port: number): Promise<{ address: string[]; error: unknown }> {
+  let error: unknown
+  await withWorker(async (worker) => {
+    const saved = await worker.request('hosts.save', {
+      name: `Host ${alias}`,
+      hostname: '127.0.0.1',
+      port,
+      username: 'tester',
+      sshAlias: alias,
+      authMethod: 'agent'
+    })
+    error = await worker.request('connection.connect', { hostId: saved.host.id }).then(
+      () => undefined,
+      (err: unknown) => err
+    )
+  })
+  const address = (await connectionCalls()).find((c) => c.includes('HostName=127.0.0.1'))
+  assert.ok(address, 'the address is tried through the alias')
+  return { address, error }
+}
+
+const optionsOf = (call: string[]): string[] => call.filter((_, i) => call[i - 1] === '-o')
+
+test('E2E OpenSSH (#11): the bare address is evaluated with the profile\'s port, so a port-specific StrictHostKeyChecking applies', async () => {
+  await withEnv({}, async () => {
+    const port = await closedPort()
+    await fake.setConfig('deploy-probe', ['user tester', 'hostname deploy.example', 'stricthostkeychecking accept-new'])
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new'])
+    await aliasAddressAttempt('deploy-probe', port)
+    const probe = (await fake.calls()).find((c) => c[0] === '-G' && c.at(-1) === '127.0.0.1')
+    assert.ok(probe, 'the bare address is evaluated')
+    assert.equal(probe[probe.indexOf('-p') + 1], String(port), `ssh -G gets -p ${port} (got ${probe.join(' ')})`)
+  })
+})
+
+test('E2E OpenSSH (#8, #11): RevokedHostKeys, KnownHostsCommand and CheckHostIP of the alias are passed to its address', async () => {
+  await withEnv({}, async () => {
+    const port = await closedPort()
+    await fake.setConfig('deploy-krl', [
+      'user tester',
+      'hostname deploy.example',
+      'stricthostkeychecking accept-new',
+      'revokedhostkeys /srv/keys/revoked.krl',
+      'knownhostscommand /usr/local/bin/pins --host %H "%t"',
+      'checkhostip yes'
+    ])
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new'])
+    const { address } = await aliasAddressAttempt('deploy-krl', port)
+    const options = optionsOf(address)
+    assert.ok(options.includes('RevokedHostKeys=/srv/keys/revoked.krl'), `got ${options.join(', ')}`)
+    assert.ok(options.includes('KnownHostsCommand=/usr/local/bin/pins --host %H "%t"'), `got ${options.join(', ')}`)
+    assert.ok(options.includes('CheckHostIP=yes'), `got ${options.join(', ')}`)
+  })
+})
+
+/** The real OpenSSH client (outside the fake's PATH), or undefined when it is not installed. */
+async function realSsh(): Promise<string | undefined> {
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!dir || dir === fake.binDir) continue
+    try {
+      await stat(join(dir, 'ssh'))
+      return join(dir, 'ssh')
+    } catch {
+      // not here
+    }
+  }
+  return undefined
+}
+
+test('E2E OpenSSH (#11): file names with quotes, % and # reach OpenSSH unchanged (checked with the real ssh -G)', async () => {
+  const ssh = await realSsh()
+  assert.ok(ssh, 'the real OpenSSH client is installed')
+  const userFile = '/tmp/pins "a"/100%/#k\\nown_hosts'
+  const globalFile = '/etc/ssh/50%#"g"'
+  let options: string[] = []
+  await withEnv({}, async () => {
+    const port = await closedPort()
+    await fake.setConfig('deploy-quote', [
+      'user tester',
+      'hostname deploy.example',
+      'stricthostkeychecking accept-new',
+      `userknownhostsfile ${userFile}`,
+      `globalknownhostsfile ${globalFile}`,
+      'hostkeyalias pins "a"'
+    ])
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new'])
+    options = optionsOf((await aliasAddressAttempt('deploy-quote', port)).address)
+  })
+  const pick = (key: string) => options.filter((o) => o.startsWith(`${key}=`))
+  const args = ['-F', '/dev/null', '-G', ...['UserKnownHostsFile', 'GlobalKnownHostsFile', 'HostKeyAlias'].flatMap((k) => pick(k).flatMap((o) => ['-o', o])), 'x.invalid']
+  const stdout = await new Promise<string>((res, rej) =>
+    execFile(ssh, args, { env: { PATH: '/usr/bin:/bin', HOME: tmpdir() } }, (err, out, errOut) => (err ? rej(new Error(errOut || String(err))) : res(out)))
+  )
+  const printed = parseSshG(stdout)
+  assert.deepEqual(printed.userKnownHostsFiles, [userFile])
+  assert.deepEqual(printed.globalKnownHostsFiles, [globalFile])
+  assert.equal(printed.hostKeyAlias, 'pins "a"')
+})
+
+test('combinedHostKeyDecision (#11): under StrictHostKeyChecking no a key changed or revoked under one identity is let in but recorded nowhere', async () => {
+  const { combinedHostKeyDecision } = await import('../src/worker/known-hosts.ts')
+  const changed = { verdict: { status: 'changed' as const, line: 1 }, canRecord: true }
+  const revoked = { verdict: { status: 'revoked' as const, line: 1 }, canRecord: true }
+  const unknown = { verdict: { status: 'unknown' as const }, canRecord: true }
+  assert.deepEqual(combinedHostKeyDecision([changed, unknown], 'no', false), { accept: true, record: [false, false] })
+  assert.deepEqual(combinedHostKeyDecision([unknown, revoked], 'no', false), { accept: true, record: [false, false] })
+  assert.deepEqual(combinedHostKeyDecision([changed, unknown], 'no', true), { accept: false, reason: 'changed', index: 0 })
+})
+
+test('preferredKeyTypes (#11): pins known under as many identities follow the client\'s algorithm order, not the file order', async () => {
+  const { preferredKeyTypes } = await import('../src/worker/known-hosts.ts')
+  const algorithms = ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa']
+  // A stale RSA pin listed before a valid Ed25519 one must not make the server present its RSA key.
+  assert.deepEqual(preferredKeyTypes([[], ['ssh-rsa', 'ssh-ed25519']], algorithms), ['ssh-ed25519', 'ssh-rsa'])
+  // Shared across identities still wins.
+  assert.deepEqual(preferredKeyTypes([['ssh-ed25519', 'ssh-rsa'], ['ssh-rsa']], algorithms), ['ssh-rsa', 'ssh-ed25519'])
+})
+
+test('E2E ssh2 (#11): two identities with the same name and file record a new key once, even if only one hashes names', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      await writeFile(kh, '')
+      // The alias resolves to the address itself, so both identities look up [127.0.0.1]:port.
+      await fake.setConfig('deploy-same', [
+        'user tester',
+        'hostname 127.0.0.1',
+        `port ${srv.port}`,
+        'stricthostkeychecking accept-new',
+        `userknownhostsfile ${kh}`,
+        'hashknownhosts yes'
+      ])
+      await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', `userknownhostsfile ${kh}`, 'hashknownhosts no'])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy same',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-same',
+          authMethod: 'password',
+          password: srv.password
+        })
+        const res = await worker.request('connection.connect', { hostId: saved.host.id })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp')
+      })
+      const entries = parseKnownHosts(await readFile(kh, 'utf8'))
+      assert.equal(entries.length, 1, 'one entry, not a hashed and a plain one')
+      assert.ok(hostMatches(`[127.0.0.1]:${srv.port}`, entries[0].hosts))
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E ssh2 (#11): the terminal command for an unknown host reaches the address this connection used, with the alias\'s settings', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      await writeFile(kh, '')
+      await fake.setConfig('deploy-vpn', [
+        'user tester',
+        'hostname deploy.example',
+        'port 2222',
+        'stricthostkeychecking true',
+        `userknownhostsfile ${kh}`
+      ])
+      await fake.setConfig('default', ['user tester', 'stricthostkeychecking true', `userknownhostsfile ${kh}`])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy vpn',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-vpn',
+          authMethod: 'password',
+          password: srv.password
+        })
+        await assert.rejects(
+          () => worker.request('connection.connect', { hostId: saved.host.id }),
+          (err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err)
+            assert.ok(message.includes('HostName=127.0.0.1'), `the command reaches the address (got ${message})`)
+            assert.ok(message.includes(`-p ${srv.port}`), 'and its port')
+            assert.ok(message.includes('HostKeyAlias=[deploy.example]:2222'), 'and records under the alias\'s name')
+            assert.ok(message.includes(' deploy-vpn"') || message.includes(' deploy-vpn'), 'through the alias')
+            return true
+          }
+        )
+      })
+      assert.equal(srv.authAttempts(), 0)
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E OpenSSH (#11): the terminal command for a VPN address refused under strict checking does not mix the alias\'s HostName with the VPN port', async () => {
+  const port = await closedPort()
+  const orcaDir = await mkdtemp(join(tmpdir(), 'sftp-commander-fake-orca-'))
+  try {
+    // Fake Orca CLI: one connected Remote Server reachable over a VPN IP.
+    const orcaCli = join(orcaDir, 'orca')
+    await writeFile(join(orcaDir, 'hosts.json'), JSON.stringify({
+      ok: true,
+      result: { hosts: [{ kind: 'environment', name: 'vpn-strict', id: 'env-2', connected: true }] }
+    }))
+    await writeFile(join(orcaDir, 'envs.json'), JSON.stringify({
+      ok: true,
+      result: { environments: [{ id: 'env-2', name: 'vpn-strict', endpoints: [{ id: 'w', kind: 'websocket', endpoint: 'ws://127.0.0.3:6768' }] }] }
+    }))
+    await writeFile(
+      orcaCli,
+      `#!/bin/sh\ncase "$1 $2" in\n  "host list") cat "${orcaDir}/hosts.json" ;;\n  "environment list") cat "${orcaDir}/envs.json" ;;\n  *) exit 1 ;;\nesac\n`
+    )
+    await chmod(orcaCli, 0o755)
+
+    await withEnv({ ORCA_CLI_COMMAND: orcaCli }, async (home) => {
+      await mkdir(join(home, '.ssh'), { mode: 0o700 })
+      await writeFile(join(home, '.ssh', 'config'), `Host vpn-strict\n  HostName deploy.example\n`)
+      await fake.setConfig('vpn-strict', ['user bob', 'hostname deploy.example', 'stricthostkeychecking true'])
+      await fake.setConfig('default', ['user bob', `port ${port}`, 'stricthostkeychecking true'])
+      await fake.setConnectStderr(
+        'No ED25519 host key is known for deploy.example and you have requested strict checking.\nHost key verification failed.\n'
+      )
+      let message = ''
+      await withWorker(async (worker) => {
+        await assert.rejects(
+          () => worker.request('connection.connect', { hostId: 'orca-env:env-2' }),
+          (err: unknown) => {
+            message = err instanceof Error ? err.message : String(err)
+            return true
+          }
+        )
+      })
+      const calls = await connectionCalls()
+      assert.ok(calls[0].includes('HostName=127.0.0.3'), 'the VPN address is tried first')
+      assert.ok(message.includes('HostName=127.0.0.3'), `the command reaches the VPN address (got ${message})`)
+      assert.ok(message.includes(`-p ${port}`), 'with the VPN address\'s port')
+    })
+  } finally {
+    await rm(orcaDir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------- #8: CheckHostIP
+
+test('parseSshG (#8, #11): CheckHostIP, RevokedHostKeys and KnownHostsCommand are read as ssh -G prints them', () => {
+  const parsed = parseSshG(
+    ['checkhostip yes', 'revokedhostkeys /srv/a.krl /srv/b.krl', 'knownhostscommand /usr/bin/pins %H %t'].join('\n')
+  )
+  assert.equal(parsed.checkHostIp, true)
+  assert.deepEqual(parsed.revokedHostKeys, ['/srv/a.krl', '/srv/b.krl'])
+  assert.equal(parsed.knownHostsCommand, '/usr/bin/pins %H %t')
+  const defaults = parseSshG('checkhostip no\nrevokedhostkeys none')
+  assert.equal(defaults.checkHostIp, false)
+  assert.deepEqual(defaults.revokedHostKeys, [])
+  assert.equal(defaults.knownHostsCommand, undefined)
+})
+
+test('E2E OpenSSH (#8): a refusal because the IP address lists another key is reported as such', async () => {
+  await withEnv({}, async () => {
+    const port = await closedPort()
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', 'checkhostip yes'])
+    await fake.setConnectStderr(
+      [
+        "Warning: the ED25519 host key for 'deploy.example' differs from the key for the IP address '192.0.2.5'",
+        'Offending key for IP in /home/tester/.ssh/known_hosts:2',
+        'Matching host key in /home/tester/.ssh/known_hosts:1',
+        'Exiting, you have requested strict checking.',
+        'Host key verification failed.',
+        ''
+      ].join('\n')
+    )
+    await withWorker(async (worker) => {
+      const saved = await worker.request('hosts.save', {
+        name: 'Deploy ip',
+        hostname: 'deploy.example',
+        port,
+        username: 'tester',
+        authMethod: 'agent'
+      })
+      await assert.rejects(
+        () => worker.request('connection.connect', { hostId: saved.host.id }),
+        (err: unknown) =>
+          err instanceof Error && err.message.includes('192.0.2.5') && err.message.includes('CheckHostIP yes') && /DNS spoofing/.test(err.message)
+      )
+    })
   })
 })
