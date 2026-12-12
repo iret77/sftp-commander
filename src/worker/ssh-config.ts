@@ -17,6 +17,9 @@ export type HostKeyPolicy = Exclude<StrictHostKeyChecking, 'ask'>
 
 export interface EffectiveSshConfig {
   user?: string
+  /** `HostName` after evaluation (OpenSSH prints it in lower case). */
+  hostname?: string
+  port?: number
   strictHostKeyChecking?: StrictHostKeyChecking
   /**
    * `UserKnownHostsFile` entries in order; the first one is where OpenSSH records new keys.
@@ -24,8 +27,8 @@ export interface EffectiveSshConfig {
    * recorded); undefined when `ssh -G` did not print the option (the plugin's default file applies).
    */
   userKnownHostsFiles: string[] | undefined
-  /** `GlobalKnownHostsFile` entries; empty for `none`. */
-  globalKnownHostsFiles: string[]
+  /** `GlobalKnownHostsFile` entries; empty for `none`; undefined when `ssh -G` did not print it. */
+  globalKnownHostsFiles: string[] | undefined
   /** `HashKnownHosts`: record new known_hosts names hashed. */
   hashKnownHosts: boolean
   /**
@@ -33,6 +36,8 @@ export interface EffectiveSshConfig {
    * (without a port suffix). `ssh -G` prints it in lower case, as OpenSSH uses it.
    */
   hostKeyAlias: string | undefined
+  /** `UpdateHostKeys` (yes, no or ask) as printed; undefined when not printed. */
+  updateHostKeys: string | undefined
 }
 
 export function parseStrictHostKeyChecking(value: string | undefined): StrictHostKeyChecking | undefined {
@@ -58,10 +63,20 @@ function expandTilde(path: string): string {
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
 }
 
+/**
+ * `ssh -G` prints a file list space-separated without quotes, so a path containing a space is not
+ * delimited. A word that does not start a path (`/` or `~`) continues the previous one, which
+ * restores such paths unless a word after a space itself starts with `/` or `~`.
+ */
 function fileList(value: string | undefined): string[] {
   if (!value) return []
-  const files = value.split(/\s+/).filter((f) => f && f.toLowerCase() !== 'none')
-  return files.map(expandTilde)
+  const files: string[] = []
+  for (const word of value.split(' ')) {
+    if (!word) continue
+    if (files.length && !/^[/~]/.test(word)) files[files.length - 1] += ` ${word}`
+    else files.push(word)
+  }
+  return files.filter((f) => f.toLowerCase() !== 'none').map(expandTilde)
 }
 
 /** Parses `ssh -G` output (`keyword value` per line, keywords in lower case). */
@@ -78,12 +93,17 @@ export function parseSshG(output: string): EffectiveSshConfig {
   }
   return {
     user: values.get('user') || undefined,
+    hostname: values.get('hostname') || undefined,
+    port: Number(values.get('port')) > 0 ? Number(values.get('port')) : undefined,
     strictHostKeyChecking: parseStrictHostKeyChecking(values.get('stricthostkeychecking')),
     userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile')) : undefined,
-    globalKnownHostsFiles: fileList(values.get('globalknownhostsfile')),
+    globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile')) : undefined,
     hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes',
     // Printed only when set. OpenSSH lower-cases it (ssh.c) and has no "none" value for it.
-    hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined
+    hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined,
+    // OpenSSH turns its default on only for the default known_hosts files, so it must be passed on
+    // when the files are passed explicitly.
+    updateHostKeys: values.get('updatehostkeys')?.toLowerCase() || undefined
   }
 }
 
@@ -91,7 +111,8 @@ const SSH_G_TIMEOUT_MS = 5_000
 const cache = new Map<string, Promise<EffectiveSshConfig | null>>()
 
 /**
- * Runs `ssh -G <args> <target>` once per distinct argument list for the lifetime of the worker.
+ * Runs `ssh -G <args> <target>` once per distinct argument list until clearSshConfigCache (called
+ * at the start of every connection attempt).
  * Resolves to `null` when `ssh` is not installed or cannot evaluate the configuration; callers
  * then keep the plugin's defaults.
  */
@@ -110,6 +131,11 @@ export function resolveSshConfig(args: readonly string[], target: string): Promi
     cache.set(key, pending)
   }
   return pending
+}
+
+/** Forgets every `ssh -G` result, so the next calls read the configuration as it is now. */
+export function clearSshConfigCache(): void {
+  cache.clear()
 }
 
 /** The local account name, which OpenSSH uses when no `User` is configured. */
@@ -138,4 +164,16 @@ export function effectiveHostKeyPolicy(
   if (own === 'yes' || primary === 'yes') return 'yes'
   if (own === 'accept-new' || own === 'no') return own
   return 'accept-new'
+}
+
+const POLICY_RANK: Record<HostKeyPolicy, number> = { no: 0, 'accept-new': 1, yes: 2 }
+
+/** The stricter of two settings, each read as effectiveHostKeyPolicy does (`ask` is `accept-new`). */
+export function stricterHostKeyPolicy(
+  a: StrictHostKeyChecking | undefined,
+  b: StrictHostKeyChecking | undefined
+): HostKeyPolicy {
+  const pa = effectiveHostKeyPolicy(a)
+  const pb = effectiveHostKeyPolicy(b)
+  return POLICY_RANK[pa] >= POLICY_RANK[pb] ? pa : pb
 }

@@ -180,13 +180,23 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   const finish = (code: number | null): void => {
     if (ended) return
     ended = true
+    adopting = false
     appendStdout(pidLine.flush())
     resolvePid(pidLine.pid)
     resolveClosed(code)
   }
 
+  // Until `stop` has given up waiting for the channel, an opened channel becomes the job's channel.
+  // One that opens later (slow channel open, then cancel) is never adopted: its command started
+  // anyway, so it is stopped like a cancelled one and the channel closed (see `stopLateChannel`).
+  let adopting = true
+
   void open(wrapped).then(
     (ch) => {
+      if (!adopting) {
+        void stopLateChannel(open, ch, marker, options.tempPaths)
+        return
+      }
       channel = ch
       ch.onStdout(onStdout)
       ch.onStderr(onStderr)
@@ -201,6 +211,7 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   const stop = async (): Promise<void> => {
     // (bounded: if the channel never opened, there is nothing to stop)
     const knownPid = await Promise.race([pidKnown, closed.then(() => null), delay(KILL_COMMAND_LIMIT_MS)])
+    adopting = false
     if (knownPid && !ended) {
       await runKillHelper(open, buildRemoteKillScript(knownPid, options.tempPaths))
     }
@@ -227,12 +238,49 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   }
 }
 
-/** Runs the kill helper and waits until it has finished (bounded, as the connection may be gone). */
+/**
+ * Stops the command of a channel that opened after its job had already ended or been stopped: the
+ * channel is not adopted (nothing it prints reaches the job), the command's PID line is awaited
+ * (bounded), the command is stopped with the kill helper, and the channel is closed.
+ */
+async function stopLateChannel(open: ExecOpener, ch: ExecChannel, marker: string, tempPaths?: string[]): Promise<void> {
+  const pidLine = new PidLineStripper(marker)
+  const decoder = new StringDecoder('utf8')
+  let channelClosed = false
+  const pid = await new Promise<number | null>((resolve) => {
+    ch.onStdout((chunk) => {
+      if (pidLine.done) return
+      pidLine.push(decoder.write(chunk))
+      if (pidLine.done) resolve(pidLine.pid)
+    })
+    ch.onStderr(() => undefined)
+    ch.onClose(() => {
+      channelClosed = true
+      resolve(null)
+    })
+    void delay(KILL_COMMAND_LIMIT_MS).then(() => resolve(null))
+  })
+  try {
+    if (pid && !channelClosed) await runKillHelper(open, buildRemoteKillScript(pid, tempPaths))
+  } finally {
+    ch.close()
+  }
+}
+
+/**
+ * Runs the kill helper and waits until it has finished (bounded, as the connection may be gone).
+ * A helper channel that opens only after that bound is closed at once and never adopted.
+ */
 async function runKillHelper(open: ExecOpener, script: string): Promise<void> {
   let ch: ExecChannel | null = null
+  let settled = false
   try {
     const done = new Promise<void>((resolve, reject) => {
       open(script).then((c) => {
+        if (settled) {
+          c.close()
+          return
+        }
         ch = c
         c.onStdout(() => undefined)
         c.onStderr(() => undefined)
@@ -243,6 +291,7 @@ async function runKillHelper(open: ExecOpener, script: string): Promise<void> {
   } catch {
     // connection gone: nothing more can be done remotely
   } finally {
+    settled = true
     ;(ch as ExecChannel | null)?.close()
   }
 }

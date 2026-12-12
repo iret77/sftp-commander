@@ -11,6 +11,7 @@ import {
   appendKnownHost,
   checkHostKey,
   hashKnownHostName,
+  hostKeyDecision,
   hostMatches,
   knownHostsName,
   knownKeyTypes,
@@ -488,5 +489,74 @@ test('HostKeyAlias replaces host and port when keys are looked up and recorded, 
       ['pinned.alias', 'new.alias'],
       'a new key is recorded under the alias'
     )
+  })
+})
+
+// ---------------------------------------------------------------- non-default port: retry without the port (unit)
+
+// OpenSSH sshconnect.c check_host_key, case HOST_NEW: for a non-default port without HostKeyAlias it
+// checks the key again under the plain host name (read-only, quiet) before treating the host as new.
+test('non-default port: a key listed only under the plain host is accepted without recording, like OpenSSH', async () => {
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    const global = join(home, 'kh', 'ssh_known_hosts')
+    await mkdir(join(home, 'kh'))
+    const userText = `${line('plain.example', ED_A)}\n${line(hashedHost('hashed.example'), ED_A)}\n`
+    await writeFile(user, userText)
+    await writeFile(global, `${line('global.example', ED_A)}\n`)
+    const files = { user: [user], global: [global] }
+
+    const check = await prepareHostKeyCheck('Plain.Example', 2222, ['ssh-ed25519'], files)
+    assert.equal(check.name, '[plain.example]:2222', 'the port-decorated name stays the lookup and record name')
+    const verdict = check.verify(ED_A)
+    assert.equal(verdict.status, 'match', 'found under the plain name')
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', true), { accept: true, record: false }, 'accepted under yes')
+    assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: true, record: false }, 'nothing recorded')
+    assert.equal((await prepareHostKeyCheck('hashed.example', 2222, ['ssh-ed25519'], files)).verify(ED_A).status, 'match')
+    assert.equal((await prepareHostKeyCheck('global.example', 2222, ['ssh-ed25519'], files)).verify(ED_A).status, 'match')
+
+    // UserKnownHostsFile none: OpenSSH retries before the read-only check refuses a new host.
+    const readOnly = await prepareHostKeyCheck('global.example', 2222, ['ssh-ed25519'], { user: [], global: [global] })
+    assert.deepEqual(hostKeyDecision(readOnly.verify(ED_A), 'yes', false, false), { accept: true, record: false })
+
+    // Another key under the plain name does not count as changed for [host]:port (ROQUIET fails quietly).
+    const other = check.verify(ED_B)
+    assert.equal(other.status, 'unknown')
+    assert.deepEqual(hostKeyDecision(other, 'yes', false), { accept: false, reason: 'unknown' })
+    assert.deepEqual(hostKeyDecision(other, 'accept-new', false), { accept: true, record: true })
+    await check.record(ED_B)
+    assert.equal(await readFile(user, 'utf8'), `${userText}${line('[plain.example]:2222', ED_B)}\n`, 'recorded as [host]:port')
+
+    // An entry for [host]:port decides alone; the plain name is not consulted.
+    const pinned = await prepareHostKeyCheck('plain.example', 2222, ['ssh-ed25519'], files)
+    assert.equal(pinned.verify(ED_A).status, 'changed', 'a [host]:port entry with another key is not overridden')
+    assert.equal(pinned.verify(ED_B).status, 'match')
+
+    // No retry with HostKeyAlias, and none for the default port.
+    const aliased = await prepareHostKeyCheck('plain.example', 2222, ['ssh-ed25519'], files, { hostKeyAlias: 'alias.example' })
+    assert.equal(aliased.verify(ED_A).status, 'unknown', 'HostKeyAlias disables the retry without the port')
+    await writeFile(user, `${line('[port.example]:2222', ED_A)}\n`)
+    const defaultPort = await prepareHostKeyCheck('port.example', 22, ['ssh-ed25519'], files)
+    assert.equal(defaultPort.verify(ED_A).status, 'unknown', 'port 22 never looks at [host]:port entries')
+  })
+})
+
+test('non-default port: a key @revoked under the plain host passes only under StrictHostKeyChecking no, like OpenSSH', async () => {
+  await withTempHome(async (home) => {
+    const user = join(home, 'kh', 'known_hosts')
+    await mkdir(join(home, 'kh'))
+    await writeFile(user, `${line('revoked.example', ED_A, '@revoked')}\n`)
+    const check = await prepareHostKeyCheck('revoked.example', 2222, ['ssh-ed25519'], { user: [user], global: [] })
+    const verdict = check.verify(ED_A)
+    assert.equal(verdict.status, 'unknown', '[host]:port itself is not listed')
+    // `no`: the retry continues "unsafe" and returns success, so nothing is recorded and password
+    // authentication is disabled.
+    assert.deepEqual(hostKeyDecision(verdict, 'no', false), { accept: true, record: false })
+    assert.deepEqual(hostKeyDecision(verdict, 'no', true), { accept: false, reason: 'revoked' })
+    // `yes` / `accept-new`: the retry fails, and the host is handled as new under [host]:port.
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'unknown' })
+    assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: true, record: true })
+    assert.equal(check.verify(ED_B).status, 'unknown', 'another key is not affected by the revocation')
+    assert.deepEqual(hostKeyDecision(check.verify(ED_B), 'no', false), { accept: true, record: true })
   })
 })

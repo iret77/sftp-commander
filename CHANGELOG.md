@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.2
+
+### Security
+- Host key settings that your `~/.ssh/config` sets only for a host's alias (`UserKnownHostsFile`, `GlobalKnownHostsFile`, `HostKeyAlias`, `HashKnownHosts`, `StrictHostKeyChecking`, also from `Match` blocks) now apply when the plugin connects to that host's direct or VPN address. Before, a key pinned only for the alias was not checked there, so a foreign key could be accepted as new and receive the password (#7).
+  - The ssh2 path checks the key under the alias (as `ssh <alias>` would, by its HostName and Port or its HostKeyAlias) and under the address. A changed or revoked key under either is refused, so keys recorded by earlier versions for the address stay in force.
+  - The OpenSSH path reaches the address through the alias with the alias's host key settings, the stricter `StrictHostKeyChecking` of alias and address, and the address's own port.
+  - The message for an unknown host under `StrictHostKeyChecking yes` now suggests recording the key through the alias (#9).
+- For a non-default port, a key listed under the plain host name (without `[host]:port`) is now accepted as OpenSSH does, and a key revoked there is treated as OpenSSH treats it (#5).
+- Your SSH configuration is read anew for every connection attempt, so changes take effect without restarting Orca. Known-hosts paths that contain spaces are read correctly.
+
+### Fixed
+- Renaming, choosing a backup name, moving a finished archive into place and extracting a single `.gz` file in "keep existing" mode no longer replace a file that another program creates at the same moment, and a rename no longer loses a version an editor saves at the same moment. Where the file system supports hard links, the step is atomic; on other file systems and for folders the plugin checks and then renames, as before (#1).
+- Cancelling a remote job while its command channel is still opening no longer leaves the command running on the server (#2).
+- Tests: the BusyBox extract test reports "skipped" when BusyBox is missing and checks the command shape everywhere, the compress-cancel test catches a reintroduced fixed time limit, and the disconnect cleanup test no longer races (#3).
+- `package-lock.json` carries the package's own name and version (#4).
+
 ## 0.5.1
 
 ### Security

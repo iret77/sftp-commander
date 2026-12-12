@@ -1,7 +1,21 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import type { Stats } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import type { BigIntStats, Stats } from 'node:fs'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import {
@@ -147,18 +161,205 @@ export async function createFileLocal(parentPath: string, name: string, content 
   return target
 }
 
+/** Test seam for the no-overwrite rename; production callers never pass it. */
+export interface RenameNoOverwriteHooks {
+  /** Runs right before the target name is claimed (hard-link path: after the source was staged). */
+  beforeClaim?: () => Promise<void>
+  /** Hard-link path: runs after the target name was claimed and before the staging name is removed. */
+  beforeRelease?: () => Promise<void>
+  /** Behaves as on a volume without hard links, so the plain check-then-rename path runs. */
+  noHardLinks?: boolean
+  /** Replaces every `link()` of the rename (to inject failures). */
+  link?: (existingPath: string, newPath: string) => Promise<void>
+  /** Replaces every `rename()` of the hard-link path (to inject failures). */
+  rename?: (oldPath: string, newPath: string) => Promise<void>
+}
+
+/** Errors a rename returns when its target is taken (a non-empty folder, or a file vs. folder clash). */
+const TARGET_TAKEN = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'])
+
+const MAX_SHORT_NAME_ATTEMPTS = 16
+
+function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
+}
+
+/** A short hidden name next to `path` (independent of its name, so a long name never gets too long). */
+function shortTempName(path: string): string {
+  return join(dirname(path), `.sftpc-${randomBytes(6).toString('hex')}`)
+}
+
+function namesLeftError(name: string, path: string, cause: unknown): Error {
+  return new Error(t('worker.error.renameLeftStaged', { name, path }), { cause })
+}
+
 /**
- * Renames without replacing an existing entry (fs.rename would replace it silently). A target that
- * is the source itself (a case-only rename on a case-insensitive file system, or a hard link) is allowed.
+ * Removes a hard link this process created under `path`, but only while it still is a second name of
+ * `expected` (same entry, at least one other name), so nothing anyone else put there is deleted.
+ * Otherwise the name is left alone and reported with its full path.
  */
-export async function renameLocalNoOverwrite(oldPath: string, newPath: string): Promise<void> {
-  const existing = await lstatIfExists(newPath)
-  if (existing) {
-    const source = await lstat(oldPath, { bigint: true })
-    const sameEntry = source.dev === existing.dev && source.ino === existing.ino && source.ino !== 0n
-    if (!sameEntry) throw new AlreadyExistsError(newPath, basename(newPath))
+async function removeOwnLink(path: string, expected: BigIntStats, name: string, cause?: unknown): Promise<void> {
+  const current = await lstat(path, { bigint: true }).catch(() => null)
+  if (!current) return
+  if (!sameEntry(current, expected) || current.nlink < 2n) throw namesLeftError(name, path, cause)
+  try {
+    await unlink(path)
+  } catch (err) {
+    throw namesLeftError(name, path, err)
   }
-  await rename(oldPath, newPath)
+}
+
+/**
+ * Probes with the actual source whether it can be hard-linked here (FAT, some network or FUSE mounts,
+ * and Linux protected_hardlinks for another user's file refuse it). Returns false for "use the plain
+ * rename"; the probe link is always removed again, or reported with its full path.
+ */
+async function canHardLinkSource(
+  oldPath: string,
+  doLink: (a: string, b: string) => Promise<void>
+): Promise<boolean> {
+  for (let attempt = 0; attempt < MAX_SHORT_NAME_ATTEMPTS; attempt++) {
+    const probe = shortTempName(oldPath)
+    try {
+      await doLink(oldPath, probe)
+    } catch (err) {
+      if (errorCode(err) === 'EEXIST') continue
+      return false
+    }
+    const linked = await lstat(probe, { bigint: true }).catch(() => null)
+    if (!linked) return true
+    await removeOwnLink(probe, linked, basename(oldPath))
+    return true
+  }
+  throw new Error(t('worker.error.noFreeStagingName', { name: basename(oldPath) }))
+}
+
+/** Reserves a short staging name with an exclusive (O_EXCL) empty file; returns it with its identity. */
+async function reserveStagingName(path: string): Promise<{ staging: string; reservation: BigIntStats }> {
+  for (let attempt = 0; attempt < MAX_SHORT_NAME_ATTEMPTS; attempt++) {
+    const staging = shortTempName(path)
+    let fh: Awaited<ReturnType<typeof open>>
+    try {
+      fh = await open(staging, 'wx', 0o600)
+    } catch (err) {
+      if (errorCode(err) === 'EEXIST') continue
+      throw err
+    }
+    try {
+      return { staging, reservation: await fh.stat({ bigint: true }) }
+    } finally {
+      await fh.close()
+    }
+  }
+  throw new Error(t('worker.error.noFreeStagingName', { name: basename(path) }))
+}
+
+/** Deletes the staging reservation only while it still is our empty file; else leaves and reports it. */
+async function releaseReservation(staging: string, reservation: BigIntStats, name: string, cause: unknown): Promise<void> {
+  const current = await lstat(staging, { bigint: true }).catch(() => null)
+  if (!current) return
+  if (!current.isFile() || current.size !== 0n || !sameEntry(current, reservation)) {
+    throw namesLeftError(name, staging, cause)
+  }
+  await unlink(staging).catch(() => undefined)
+}
+
+/**
+ * Renames without replacing an existing entry (fs.rename would replace it silently). A target that is
+ * the source itself (a case-only rename on a case-insensitive file system, or a hard link) is allowed.
+ *
+ * Node exposes no `renameat2(RENAME_NOREPLACE)`. Where the source can be hard-linked (probed with the
+ * source itself), the rename also never deletes what another process writes under the old or the new
+ * name meanwhile: the file or symlink is renamed to a reserved staging name first (atomic; takes
+ * whatever is under the old name right now, like a plain rename), then hard-linked to the new name
+ * (`link()` fails atomically on a taken name), then the staging name is removed. On a taken name it
+ * is linked back to the old name the same way; a lost race surfaces as AlreadyExistsError. Names
+ * this process created are removed only after checking they are still its own; otherwise they are
+ * left and reported with their full path.
+ *
+ * Folders, sources that cannot be hard-linked, and symlinks outside Linux (where `link()` may follow
+ * them) keep the plain behaviour: check that the new name is free, then `rename()`. Remaining window:
+ * an entry created under the new name between the check and the rename is replaced if it is a file,
+ * or an empty folder when a folder is renamed. Nothing else closes it without renameat2.
+ */
+export async function renameLocalNoOverwrite(
+  oldPath: string,
+  newPath: string,
+  hooks: RenameNoOverwriteHooks = {}
+): Promise<void> {
+  const doLink = hooks.link ?? link
+  const doRename = hooks.rename ?? rename
+  const source = await lstat(oldPath, { bigint: true })
+  const linkable =
+    !hooks.noHardLinks &&
+    !source.isDirectory() &&
+    (!source.isSymbolicLink() || process.platform === 'linux') &&
+    (await canHardLinkSource(oldPath, doLink))
+  if (!linkable) return renameCheckThenAct(oldPath, newPath, source, hooks)
+
+  const { staging, reservation } = await reserveStagingName(oldPath)
+  try {
+    await doRename(oldPath, staging)
+  } catch (err) {
+    // The rename may have happened although it reported an error (e.g. a lost NFS reply)
+    await releaseReservation(staging, reservation, basename(oldPath), err)
+    throw err
+  }
+  let claimError: unknown
+  try {
+    await hooks.beforeClaim?.()
+    await doLink(staging, newPath)
+  } catch (err) {
+    claimError = err
+  }
+  if (claimError === undefined) {
+    await hooks.beforeRelease?.()
+    const published = await lstat(newPath, { bigint: true }).catch(() => null)
+    if (!published) throw namesLeftError(basename(newPath), staging, undefined)
+    await removeOwnLink(staging, published, basename(newPath))
+    return
+  }
+
+  let reported = claimError
+  if (errorCode(claimError) === 'EEXIST') {
+    const existing = await lstatIfExists(newPath).catch(() => null)
+    const staged = await lstat(staging, { bigint: true }).catch(() => null)
+    // The new name is another hard link of the same file: as with rename(), nothing to do.
+    const same = existing !== null && staged !== null && sameEntry(existing, staged)
+    reported = same ? null : new AlreadyExistsError(newPath, basename(newPath))
+  }
+  try {
+    await doLink(staging, oldPath)
+  } catch (err) {
+    throw new Error(
+      t('worker.error.renameSourceReplaced', { name: basename(newPath), source: basename(oldPath), kept: staging }),
+      { cause: reported ?? err }
+    )
+  }
+  const restored = await lstat(oldPath, { bigint: true }).catch(() => null)
+  if (!restored) throw namesLeftError(basename(oldPath), staging, reported ?? undefined)
+  await removeOwnLink(staging, restored, basename(oldPath), reported ?? undefined)
+  if (reported) throw reported
+}
+
+/** The 0.5.1 behaviour: refuse a taken name, then rename (see the window described above). */
+async function renameCheckThenAct(
+  oldPath: string,
+  newPath: string,
+  source: BigIntStats,
+  hooks: RenameNoOverwriteHooks
+): Promise<void> {
+  await hooks.beforeClaim?.()
+  const existing = await lstatIfExists(newPath)
+  if (existing && !sameEntry(source, existing)) throw new AlreadyExistsError(newPath, basename(newPath))
+  try {
+    await rename(oldPath, newPath)
+  } catch (err) {
+    if (TARGET_TAKEN.has(errorCode(err) ?? '') && (await lstatIfExists(newPath).catch(() => null))) {
+      throw new AlreadyExistsError(newPath, basename(newPath))
+    }
+    throw err
+  }
 }
 
 export async function renameLocal(oldPath: string, newName: string): Promise<string> {

@@ -17,6 +17,11 @@ import type { HostKeyPolicy } from './ssh-config.ts'
  * - known host with another key, or key `@revoked`: `yes`/`accept-new` -> reject;
  *   `no` -> OpenSSH continues but disables password and keyboard-interactive authentication, so
  *   the plugin accepts only when it does not authenticate with a password, and records nothing.
+ * - non-default port without `HostKeyAlias`, `[host]:port` not listed: OpenSSH checks the key again
+ *   under the plain `host` before treating the host as new (sshconnect.c check_host_key, `HOST_NEW`:
+ *   "checking without port identifier", a read-only `ROQUIET` call with `clobber_port`). A key listed
+ *   there is accepted and nothing is recorded; a key `@revoked` there is accepted only under `no`
+ *   (as above); another key there (`ROQUIET` fails quietly) or no entry leaves the host new.
  */
 
 const DEFAULT_SSH_PORT = 22
@@ -36,7 +41,11 @@ export type HostKeyVerdict =
   | { status: 'match'; line: number }
   | { status: 'revoked'; line: number }
   | { status: 'changed'; line: number }
-  | { status: 'unknown' }
+  | {
+      status: 'unknown'
+      /** The key is `@revoked` under the plain host name (port fallback, see the header comment). */
+      revokedWithoutPort?: { line: number }
+    }
 
 /** Thrown when a host key is rejected; callers must not fall back to another transport. */
 export class HostKeyVerificationError extends Error {
@@ -222,12 +231,66 @@ export function hostKeyDecision(
     case 'match':
       return { accept: true, record: false }
     case 'unknown':
+      // OpenSSH's port-less retry runs with the same StrictHostKeyChecking; only `no` gets past a
+      // revoked key there, with password authentication disabled.
+      if (verdict.revokedWithoutPort && policy === 'no') {
+        return passwordAuth ? { accept: false, reason: 'revoked' } : { accept: true, record: false }
+      }
       if (!canRecord) return { accept: false, reason: 'unknownNoUserFile' }
       return policy === 'yes' ? { accept: false, reason: 'unknown' } : { accept: true, record: true }
     default:
       if (policy === 'no' && !passwordAuth) return { accept: true, record: false }
       return { accept: false, reason: verdict.status }
   }
+}
+
+/**
+ * Known key types of several identities in the order to prefer them: types known under more
+ * identities first, so a server that still has the recorded key presents one every pin accepts.
+ */
+export function preferredKeyTypes(perIdentity: ReadonlyArray<readonly string[]>): string[] {
+  const all: string[] = []
+  for (const types of perIdentity) for (const type of types) if (!all.includes(type)) all.push(type)
+  const count = (type: string) => perIdentity.filter((types) => types.includes(type)).length
+  return all
+    .map((type, index) => ({ type, index, n: count(type) }))
+    .sort((a, b) => b.n - a.n || a.index - b.index)
+    .map((entry) => entry.type)
+}
+
+export type CombinedHostKeyDecision =
+  | { accept: true; record: boolean[] }
+  | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked'; index: number }
+
+/**
+ * The decision for a host checked under several identities: a ~/.ssh/config alias's (its files and
+ * the name `ssh <alias>` uses) and that of the address the plugin actually connects to.
+ * - A changed or revoked key under any identity refuses the host (every pin is honoured).
+ * - Otherwise a key known under at least one identity is accepted; it is recorded under the others
+ *   only where a single check would record it (never under `yes`).
+ * - A key known under none must pass every identity's own check (e.g. `UserKnownHostsFile none` for
+ *   the alias refuses it even if the address could record it).
+ * `index` names the identity whose check refused.
+ */
+export function combinedHostKeyDecision(
+  checks: ReadonlyArray<{ verdict: HostKeyVerdict; canRecord: boolean }>,
+  policy: HostKeyPolicy,
+  passwordAuth: boolean
+): CombinedHostKeyDecision {
+  const decisions = checks.map((c) => hostKeyDecision(c.verdict, policy, passwordAuth, c.canRecord))
+  const conflict = decisions.findIndex((d) => !d.accept && (d.reason === 'changed' || d.reason === 'revoked'))
+  if (conflict >= 0) {
+    const d = decisions[conflict] as Extract<HostKeyDecision, { accept: false }>
+    return { accept: false, reason: d.reason, index: conflict }
+  }
+  const record = decisions.map((d) => d.accept && d.record)
+  if (checks.some((c) => c.verdict.status === 'match')) return { accept: true, record }
+  const refused = decisions.findIndex((d) => !d.accept)
+  if (refused >= 0) {
+    const d = decisions[refused] as Extract<HostKeyDecision, { accept: false }>
+    return { accept: false, reason: d.reason, index: refused }
+  }
+  return { accept: true, record }
 }
 
 export interface HostKeyCheck {
@@ -237,7 +300,12 @@ export interface HostKeyCheck {
   path: string | null
   /** Host key algorithms to offer, known key types first. */
   serverHostKeyAlgorithms: string[]
-  /** Checks the presented key against all known_hosts files. */
+  /** Key types listed for `name` (not revoked), in file order. */
+  knownKeyTypes: string[]
+  /**
+   * Checks the presented key against all known_hosts files under `name`, and for a non-default port
+   * without `HostKeyAlias` also under the plain host when `name` is not listed, like OpenSSH.
+   */
   verify(keyBlob: Buffer): HostKeyVerdict
   /** Records the key for this host in `path` (name hashed when `hashNames` was requested). */
   record(keyBlob: Buffer): Promise<void>
@@ -268,6 +336,8 @@ export async function prepareHostKeyCheck(
   const paths = typeof files === 'string' ? userFiles : [...userFiles, ...files.global]
   const recordPath = userFiles.length ? userFiles[0] : null
   const name = knownHostsName(host, port, options.hostKeyAlias)
+  // OpenSSH retries without the port only for a non-default port and no HostKeyAlias.
+  const nameWithoutPort = knownHostsName(host, DEFAULT_SSH_PORT, options.hostKeyAlias)
   const entries: KnownHostEntry[] = []
   for (const file of paths) {
     let text = ''
@@ -284,7 +354,15 @@ export async function prepareHostKeyCheck(
     name,
     path: recordPath,
     serverHostKeyAlgorithms: orderHostKeyAlgorithms(knownKeyTypes(entries, name), availableAlgorithms),
-    verify: (keyBlob) => checkHostKey(entries, name, keyBlob),
+    knownKeyTypes: knownKeyTypes(entries, name),
+    verify(keyBlob) {
+      const verdict = checkHostKey(entries, name, keyBlob)
+      if (verdict.status !== 'unknown' || nameWithoutPort === name) return verdict
+      const withoutPort = checkHostKey(entries, nameWithoutPort, keyBlob)
+      if (withoutPort.status === 'match') return withoutPort
+      if (withoutPort.status === 'revoked') return { status: 'unknown', revokedWithoutPort: { line: withoutPort.line } }
+      return verdict
+    },
     async record(keyBlob) {
       if (!recordPath) return
       try {
