@@ -401,6 +401,25 @@ test('local rename that succeeded says so when its temporary name cannot be remo
   })
 })
 
+test('local rename without hard links reports a failed no-replace rename in the user\'s language', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    await writeFile(from, 'mine')
+    let error: unknown
+    await renameLocalNoOverwrite(from, join(dir, 'b.txt'), {
+      noHardLinks: true,
+      renameNoReplace: async () => ({ code: 3, stderr: '' })
+    }).catch((err) => {
+      error = err
+    })
+    assert.equal(
+      (error as Error)?.message,
+      t('worker.error.renameFailed', { name: 'a.txt', reason: t('worker.error.toolExited', { tool: 'mv', code: '3' }) })
+    )
+    assert.deepEqual(await readdir(dir), ['a.txt'], 'nothing was moved')
+  })
+})
+
 test('local rename moves a folder with its content and leaves no placeholder', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'src')

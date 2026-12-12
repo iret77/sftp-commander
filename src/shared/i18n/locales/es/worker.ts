@@ -79,6 +79,7 @@ export default {
   'worker.error.renameSourceReplaced':
     '"{name}" ya existe y otro programa volvió a crear "{source}" mientras tanto. No se reemplazó nada; el archivo que renombraste se conserva como "{kept}".',
   'worker.error.renameFailed': 'No se pudo renombrar "{name}": {reason}',
+  'worker.error.toolExited': '{tool} terminó con el estado {code}.',
   'worker.error.renameNotRestored':
     '"{source}" no se pudo renombrar a "{name}" ni volver a dejar con su nombre anterior. No se borró nada; el archivo se conserva como "{kept}".',
   'worker.error.renameRefusedLeftStaged':

@@ -79,6 +79,7 @@ export default {
   'worker.error.renameSourceReplaced':
     '„{name}“ existiert bereits, und ein anderes Programm hat „{source}“ inzwischen neu angelegt. Nichts wurde ersetzt; die umbenannte Datei liegt jetzt unter „{kept}“.',
   'worker.error.renameFailed': '„{name}“ konnte nicht umbenannt werden: {reason}',
+  'worker.error.toolExited': '{tool} wurde mit Status {code} beendet.',
   'worker.error.renameNotRestored':
     '„{source}“ konnte nicht in „{name}“ umbenannt und auch nicht unter den alten Namen zurückgelegt werden. Nichts wurde gelöscht; die Datei liegt unter „{kept}“.',
   'worker.error.renameRefusedLeftStaged':

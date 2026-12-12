@@ -450,7 +450,7 @@ async function renameCheckThenAct(
     throw new Error(
       t('worker.error.renameFailed', {
         name: basename(oldPath),
-        reason: result.stderr.trim() || `mv exited with ${result.code}`
+        reason: result.stderr.trim() || t('worker.error.toolExited', { tool: 'mv', code: String(result.code) })
       })
     )
   }

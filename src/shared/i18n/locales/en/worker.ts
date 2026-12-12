@@ -84,6 +84,7 @@ export default {
   'worker.error.renameSourceReplaced':
     '"{name}" already exists, and another program created "{source}" again meanwhile. Nothing was replaced; the file you renamed is kept as "{kept}".',
   'worker.error.renameFailed': 'Could not rename "{name}": {reason}',
+  'worker.error.toolExited': '{tool} ended with status {code}.',
   'worker.error.renameNotRestored':
     '"{source}" could not be renamed to "{name}", and it could not be put back under its old name either. Nothing was deleted; the file is kept as "{kept}".',
   'worker.error.renameRefusedLeftStaged':
