@@ -4,6 +4,7 @@
 
 ### Changed
 - New catalog description and a "Why SFTP Commander" section in the README, so the plugin is told apart from SFTP Bridge.
+- The README is now available in all four languages of the plugin: English, Deutsch, Español and Português (Brasil).
 - Continuous integration: every pull request runs the typecheck, the build (the committed bundles must match the sources), the manifest validation and the full test suite with the Orca CLI, plus the workflow linter.
 
 ## 0.5.2
