@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { shellQuotePosix } from '../shared/file-utils.ts'
+import { t } from '../shared/i18n/index.ts'
 import type { ClaimPath, CommandOptions, CommandOutcome, RunningCommand } from './running-command.ts'
 
 /** One remote command on its own exec channel. */
@@ -76,8 +77,10 @@ export function buildRemoteKillScript(pid: number, tempPaths: string[] = [], cla
  * Separates the PID line a remote command prints first (`<marker><pid>`) from the command's real
  * output. Text is held back until the PID line is complete, so the marker never reaches the output,
  * also when it arrives split across chunks. Output a login script prints before it (a noisy
- * ~/.bashrc) is passed on as normal output; without a PID line within the first `limit` characters
- * the held-back text is passed on and the PID stays unknown.
+ * ~/.bashrc), even without a trailing newline, is passed on as normal output: the marker is found
+ * anywhere, not only at the start of a line (it is random, so it cannot occur by chance). Without a
+ * PID line within the first `limit` characters the held-back text is passed on and the PID stays
+ * unknown.
  */
 export class PidLineStripper {
   /** The command shell's PID, once the PID line was seen. */
@@ -95,8 +98,7 @@ export class PidLineStripper {
   push(text: string): string {
     if (this.done) return text
     this.head += text
-    let at = this.head.startsWith(this.marker) ? 0 : this.head.indexOf(`\n${this.marker}`)
-    if (at > 0) at += 1
+    const at = this.head.indexOf(this.marker)
     const nl = at === -1 ? -1 : this.head.indexOf('\n', at)
     if (nl === -1) {
       if (this.head.length > this.limit) return this.flush()
@@ -130,6 +132,9 @@ export interface RemoteCommandOptions extends CommandOptions {
 
 /** The line the client sends to let a wrapped command start (see `startRemoteCommand`). */
 const GO_LINE = 'go'
+
+/** How long a wrapped command may take to print its PID line after its channel opened. */
+const HANDSHAKE_LIMIT_MS = 30_000
 
 /**
  * Wraps `command` so that it is cancellable: the wrapper prints its shell's PID (`$$`) behind
@@ -199,11 +204,20 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   const onStdout = (chunk: Buffer): void => {
     const wasDone = pidLine.done
     const text = pidLine.push(stdoutDecoder.write(chunk))
-    // The PID line was read (or given up on after `limit` characters without one, as before: the
-    // command then runs without a known PID). Unless the job was cancelled meanwhile, let it start.
-    if (!wasDone && pidLine.done && !withheld && !ended && channel) {
-      released = true
-      channel.endInput(`${GO_LINE}\n`)
+    if (!wasDone && pidLine.done) {
+      if (pidLine.pid !== null) {
+        // The PID is known, so the command can be stopped: unless the job was cancelled
+        // meanwhile, let it start.
+        if (!withheld && !ended && channel) {
+          clearTimeout(handshakeTimer)
+          released = true
+          channel.endInput(`${GO_LINE}\n`)
+        }
+      } else {
+        // No PID line within `limit` characters: a command that could not be stopped is never
+        // started. Closing the channel ends the wrapper before it runs the command.
+        failHandshake()
+      }
     }
     appendStdout(text)
   }
@@ -217,9 +231,21 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
     }
   }
 
+  // A wrapper that never prints its PID line (a broken login shell, a server that swallows it)
+  // would leave the job waiting for ever: after HANDSHAKE_LIMIT_MS it is ended without starting.
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+  const failHandshake = (): void => {
+    clearTimeout(handshakeTimer)
+    if (released || withheld || ended) return
+    withheld = true
+    stderr += t('worker.ssh.commandHandshakeFailed')
+    channel?.close()
+  }
+
   const finish = (code: number | null): void => {
     if (ended) return
     ended = true
+    clearTimeout(handshakeTimer)
     appendStdout(pidLine.flush())
     resolveClosed(code)
   }
@@ -237,6 +263,7 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
       ch.onStdout(onStdout)
       ch.onStderr(onStderr)
       ch.onClose(finish)
+      handshakeTimer = setTimeout(failHandshake, HANDSHAKE_LIMIT_MS)
     },
     (err: unknown) => {
       stderr += err instanceof Error ? err.message : String(err)

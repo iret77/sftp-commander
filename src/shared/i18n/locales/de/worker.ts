@@ -103,6 +103,7 @@ export default {
   'worker.ssh.spawnFailed': 'OpenSSH konnte nicht gestartet werden: {message}',
   'worker.ssh.closedWithCode': 'SSH-Verbindung beendet (Code {code}).',
   'worker.ssh.unknownCode': 'unbekannt',
+  'worker.ssh.commandHandshakeFailed': 'Der Remote-Befehl wurde nicht gestartet: Der Server hat ihn nie bestätigt (keine Prozess-ID). Es wurde nichts ausgeführt.',
   'worker.ssh.commandFailed': 'Fehler beim Ausführen des Remote-Befehls.',
   'worker.ssh.passwordMissing': 'Kein Passwort für „{name}“ hinterlegt. Bearbeite den Host und speichere das Passwort.',
   'worker.ssh.closedBeforeReady': 'Die SSH-Verbindung wurde beendet, bevor sie bereit war.',

@@ -104,6 +104,7 @@ export default {
   'worker.ssh.spawnFailed': 'No se pudo iniciar OpenSSH: {message}',
   'worker.ssh.closedWithCode': 'Conexión SSH cerrada (código {code}).',
   'worker.ssh.unknownCode': 'desconocido',
+  'worker.ssh.commandHandshakeFailed': 'El comando remoto no se inició: el servidor nunca lo confirmó (sin ID de proceso). No se ejecutó nada.',
   'worker.ssh.commandFailed': 'Error al ejecutar el comando remoto.',
   'worker.ssh.passwordMissing': 'No hay contraseña configurada para "{name}". Edita el host y guarda la contraseña.',
   'worker.ssh.closedBeforeReady': 'La conexión SSH se cerró antes de estar lista.',

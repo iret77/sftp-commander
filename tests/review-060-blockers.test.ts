@@ -1,0 +1,123 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { t } from '../src/shared/i18n/index.ts'
+import { hasNoReplaceRename, renameLocalNoOverwrite } from '../src/worker/local-fs.ts'
+import { type ExecChannel, PidLineStripper, startRemoteCommand } from '../src/worker/remote-exec.ts'
+
+/** A channel the test drives: what it printed, whether the go line was sent, and its close. */
+function fakeChannel() {
+  let out: (b: Buffer) => void = () => undefined
+  let close: (code: number | null) => void = () => undefined
+  const state = { input: null as string | null, closed: false }
+  const ch: ExecChannel = {
+    onStdout: (cb) => (out = cb),
+    onStderr: () => undefined,
+    onClose: (cb) => (close = cb),
+    endInput: (text) => (state.input = text),
+    close: () => {
+      if (state.closed) return
+      state.closed = true
+      close(null)
+    }
+  }
+  return { ch, state, print: (text: string) => out(Buffer.from(text)), exit: (code: number) => close(code) }
+}
+
+test('PidLineStripper: a login banner without a trailing newline does not hide the PID line', () => {
+  const marker = '0123456789abcdef PID '
+  const stripper = new PidLineStripper(marker)
+  const out = stripper.push(`Welcome to the server${marker}4242\nresult\n`)
+  assert.equal(stripper.pid, 4242)
+  assert.equal(out, 'Welcome to the serverresult\n')
+})
+
+test('startRemoteCommand: the command starts after a banner without newline, and never without a PID', async () => {
+  // Banner glued to the PID line: the go line is sent.
+  {
+    const { ch, state, print, exit } = fakeChannel()
+    let wrapped = ''
+    const run = startRemoteCommand(async (cmd) => ((wrapped = cmd), ch), 'true')
+    await new Promise((r) => setTimeout(r, 0))
+    const marker = /printf '%s%s\\n' '([^']+)'/.exec(wrapped)?.[1] ?? ''
+    assert.ok(marker, 'the wrapper prints a marker')
+    print(`Last login: today${marker}31337\n`)
+    assert.equal(state.input, 'go\n', 'released once the PID is known')
+    exit(0)
+    assert.equal((await run.outcome).code, 0)
+  }
+  // Only output, no PID line within the limit: never released, the job ends with a clear error.
+  {
+    const { ch, state, print } = fakeChannel()
+    const run = startRemoteCommand(async () => ch, 'true')
+    await new Promise((r) => setTimeout(r, 0))
+    print('x'.repeat(70 * 1024))
+    assert.equal(state.input, null, 'a command whose PID is unknown is never started')
+    assert.equal(state.closed, true)
+    const outcome = await run.outcome
+    assert.ok(outcome.stderr.includes(t('worker.ssh.commandHandshakeFailed')), outcome.stderr)
+  }
+})
+
+test('startRemoteCommand: a wrapper that never prints its PID line ends the job instead of hanging', async () => {
+  const { mock } = await import('node:test')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { ch, state } = fakeChannel()
+    const run = startRemoteCommand(async () => ch, 'true')
+    await Promise.resolve()
+    await Promise.resolve()
+    mock.timers.tick(31_000)
+    const outcome = await run.outcome
+    assert.equal(state.input, null)
+    assert.equal(state.closed, true)
+    assert.ok(outcome.stderr.includes(t('worker.ssh.commandHandshakeFailed')), outcome.stderr)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('local no-replace rename: a vanished source and a foreign file under the new name are no success', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-noreplace-'))
+  try {
+    const src = join(dir, 'a.txt')
+    const dst = join(dir, 'b.txt')
+    await writeFile(src, 'mine')
+    await assert.rejects(
+      () =>
+        renameLocalNoOverwrite(src, dst, {
+          noHardLinks: true,
+          // The helper fails; meanwhile the source vanished and another process created the new name.
+          renameNoReplace: async () => {
+            await rm(src)
+            await writeFile(dst, 'foreign')
+            return { code: 1, stderr: 'mv: cannot stat' }
+          }
+        }),
+      (err: unknown) => err instanceof Error
+    )
+    assert.equal(await readFile(dst, 'utf8'), 'foreign', 'the foreign file is untouched')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('local no-replace rename: an mv without --no-copy is never used (it copies and deletes on EXDEV)', async () => {
+  const bin = await mkdtemp(join(tmpdir(), 'sftpc-fake-mv-'))
+  const saved = process.env.PATH
+  try {
+    await mkdir(bin, { recursive: true })
+    const fake = join(bin, 'mv')
+    await writeFile(
+      fake,
+      '#!/bin/sh\ncase "$1" in --version) echo "mv (GNU coreutils) 9.0";; --help) echo "  -n, --no-clobber";; esac\n'
+    )
+    await chmod(fake, 0o755)
+    process.env.PATH = `${bin}:${saved}`
+    assert.equal(await hasNoReplaceRename(), false, 'coreutils 9.0 without --no-copy')
+  } finally {
+    process.env.PATH = saved
+    await rm(bin, { recursive: true, force: true })
+  }
+})

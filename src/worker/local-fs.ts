@@ -189,6 +189,15 @@ function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
 }
 
+/**
+ * `sameEntry` plus birth and modification time: an inode number freed by a deleted file is often
+ * handed to the next file created, so device and inode alone cannot tell a renamed file from a new
+ * one. A rename keeps both times.
+ */
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return sameEntry(a, b) && a.birthtimeNs === b.birthtimeNs && a.mtimeNs === b.mtimeNs
+}
+
 /** A short hidden name next to `path` (independent of its name, so a long name never gets too long). */
 function shortTempName(path: string): string {
   return join(dirname(path), `.sftpc-${randomBytes(6).toString('hex')}`)
@@ -389,30 +398,40 @@ const MIN_GNU_MV_NOREPLACE: [number, number] = [8, 30]
 let noReplaceSupport: Promise<boolean> | undefined
 
 /**
- * Whether `mv -n -T` here renames with renameat2(RENAME_NOREPLACE): Linux with GNU coreutils >= 8.30
- * (mv.c and copy.c call gnulib's renameatu with RENAME_NOREPLACE). Where the file system lacks the flag,
- * renameatu itself falls back to check-then-rename, the same window as 0.5.1. Checked once per process.
+ * Whether `mv -n -T --no-copy` here renames with renameat2(RENAME_NOREPLACE): Linux with GNU coreutils
+ * >= 8.30 (mv.c and copy.c call gnulib's renameatu with RENAME_NOREPLACE) whose mv also has
+ * `--no-copy`. Without `--no-copy`, mv answers EXDEV (another file system, or a lower OverlayFS layer)
+ * by copying and then deleting the source, which can lose what is written meanwhile; such an mv is not
+ * used. Where the file system lacks the flag, renameatu itself falls back to check-then-rename, the
+ * same window as 0.5.1. Checked once per process.
  */
 export function hasNoReplaceRename(): Promise<boolean> {
   if (process.platform !== 'linux') return Promise.resolve(false)
+  const env = { ...process.env, LC_ALL: 'C' }
   noReplaceSupport ??= new Promise((done) => {
-    execFile('mv', ['--version'], { env: { ...process.env, LC_ALL: 'C' }, timeout: 10_000 }, (err, stdout) => {
+    execFile('mv', ['--version'], { env, timeout: 10_000 }, (err, stdout) => {
       const match = !err && /\(GNU coreutils\) (\d+)\.(\d+)/.exec(String(stdout).split('\n')[0] ?? '')
       if (!match) return done(false)
       const [major, minor] = [Number(match[1]), Number(match[2])]
       const [minMajor, minMinor] = MIN_GNU_MV_NOREPLACE
-      done(major > minMajor || (major === minMajor && minor >= minMinor))
+      if (!(major > minMajor || (major === minMajor && minor >= minMinor))) return done(false)
+      execFile('mv', ['--help'], { env, timeout: 10_000 }, (helpErr, help) =>
+        done(!helpErr && /(^|\s)--no-copy\b/m.test(String(help)))
+      )
     })
   })
   return noReplaceSupport
 }
 
-/** `mv -n -T`: renames only if `newPath` is free, never into a folder there (see hasNoReplaceRename). */
+/**
+ * `mv -n -T --no-copy`: renames only if `newPath` is free, never into a folder there, and never by
+ * copying (see hasNoReplaceRename).
+ */
 export function mvNoReplace(oldPath: string, newPath: string): Promise<NoReplaceResult> {
   return new Promise((done) => {
     execFile(
       'mv',
-      ['-n', '-T', '--', oldPath, newPath],
+      ['-n', '-T', '--no-copy', '--', oldPath, newPath],
       { env: { ...process.env, LC_ALL: 'C' }, timeout: 60_000 },
       (err, _stdout, stderr) => {
         const code = err ? (typeof err.code === 'number' ? err.code : null) : 0
@@ -442,11 +461,11 @@ async function renameCheckThenAct(
   if (noReplace && !existing) {
     const result = await noReplace(oldPath, newPath)
     const now = await lstatIfExists(newPath).catch(() => null)
-    const left = await lstatIfExists(oldPath).catch(() => null)
-    const sourceStayed = left !== null && sameEntry(left, source)
-    if (!sourceStayed && now !== null) return
-    if (sourceStayed && now !== null && !sameEntry(now, source)) throw new AlreadyExistsError(newPath, basename(newPath))
-    if (result.code === 0 && !sourceStayed) return
+    // Renamed only when the source itself now is the new name (a rename keeps device and inode). The
+    // exit status alone does not tell: GNU mv -n exits 0 also when it skipped a taken name, and a
+    // source that vanished while another process created the new name is no success.
+    if (now !== null && sameFile(now, source)) return
+    if (now !== null) throw new AlreadyExistsError(newPath, basename(newPath))
     throw new Error(
       t('worker.error.renameFailed', {
         name: basename(oldPath),
