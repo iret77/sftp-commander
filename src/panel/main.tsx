@@ -52,6 +52,12 @@ import { QuickHubPopover } from './components/QuickHubPopover.tsx'
 import { TransferPanel } from './components/TransferPanel.tsx'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
+import {
+  beginPaneNavigation,
+  connectListingPath,
+  createPaneNavTokens,
+  isCurrentNavigation
+} from './follow-navigation.ts'
 import { useWorkspaceFollow } from './use-workspace-follow.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
@@ -244,6 +250,8 @@ function App() {
   const remotePathsByHostRef = useRef<Record<string, string>>({})
   const lastLocalPathRef = useRef<string>('')
   const listingTokenRef = useRef(0)
+  // Per pane, the navigation that owns it (see follow-navigation.ts)
+  const navTokensRef = useRef(createPaneNavTokens())
   // Live log tail: the running tail and the latest start request
   const tailIdRef = useRef<string | null>(null)
   const tailStartSeqRef = useRef(0)
@@ -364,14 +372,17 @@ function App() {
   /**
    * Lists `targetPath` on `endpoint` into the pane. 'stale': the pane switched endpoints or started a
    * newer listing meanwhile, and the answer was dropped. `quiet` reports a failure only by the result.
+   * Every listing is a navigation of the pane (it supersedes a workspace jump still waiting there),
+   * except a `refresh` of the folder the pane already shows.
    */
   const loadPaneDirectory = useCallback(
     async (
       paneId: PaneId,
       endpoint: PaneEndpoint,
       targetPath?: string,
-      opts?: { quiet?: boolean }
+      opts?: { quiet?: boolean; refresh?: boolean }
     ): Promise<'ok' | 'failed' | 'stale'> => {
+      if (!opts?.refresh) beginPaneNavigation(navTokensRef.current, paneId)
       const token = nextListingToken()
       const before = getPane(paneId)
       if (patchPane(paneId, (p) => beginPaneListing(p, endpoint, token)) === before) return 'stale'
@@ -435,6 +446,8 @@ function App() {
         attachToPane?: PaneId
         overrideRemotePath?: string
         silent?: boolean
+        /** false: never put the host into a pane that does not show it yet (connect only). */
+        autoAttach?: boolean
       }
     ) => {
       const profile = hostsRef.current.find((h) => h.id === hostId)
@@ -443,6 +456,8 @@ function App() {
         return
       }
 
+      // Connecting into a pane is a navigation of that pane; a newer one there wins.
+      const attachNavToken = opts?.attachToPane ? beginPaneNavigation(navTokensRef.current, opts.attachToPane) : 0
       if (opts?.attachToPane) {
         const ep: PaneEndpoint = { kind: 'remote', hostId }
         patchPane(opts.attachToPane, (prev) => ({
@@ -491,18 +506,25 @@ function App() {
         // and right pane isn't currently connected to another host, attach to right pane automatically
         if (
           !opts?.attachToPane &&
+          opts?.autoAttach !== false &&
           targetPanes.size === 0 &&
           (!rightEp || (rightEp.kind === 'remote' && !isEndpointConnected(rightEp, res.hostStates)))
         ) {
           targetPanes.add('right')
+          beginPaneNavigation(navTokensRef.current, 'right')
           patchPane('right', (prev) => switchPaneEndpoint(prev, hostEp, homePath))
           void requestWorker('session.save', { rightEndpoint: hostEp, lastHostId: hostId }).catch(() => undefined)
         }
 
         for (const paneId of targetPanes) {
+          // The pane the connect was made for, unless a newer navigation there took it over meanwhile:
+          // then it is treated like any other pane that shows the host and keeps its folder.
+          const attached =
+            paneId === opts?.attachToPane && isCurrentNavigation(navTokensRef.current, paneId, attachNavToken)
           patchPane(paneId, (prev) => (sameEndpoint(prev.endpoint, hostEp) ? { ...prev, homePath, error: null } : prev))
-          if (opts?.overrideRemotePath) {
-            await loadPaneDirectory(paneId, hostEp, opts.overrideRemotePath)
+          const path = connectListingPath(paneId, getPane(paneId), hostEp, attached && opts ? opts : {})
+          if (path) {
+            await loadPaneDirectory(paneId, hostEp, path, { refresh: !attached })
           } else {
             const token = nextListingToken()
             patchPane(paneId, (prev) => beginPaneListing(prev, hostEp, token))
@@ -601,7 +623,7 @@ function App() {
       const pane = getPane(paneId)
       if (!pane.endpoint) return
       if (pane.endpoint.kind === 'remote' && !isEndpointConnected(pane.endpoint)) return
-      await loadPaneDirectory(paneId, pane.endpoint, pane.path || pane.homePath)
+      await loadPaneDirectory(paneId, pane.endpoint, pane.path || pane.homePath, { refresh: true })
     },
     [getPane, isEndpointConnected, loadPaneDirectory]
   )
@@ -1339,7 +1361,11 @@ function App() {
     getPane,
     patchPane,
     loadPaneDirectory,
-    connectHostById,
+    connectHost: async (hostId) => {
+      await connectHostById(hostId, { silent: true, autoAttach: false })
+      return hostStatesRef.current[hostId]?.state === 'connected'
+    },
+    navTokens: navTokensRef.current,
     notify,
     hostsRef,
     hostStatesRef,
