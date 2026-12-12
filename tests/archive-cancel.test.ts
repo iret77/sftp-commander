@@ -3,10 +3,17 @@ import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
 import { ArchiveJobs } from '../src/worker/archive-jobs.ts'
-import { collectLinesWithBudget, openSshExecOpener, startRemoteCommand } from '../src/worker/remote-exec.ts'
+import {
+  collectLinesWithBudget,
+  type ExecChannel,
+  type ExecOpener,
+  openSshExecOpener,
+  startRemoteCommand
+} from '../src/worker/remote-exec.ts'
 import { CancelledError, type RunningTask } from '../src/worker/running-command.ts'
 import { waitForJob } from './helpers/archive-jobs.ts'
 import { writeFakeSsh } from './helpers/exec-ssh-server.ts'
@@ -50,18 +57,19 @@ async function withFakeTools(fn: (ctx: { root: string; bin: string; pidsFile: st
 /**
  * A fake `tar`/`gzip`/`find` that writes a partial output (`tar -c?f FILE` into FILE, otherwise to
  * stdout), then waits on a long `sleep` child. With `ignoreTerm` both ignore SIGTERM, so only
- * SIGKILL stops them. With `thenRun`, it sleeps `seconds` and then runs the real tool instead.
+ * SIGKILL stops them. With `thenRun`, it waits until the file `untilFile` exists and then runs the
+ * real tool instead.
  */
 async function fakeTool(
   bin: string,
   name: string,
-  opts: { ignoreTerm?: boolean; thenRun?: string; seconds?: number; stdout?: string } = {}
+  opts: { ignoreTerm?: boolean; thenRun?: string; untilFile?: string; seconds?: number; stdout?: string } = {}
 ): Promise<void> {
   const lines = ['#!/bin/sh']
   if (opts.ignoreTerm) lines.push(`trap '' TERM`)
   lines.push(`echo $$ >> "$SFTPB_TEST_PIDS"`)
   if (opts.thenRun) {
-    lines.push(`sleep ${opts.seconds ?? 3}`, `exec ${opts.thenRun} "$@"`)
+    lines.push(`while [ ! -e '${opts.untilFile}' ]; do sleep 0.05; done`, `exec ${opts.thenRun} "$@"`)
   } else {
     lines.push(
       `case "$1" in -c*f) printf 'partial' > "$2" ;; *) printf '%b' ${JSON.stringify(opts.stdout ?? 'partial')} ;; esac`,
@@ -85,16 +93,22 @@ async function waitForFakeProcesses(pidsFile: string, count = 2): Promise<number
 const tempFiles = async (dir: string) =>
   (await readdir(dir)).filter((n) => n.startsWith('.') && (n.includes('.tmp') || n.endsWith('.part') || n.endsWith('.list')))
 
-test('local compress is a job without time limit: the request answers at once, a long run ends as done', async () => {
-  await withFakeTools(async ({ root, bin }) => {
-    // tar takes 3 s here; a large archive takes minutes. The request must not wait for it (Orca
-    // gives a panel request 30 s at most) and nothing may cut the run off.
-    await fakeTool(bin, 'tar', { thenRun: REAL_TAR, seconds: 3 })
+test('local compress is a job without time limit: the request answers at once, a run that outlives any fixed limit ends as done', async () => {
+  await withFakeTools(async ({ root, bin, pidsFile }) => {
+    // tar runs until the test releases it. Meanwhile a fake clock moves 15 minutes on, far beyond
+    // the fixed limits this used to have (Orca's 30 s request timeout, 60 s, 120 s, 180 s): a
+    // reintroduced timer-based limit fires and ends the job before tar is released.
+    const release = join(root, 'release')
+    await fakeTool(bin, 'tar', { thenRun: REAL_TAR, untilFile: release })
     await mkdir(join(root, 'docs'))
     await writeFile(join(root, 'docs', 'a.txt'), 'A')
+    const realTimeout = globalThis.setTimeout
+    const realSleep = (ms: number) => new Promise((r) => realTimeout(r, ms))
     const worker = await newWorker()
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
     try {
-      const started = Date.now()
+      // (performance.now is not faked)
+      const started = performance.now()
       const res = await worker.request('fs.compress', {
         side: 'local',
         cwd: root,
@@ -102,14 +116,47 @@ test('local compress is a job without time limit: the request answers at once, a
         archiveName: 'bundle',
         format: 'tar.gz'
       })
-      assert.ok(Date.now() - started < 1500, `fs.compress answered after ${Date.now() - started} ms`)
+      assert.ok(performance.now() - started < 1500, 'fs.compress answers at once, without waiting for tar')
       assert.equal(typeof res.jobId, 'string')
       assert.equal(res.archivePath, join(root, 'bundle.tar.gz'))
-      const state = await waitForJob(worker, res.jobId)
-      assert.deepEqual(state, { status: 'done' })
+      const [tarPid] = await (async () => {
+        for (let i = 0; i < 400 && (await readPids(pidsFile)).length === 0; i++) await realSleep(25)
+        return readPids(pidsFile)
+      })()
+      assert.ok(tarPid && isRunning(tarPid), 'tar runs')
+
+      // Like the panel: one archive.wait open at a time, a new one when it answers "running".
+      let last: Awaited<ReturnType<typeof waitForJob>> | null = null
+      let waiting = false
+      const keepWaiting = (): void => {
+        if (waiting || (last && last.status !== 'running')) return
+        waiting = true
+        void worker.request('archive.wait', { jobId: res.jobId }).then((state) => {
+          last = state
+          waiting = false
+        })
+      }
+      for (let second = 0; second < 15 * 60; second++) {
+        keepWaiting()
+        mock.timers.tick(1000)
+        await new Promise((r) => setImmediate(r))
+        await new Promise((r) => setImmediate(r))
+      }
+      await realSleep(50)
+      assert.ok(!last || (last as { status: string }).status === 'running', `the job is still running, not ${JSON.stringify(last)}`)
+      assert.ok(isRunning(tarPid), 'tar still runs after 15 fake minutes')
+
+      await writeFile(release, '')
+      for (let i = 0; i < 400 && (!last || (last as { status: string }).status === 'running'); i++) {
+        keepWaiting()
+        mock.timers.tick(1000)
+        await realSleep(25)
+      }
+      assert.deepEqual(last, { status: 'done' })
       assert.equal(execFileSync(REAL_TAR, ['-tzf', res.archivePath], { encoding: 'utf8' }).trim(), 'docs/\ndocs/a.txt')
       assert.deepEqual(await worker.request('archive.wait', { jobId: res.jobId }), { status: 'unknown' })
     } finally {
+      mock.timers.reset()
       await worker.deactivate()
     }
   })
@@ -214,7 +261,10 @@ for (const setsid of [true, false]) {
 
 test('remote: disconnecting while an archive job runs stops the remote process instead of orphaning it', async () => {
   await withFakeTools(async ({ root, bin, pidsFile }) => {
-    await fakeTool(bin, 'tar')
+    // tar ignores SIGTERM, so only the kill helper's SIGKILL stops it, and that also kills the
+    // compress shell before its own cleanup trap can run: the temp file is then removed only by
+    // the kill helper, which must still get to run although the connection is being closed.
+    await fakeTool(bin, 'tar', { ignoreTerm: true })
     await mkdir(join(root, 'docs'))
     await withRemote(true, root, async (worker, remote) => {
       const { jobId } = await worker.request('fs.compress', {
@@ -225,9 +275,16 @@ test('remote: disconnecting while an archive job runs stops the remote process i
         format: 'tar.gz'
       })
       const pids = await waitForFakeProcesses(pidsFile)
+      assert.equal((await tempFiles(root)).length, 1, 'tar writes into a temp file')
+      // disconnect answers at once; stopping the command and removing its temp file go on behind
+      // it (SIGKILL after the 5 s grace period, then rm), with the connection kept open until then.
       await worker.request('connection.disconnect', { hostId: remote.hostId })
-      await assertAllGone(pids)
-      assert.deepEqual(await tempFiles(root), [])
+      await waitUntil(() => pids.every((p) => !isRunning(p)), 15_000, 'the remote processes are killed').catch(() =>
+        assert.fail(`still running after disconnect: ${pids.filter(isRunning).join(', ')}`)
+      )
+      await waitUntil(async () => (await tempFiles(root)).length === 0, 15_000, 'the temp file is removed').catch(async () =>
+        assert.fail(`temp file left behind after disconnect: ${(await tempFiles(root)).join(', ')}`)
+      )
       assert.deepEqual(await waitForJob(worker, jobId), { status: 'cancelled' })
     })
   })
@@ -283,6 +340,131 @@ test('OpenSSH exec channels: cancel stops the remote command although closing ss
     await assertAllGone(pids)
     assert.equal((await readdir(root)).includes('y.tar.gz'), false, 'temp path removed by the kill helper')
   })
+})
+
+/** An exec channel the test drives by hand; records whether anything was attached and closing. */
+interface FakeChannel extends ExecChannel {
+  closed: boolean
+  attached: boolean
+  stdout(text: string): void
+  exit(code: number | null): void
+}
+
+function fakeChannel(): FakeChannel {
+  let stdoutCb: (chunk: Buffer) => void = () => undefined
+  let closeCb: (code: number | null) => void = () => undefined
+  const ch: FakeChannel = {
+    closed: false,
+    attached: false,
+    onStdout: (cb) => {
+      ch.attached = true
+      stdoutCb = cb
+    },
+    onStderr: () => undefined,
+    onClose: (cb) => {
+      closeCb = cb
+    },
+    close: () => {
+      ch.closed = true
+    },
+    stdout: (text) => stdoutCb(Buffer.from(text)),
+    exit: (code) => closeCb(code)
+  }
+  return ch
+}
+
+/**
+ * An opener whose channels open only when the test says so (`pending[i].open(channel)`), as a
+ * slow ssh2 channel open does.
+ */
+function heldOpener(): { open: ExecOpener; pending: Array<{ command: string; open: (ch: ExecChannel) => void }> } {
+  const pending: Array<{ command: string; open: (ch: ExecChannel) => void }> = []
+  const open: ExecOpener = (command) => new Promise((resolve) => pending.push({ command, open: resolve }))
+  return { open, pending }
+}
+
+/** Lets pending promise callbacks run (setImmediate is not faked). */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+}
+
+const MARKER_RE = /[0-9a-f]{16} PID /
+
+for (const when of ['after cancel gave up waiting for it', 'after the job ended'] as const) {
+  test(`remote exec: a channel that opens only ${when} is not adopted; its command is stopped`, async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const { open, pending } = heldOpener()
+      const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs', { tempPaths: ['/srv/x.tar.gz'] })
+      await settle()
+      assert.equal(pending.length, 1, 'the command channel is being opened')
+      const cancelled = run.cancel()
+      await settle()
+      // cancel waits (bounded) for the command's PID, which never comes: the channel is not open.
+      mock.timers.tick(30_000)
+      await settle()
+      const late = fakeChannel()
+      if (when === 'after cancel gave up waiting for it') pending[0].open(late)
+      await settle()
+      mock.timers.tick(5_000)
+      await settle()
+      const outcome = await run.outcome
+      assert.equal(outcome.cancelled, true)
+      if (when === 'after the job ended') pending[0].open(late)
+      await settle()
+
+      // The late channel's command started anyway: its PID line is read, the kill helper stops it.
+      late.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\nlate output\n`)
+      await settle()
+      assert.equal(pending.length, 2, 'a kill helper is started for the late command')
+      assert.ok(pending[1].command.includes('sftpb_p=4242'), 'the helper stops the late command')
+      assert.ok(pending[1].command.includes(`rm -f -- '/srv/x.tar.gz'`), 'and removes its temp file')
+      assert.equal(late.closed, false, 'the late channel stays open until the helper ran')
+      const helper = fakeChannel()
+      pending[1].open(helper)
+      await settle()
+      helper.exit(0)
+      await settle()
+      assert.equal(late.closed, true, 'the late channel is closed')
+      assert.equal(helper.closed, true)
+      assert.equal((await run.outcome).stdout, '', 'nothing from the late channel reaches the job')
+      await cancelled
+    } finally {
+      mock.timers.reset()
+    }
+  })
+}
+
+test('remote exec: a kill helper channel that opens after the helper gave up is closed at once', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { open, pending } = heldOpener()
+    const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs')
+    await settle()
+    const job = fakeChannel()
+    pending[0].open(job)
+    await settle()
+    job.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\n`)
+    const cancelled = run.cancel()
+    await settle()
+    assert.equal(pending.length, 2, 'cancel starts the kill helper')
+    // The helper channel does not open within the bound; cancel goes on without it.
+    mock.timers.tick(30_000)
+    await settle()
+    assert.equal(job.closed, true, 'the job channel is closed')
+    job.exit(null)
+    await settle()
+    assert.equal((await run.outcome).cancelled, true)
+    await cancelled
+
+    const lateHelper = fakeChannel()
+    pending[1].open(lateHelper)
+    await settle()
+    assert.equal(lateHelper.closed, true, 'the late helper channel is closed at once')
+    assert.equal(lateHelper.attached, false, 'and never adopted')
+  } finally {
+    mock.timers.reset()
+  }
 })
 
 /** A task that runs until `finish` or `cancel`; counts cancel calls. */

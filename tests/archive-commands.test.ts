@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+// node:test's own `test` takes options (skip); orca/testing re-exports it with a narrower type.
+import { test as nodeTest } from 'node:test'
 import { assert, test } from 'orca/testing'
 import {
   buildCompressCommand,
@@ -269,30 +271,30 @@ test('zip without unzip: python3 lists the archive and "keep" leaves existing fi
   })
 })
 
-/** Real busybox applets under their own names, as on Alpine; null when busybox is not installed. */
-async function busyboxBin(dir: string): Promise<string | null> {
-  let busybox: string
+/** The busybox binary, or null when it is not installed (the tests that need it are skipped). */
+const BUSYBOX = ((): string | null => {
   try {
-    busybox = execFileSync('/bin/sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).trim()
+    return execFileSync('/bin/sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).trim() || null
   } catch {
     return null
   }
-  if (!busybox) return null
+})()
+const needsBusybox = { skip: BUSYBOX ? false : 'busybox is not installed' }
+
+/** Real busybox applets under their own names, as on Alpine. */
+async function busyboxBin(dir: string): Promise<string> {
+  if (!BUSYBOX) throw new Error('busybox is not installed')
   const bin = join(dir, 'busybox-bin')
   await mkdir(bin)
   for (const applet of ['tar', 'xargs', 'sed', 'tr', 'grep', 'mkdir', 'rm', 'gzip']) {
-    await symlink(busybox, join(bin, applet))
+    await symlink(BUSYBOX, join(bin, applet))
   }
   return bin
 }
 
-test('keep existing with busybox tar: skips existing files silently, literal glob names, honest failure', async () => {
+nodeTest('keep existing with busybox tar: skips existing files silently, literal glob names, honest failure', needsBusybox, async () => {
   await withTempDir(async (dir) => {
     const bin = await busyboxBin(dir)
-    if (!bin) {
-      console.log('busybox not installed: busybox keep-existing test skipped')
-      return
-    }
     const work = join(dir, 'work')
     await mkdir(join(work, 'pkg'), { recursive: true })
     const archive = join(dir, 'a.tar.gz')
@@ -348,13 +350,47 @@ test('busybox keep-existing ends option parsing before the member names it passe
   )
 })
 
-test('keep existing with busybox tar: a member named like an option is extracted as a file, never run', async () => {
+test('busybox keep-existing branch: only missing members reach "tar -k", after "--", globs escaped (fake busybox tar, runs everywhere)', async () => {
+  await withTempDir(async (dir) => {
+    // A fake tar that answers like busybox tar, lists a fixed archive and records how it is run
+    // to extract; the rest of the pipeline (sed, tr, xargs) is the system's.
+    const work = join(dir, 'work')
+    await mkdir(join(work, 'pkg'), { recursive: true })
+    await writeFile(join(work, 'pkg', 'keep.txt'), 'local')
+    const members = ['./pkg/', './pkg/keep.txt', './pkg/new.txt', './pkg/a*b.txt', '--to-command=touch PWNED', 'newdir/', 'newdir/x.txt', '../evil']
+    const log = join(dir, 'tar.log')
+    const bin = join(dir, 'bin')
+    await mkdir(bin)
+    const fakeTar = [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  --version) exit 1 ;;',
+      "  --help) echo 'BusyBox v1.36.1 (2024-01-01) multi-call binary.'; exit 0 ;;",
+      `  -t*) printf '%s\\n' ${members.map((m) => `'${m}'`).join(' ')}; exit 0 ;;`,
+      'esac',
+      `{ printf 'run'; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> '${log}'`
+    ].join('\n')
+    await writeFile(join(bin, 'tar'), `${fakeTar}\n`)
+    await chmod(join(bin, 'tar'), 0o755)
+
+    const archive = join(dir, 'a.tar.gz')
+    const plan = buildExtractCommand(archive, work, false, { mode: 'keep' })
+    execFileSync('/bin/sh', ['-c', plan.command], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    assert.equal(
+      await readFile(log, 'utf8'),
+      `run [-k] [-xzf] [${archive}] [-C] [${work}] [--] [./pkg/new.txt] [./pkg/a\\*b.txt] [--to-command=touch PWNED] [newdir/]\n`,
+      'one "tar -k" run with only the members that do not exist yet, a new folder once, ".." dropped'
+    )
+    assert.deepEqual((await readdir(work)).filter((n) => n.startsWith('.')), [], 'the member list is removed')
+  })
+})
+
+nodeTest('keep existing with busybox tar: a member named like an option is extracted as a file, never run', needsBusybox, async () => {
   await withTempDir(async (dir) => {
     const bin = await busyboxBin(dir)
-    if (!bin) {
-      console.log('busybox not installed: busybox option-injection test skipped')
-      return
-    }
     // A member whose name is a busybox tar option: with FEATURE_TAR_TO_COMMAND it would pipe every
     // extracted file to `sh -c "touch PWNED"` if tar read it as an option.
     const member = '--to-command=touch PWNED'
