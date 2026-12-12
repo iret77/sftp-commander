@@ -61,10 +61,20 @@ function expandTilde(path: string): string {
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
 }
 
+/**
+ * `ssh -G` prints a file list space-separated without quotes, so a path containing a space is not
+ * delimited. A word that does not start a path (`/` or `~`) continues the previous one, which
+ * restores such paths unless a word after a space itself starts with `/` or `~`.
+ */
 function fileList(value: string | undefined): string[] {
   if (!value) return []
-  const files = value.split(/\s+/).filter((f) => f && f.toLowerCase() !== 'none')
-  return files.map(expandTilde)
+  const files: string[] = []
+  for (const word of value.split(' ')) {
+    if (!word) continue
+    if (files.length && !/^[/~]/.test(word)) files[files.length - 1] += ` ${word}`
+    else files.push(word)
+  }
+  return files.filter((f) => f.toLowerCase() !== 'none').map(expandTilde)
 }
 
 /** Parses `ssh -G` output (`keyword value` per line, keywords in lower case). */

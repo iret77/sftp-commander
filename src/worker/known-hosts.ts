@@ -244,6 +244,41 @@ export function hostKeyDecision(
   }
 }
 
+export type CombinedHostKeyDecision =
+  | { accept: true; record: boolean[] }
+  | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked'; index: number }
+
+/**
+ * The decision for a host checked under several identities: a ~/.ssh/config alias's (its files and
+ * the name `ssh <alias>` uses) and that of the address the plugin actually connects to.
+ * - A changed or revoked key under any identity refuses the host (every pin is honoured).
+ * - Otherwise a key known under at least one identity is accepted; it is recorded under the others
+ *   only where a single check would record it (never under `yes`).
+ * - A key known under none must pass every identity's own check (e.g. `UserKnownHostsFile none` for
+ *   the alias refuses it even if the address could record it).
+ * `index` names the identity whose check refused.
+ */
+export function combinedHostKeyDecision(
+  checks: ReadonlyArray<{ verdict: HostKeyVerdict; canRecord: boolean }>,
+  policy: HostKeyPolicy,
+  passwordAuth: boolean
+): CombinedHostKeyDecision {
+  const decisions = checks.map((c) => hostKeyDecision(c.verdict, policy, passwordAuth, c.canRecord))
+  const conflict = decisions.findIndex((d) => !d.accept && (d.reason === 'changed' || d.reason === 'revoked'))
+  if (conflict >= 0) {
+    const d = decisions[conflict] as Extract<HostKeyDecision, { accept: false }>
+    return { accept: false, reason: d.reason, index: conflict }
+  }
+  const record = decisions.map((d) => d.accept && d.record)
+  if (checks.some((c) => c.verdict.status === 'match')) return { accept: true, record }
+  const refused = decisions.findIndex((d) => !d.accept)
+  if (refused >= 0) {
+    const d = decisions[refused] as Extract<HostKeyDecision, { accept: false }>
+    return { accept: false, reason: d.reason, index: refused }
+  }
+  return { accept: true, record }
+}
+
 export interface HostKeyCheck {
   /** Name as looked up in known_hosts (`host`, `[host]:port`, or the `HostKeyAlias`). */
   name: string
