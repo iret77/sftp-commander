@@ -1,4 +1,4 @@
-import { mkdir, open as openLocalFile, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open as openLocalFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { isSafeEntryName, posixDirname, posixJoin } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
@@ -21,6 +21,19 @@ export interface EnqueueTransferItemInput {
   targetName?: string
   backupBeforeOverwrite?: boolean
   size?: number
+  /**
+   * Folders only: copy exactly these entries instead of everything the folder holds when the
+   * transfer starts (a folder sync copies what its preview showed, never an excluded entry).
+   */
+  entries?: PlannedFolderEntries
+}
+
+/** Entries of a folder transfer, as `/`-separated paths relative to the folder. */
+export interface PlannedFolderEntries {
+  /** Regular files to copy. */
+  files: string[]
+  /** Empty folders to create. */
+  dirs: string[]
 }
 
 interface FileTask {
@@ -37,6 +50,8 @@ interface InternalTransfer {
   /** Folder the user chose as destination; nothing of this transfer may be written outside it. */
   targetRoot: string
   backupBeforeOverwrite: boolean
+  /** The exact entries of a folder transfer; null copies the whole folder. */
+  planned: PlannedFolderEntries | null
   files: FileTask[] | null
   abortReason: 'pause' | 'cancel' | null
   speedWindow: Array<{ at: number; bytes: number }>
@@ -93,6 +108,23 @@ function joinTargetChild(side: Side, root: string, parentDir: string, name: stri
     throw new Error(t('worker.error.unsafeTargetName', { name }))
   }
   return candidate
+}
+
+/** Source path of a planned entry (`rel` is `/`-separated, relative to the folder). */
+function plannedSourcePath(item: TransferItem, rel: string): string {
+  let path = item.sourcePath
+  for (const seg of rel ? rel.split('/') : []) {
+    if (!isSafeEntryName(seg)) throw new Error(t('worker.error.unsafeTargetName', { name: seg }))
+    path = item.sourceSide === 'remote' ? posixJoin(path, seg) : join(path, seg)
+  }
+  return path
+}
+
+/** Target path of a planned entry; every segment must stay inside the transfer's target folder. */
+function plannedTargetPath(item: TransferItem, rel: string): string {
+  let path = item.targetPath
+  for (const seg of rel.split('/')) path = joinTargetChild(item.targetSide, item.targetPath, path, seg)
+  return path
 }
 
 async function readLocalRange(fd: LocalFileHandle, buf: Buffer, len: number, position: number): Promise<number> {
@@ -244,6 +276,10 @@ export class TransferManager {
         item,
         targetRoot: input.targetDir,
         backupBeforeOverwrite: Boolean(input.backupBeforeOverwrite),
+        planned:
+          input.isDirectory && input.entries
+            ? { files: [...input.entries.files], dirs: [...input.entries.dirs] }
+            : null,
         files: null,
         abortReason: null,
         speedWindow: [],
@@ -459,7 +495,7 @@ export class TransferManager {
           : null
 
       if (!entry.files) {
-        entry.files = await this.expandFileTasks(entry.item, sourceTransport, entry.targetRoot)
+        entry.files = await this.expandFileTasks(entry.item, sourceTransport, entry.targetRoot, entry.planned)
         entry.item.filesTotal = entry.files.length
         entry.item.totalBytes = entry.files.reduce((acc, f) => acc + f.size, 0)
       }
@@ -490,6 +526,14 @@ export class TransferManager {
         fileTask.completed = true
         entry.item.filesCompleted = entry.files.filter((f) => f.completed).length
         this.scheduleEmit(false)
+      }
+
+      if (!entry.abortReason && entry.planned) {
+        for (const rel of entry.planned.dirs) {
+          const dir = plannedTargetPath(entry.item, rel)
+          if (entry.item.targetSide === 'remote' && targetTransport) await targetTransport.mkdirRecursive(dir)
+          else await mkdir(dir, { recursive: true })
+        }
       }
 
       // pause()/cancel() already show their status; a resume in the meantime set it to 'queued',
@@ -549,7 +593,8 @@ export class TransferManager {
   private async expandFileTasks(
     item: TransferItem,
     sourceTransport: RemoteTransport | null,
-    targetRoot: string
+    targetRoot: string,
+    planned: PlannedFolderEntries | null = null
   ): Promise<FileTask[]> {
     // The item name comes from the panel (a listing or the rename dialog): it must be one path
     // segment that lands inside the chosen target folder before anything is created there.
@@ -578,6 +623,40 @@ export class TransferManager {
     }
 
     const tasks: FileTask[] = []
+    if (planned) {
+      // Exactly the files the plan names, with their current size; a planned file that is gone or no
+      // longer a regular file fails the transfer instead of copying something else.
+      const byDir = new Map<string, string[]>()
+      for (const rel of planned.files) {
+        const cut = rel.lastIndexOf('/')
+        const dir = cut < 0 ? '' : rel.slice(0, cut)
+        byDir.set(dir, [...(byDir.get(dir) ?? []), rel.slice(cut + 1)])
+      }
+      for (const [relDir, names] of byDir) {
+        const srcDir = plannedSourcePath(item, relDir)
+        const dstDir = relDir ? plannedTargetPath(item, relDir) : item.targetPath
+        const remoteEntries =
+          item.sourceSide === 'remote' && sourceTransport
+            ? new Map((await sourceTransport.listDir(srcDir)).entries.map((e) => [e.name, e]))
+            : null
+        for (const name of names) {
+          const src = item.sourceSide === 'remote' ? posixJoin(srcDir, name) : join(srcDir, name)
+          const dst = joinTargetChild(item.targetSide, item.targetPath, dstDir, name)
+          let size: number
+          if (remoteEntries) {
+            const e = remoteEntries.get(name)
+            if (!e || e.isDirectory || e.isSymlink) throw new Error(t('worker.error.plannedEntryChanged', { path: src }))
+            size = e.size
+          } else {
+            const st = await lstat(src).catch(() => null)
+            if (!st || !st.isFile()) throw new Error(t('worker.error.plannedEntryChanged', { path: src }))
+            size = st.size
+          }
+          tasks.push({ sourcePath: src, targetPath: dst, tempTargetPath: `${dst}${PART_SUFFIX}`, size, bytesDone: 0, completed: false })
+        }
+      }
+      return tasks
+    }
     if (item.sourceSide === 'local') {
       const walkLocal = async (localDir: string, targetDir: string) => {
         const entries = await readdir(localDir, { withFileTypes: true })

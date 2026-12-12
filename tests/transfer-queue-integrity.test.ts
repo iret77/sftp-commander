@@ -135,6 +135,9 @@ function createMemoryTransport(delayMs = 5, hostId = 'test-host'): MemoryTranspo
       await wait()
       files.delete(remotePath)
     },
+    async rmdir() {
+      throw new Error('not used by these tests')
+    },
     startCompress() {
       throw new Error('not used by these tests')
     },

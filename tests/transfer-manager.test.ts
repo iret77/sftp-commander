@@ -120,6 +120,9 @@ function createMemoryTransport(
     async unlink(remotePath) {
       files.delete(remotePath)
     },
+    async rmdir() {
+      throw new Error('not used by these tests')
+    },
     startCompress() {
       throw new Error('not used by these tests')
     },
