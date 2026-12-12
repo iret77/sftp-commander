@@ -76,7 +76,7 @@ export function AgentHandoffDialog({
         setInfo(res)
         setAgent(res.defaultAgent)
         setWorkspaceId(res.focusedWorkspaceId ?? res.workspaces[0]?.id ?? '')
-        setPrompt(t('handoff.dialog.defaultPrompt', { path: res.path, host: res.hostLabel }))
+        setPrompt(res.defaultPrompt)
       })
       .catch((err) => alive && setError(errorText(err)))
     return () => {
