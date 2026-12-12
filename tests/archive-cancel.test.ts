@@ -1,7 +1,8 @@
 import './helpers/isolated-home.ts'
-import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process'
+import childProcess, { type ChildProcessWithoutNullStreams, execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
@@ -94,30 +95,69 @@ async function waitForFakeProcesses(pidsFile: string, count = 2): Promise<number
 const tempFiles = async (dir: string) =>
   (await readdir(dir)).filter((n) => n.startsWith('.') && (n.includes('.tmp') || n.endsWith('.part') || n.endsWith('.list')))
 
+/**
+ * Records every process the code under test starts through `spawn`/`execFile` (the worker bundle
+ * imports them from node:child_process, so the builtin's ESM exports are synced to the spies).
+ */
+function recordLaunches(): { launches: Array<{ file: string; options: Record<string, unknown> }>; restore: () => void } {
+  const launches: Array<{ file: string; options: Record<string, unknown> }> = []
+  const record = (args: unknown[]): void => {
+    const options = args.slice(1).find((a): a is Record<string, unknown> => !!a && typeof a === 'object' && !Array.isArray(a))
+    launches.push({ file: String(args[0]), options: options ?? {} })
+  }
+  const spies = (['spawn', 'execFile'] as const).map((name) => {
+    const original = childProcess[name] as (...args: unknown[]) => unknown
+    return mock.method(childProcess, name, function (this: unknown, ...args: unknown[]) {
+      record(args)
+      return original.apply(this, args)
+    })
+  })
+  syncBuiltinESMExports()
+  return {
+    launches,
+    restore: () => {
+      for (const spy of spies) spy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+}
+
 test('local compress is a job without time limit: the request answers at once, a run that outlives any fixed limit ends as done', async () => {
   await withFakeTools(async ({ root, bin, pidsFile }) => {
     // tar runs until the test releases it. Meanwhile a fake clock moves 15 minutes on, far beyond
     // the fixed limits this used to have (Orca's 30 s request timeout, 60 s, 120 s, 180 s): a
-    // reintroduced timer-based limit fires and ends the job before tar is released.
+    // reintroduced timer-based limit fires and ends the job before tar is released. Node's own
+    // child-process `timeout` option does not use the faked timers, so the processes the job starts
+    // are also checked for it where they are launched.
     const release = join(root, 'release')
     await fakeTool(bin, 'tar', { thenRun: REAL_TAR, untilFile: release })
     await mkdir(join(root, 'docs'))
     await writeFile(join(root, 'docs', 'a.txt'), 'A')
     const realTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
     const realSleep = (ms: number) => new Promise((r) => realTimeout(r, ms))
     const worker = await newWorker()
+    const spawned = recordLaunches()
     mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
     try {
-      // (performance.now is not faked)
-      const started = performance.now()
-      const res = await worker.request('fs.compress', {
-        side: 'local',
-        cwd: root,
-        names: ['docs'],
-        archiveName: 'bundle',
-        format: 'tar.gz'
-      })
-      assert.ok(performance.now() - started < 1500, 'fs.compress answers at once, without waiting for tar')
+      // tar cannot end before the test releases it: a request that waited for tar would never
+      // answer, so a real-time watchdog fails the test instead of letting it hang.
+      let watchdog: ReturnType<typeof setTimeout> | undefined
+      const res = await Promise.race([
+        worker.request('fs.compress', {
+          side: 'local',
+          cwd: root,
+          names: ['docs'],
+          archiveName: 'bundle',
+          format: 'tar.gz'
+        }),
+        new Promise<never>((_, reject) => {
+          watchdog = realTimeout(
+            () => reject(new Error('fs.compress did not answer while tar was still running: it waits for the archiver')),
+            20_000
+          )
+        })
+      ]).finally(() => realClearTimeout(watchdog))
       assert.equal(typeof res.jobId, 'string')
       assert.equal(res.archivePath, join(root, 'bundle.tar.gz'))
       const [tarPid] = await (async () => {
@@ -125,6 +165,11 @@ test('local compress is a job without time limit: the request answers at once, a
         return readPids(pidsFile)
       })()
       assert.ok(tarPid && isRunning(tarPid), 'tar runs')
+      const shells = spawned.launches.filter((l) => l.file === '/bin/sh')
+      assert.equal(shells.length, 1, 'the job started its shell through child_process')
+      for (const l of spawned.launches) {
+        assert.ok(!l.options.timeout, `${l.file} is started without a child-process timeout (${String(l.options.timeout)})`)
+      }
 
       // Like the panel: one archive.wait open at a time, a new one when it answers "running".
       let last: Awaited<ReturnType<typeof waitForJob>> | null = null
@@ -157,7 +202,10 @@ test('local compress is a job without time limit: the request answers at once, a
       assert.equal(execFileSync(REAL_TAR, ['-tzf', res.archivePath], { encoding: 'utf8' }).trim(), 'docs/\ndocs/a.txt')
       assert.deepEqual(await worker.request('archive.wait', { jobId: res.jobId }), { status: 'unknown' })
     } finally {
+      // Release tar also when an assertion failed, so nothing waits for it.
+      await writeFile(release, '').catch(() => undefined)
       mock.timers.reset()
+      spawned.restore()
       await worker.deactivate()
     }
   })
