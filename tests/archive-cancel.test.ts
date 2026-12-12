@@ -3,10 +3,17 @@ import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
 import { ArchiveJobs } from '../src/worker/archive-jobs.ts'
-import { collectLinesWithBudget, openSshExecOpener, startRemoteCommand } from '../src/worker/remote-exec.ts'
+import {
+  collectLinesWithBudget,
+  type ExecChannel,
+  type ExecOpener,
+  openSshExecOpener,
+  startRemoteCommand
+} from '../src/worker/remote-exec.ts'
 import { CancelledError, type RunningTask } from '../src/worker/running-command.ts'
 import { waitForJob } from './helpers/archive-jobs.ts'
 import { writeFakeSsh } from './helpers/exec-ssh-server.ts'
@@ -283,6 +290,131 @@ test('OpenSSH exec channels: cancel stops the remote command although closing ss
     await assertAllGone(pids)
     assert.equal((await readdir(root)).includes('y.tar.gz'), false, 'temp path removed by the kill helper')
   })
+})
+
+/** An exec channel the test drives by hand; records whether anything was attached and closing. */
+interface FakeChannel extends ExecChannel {
+  closed: boolean
+  attached: boolean
+  stdout(text: string): void
+  exit(code: number | null): void
+}
+
+function fakeChannel(): FakeChannel {
+  let stdoutCb: (chunk: Buffer) => void = () => undefined
+  let closeCb: (code: number | null) => void = () => undefined
+  const ch: FakeChannel = {
+    closed: false,
+    attached: false,
+    onStdout: (cb) => {
+      ch.attached = true
+      stdoutCb = cb
+    },
+    onStderr: () => undefined,
+    onClose: (cb) => {
+      closeCb = cb
+    },
+    close: () => {
+      ch.closed = true
+    },
+    stdout: (text) => stdoutCb(Buffer.from(text)),
+    exit: (code) => closeCb(code)
+  }
+  return ch
+}
+
+/**
+ * An opener whose channels open only when the test says so (`pending[i].open(channel)`), as a
+ * slow ssh2 channel open does.
+ */
+function heldOpener(): { open: ExecOpener; pending: Array<{ command: string; open: (ch: ExecChannel) => void }> } {
+  const pending: Array<{ command: string; open: (ch: ExecChannel) => void }> = []
+  const open: ExecOpener = (command) => new Promise((resolve) => pending.push({ command, open: resolve }))
+  return { open, pending }
+}
+
+/** Lets pending promise callbacks run (setImmediate is not faked). */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+}
+
+const MARKER_RE = /[0-9a-f]{16} PID /
+
+for (const when of ['after cancel gave up waiting for it', 'after the job ended'] as const) {
+  test(`remote exec: a channel that opens only ${when} is not adopted; its command is stopped`, async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const { open, pending } = heldOpener()
+      const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs', { tempPaths: ['/srv/x.tar.gz'] })
+      await settle()
+      assert.equal(pending.length, 1, 'the command channel is being opened')
+      const cancelled = run.cancel()
+      await settle()
+      // cancel waits (bounded) for the command's PID, which never comes: the channel is not open.
+      mock.timers.tick(30_000)
+      await settle()
+      const late = fakeChannel()
+      if (when === 'after cancel gave up waiting for it') pending[0].open(late)
+      await settle()
+      mock.timers.tick(5_000)
+      await settle()
+      const outcome = await run.outcome
+      assert.equal(outcome.cancelled, true)
+      if (when === 'after the job ended') pending[0].open(late)
+      await settle()
+
+      // The late channel's command started anyway: its PID line is read, the kill helper stops it.
+      late.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\nlate output\n`)
+      await settle()
+      assert.equal(pending.length, 2, 'a kill helper is started for the late command')
+      assert.ok(pending[1].command.includes('sftpb_p=4242'), 'the helper stops the late command')
+      assert.ok(pending[1].command.includes(`rm -f -- '/srv/x.tar.gz'`), 'and removes its temp file')
+      assert.equal(late.closed, false, 'the late channel stays open until the helper ran')
+      const helper = fakeChannel()
+      pending[1].open(helper)
+      await settle()
+      helper.exit(0)
+      await settle()
+      assert.equal(late.closed, true, 'the late channel is closed')
+      assert.equal(helper.closed, true)
+      assert.equal((await run.outcome).stdout, '', 'nothing from the late channel reaches the job')
+      await cancelled
+    } finally {
+      mock.timers.reset()
+    }
+  })
+}
+
+test('remote exec: a kill helper channel that opens after the helper gave up is closed at once', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { open, pending } = heldOpener()
+    const run = startRemoteCommand(open, 'tar -czf /srv/x.tar.gz docs')
+    await settle()
+    const job = fakeChannel()
+    pending[0].open(job)
+    await settle()
+    job.stdout(`${MARKER_RE.exec(pending[0].command)?.[0]}4242\n`)
+    const cancelled = run.cancel()
+    await settle()
+    assert.equal(pending.length, 2, 'cancel starts the kill helper')
+    // The helper channel does not open within the bound; cancel goes on without it.
+    mock.timers.tick(30_000)
+    await settle()
+    assert.equal(job.closed, true, 'the job channel is closed')
+    job.exit(null)
+    await settle()
+    assert.equal((await run.outcome).cancelled, true)
+    await cancelled
+
+    const lateHelper = fakeChannel()
+    pending[1].open(lateHelper)
+    await settle()
+    assert.equal(lateHelper.closed, true, 'the late helper channel is closed at once')
+    assert.equal(lateHelper.attached, false, 'and never adopted')
+  } finally {
+    mock.timers.reset()
+  }
 })
 
 /** A task that runs until `finish` or `cancel`; counts cancel calls. */
