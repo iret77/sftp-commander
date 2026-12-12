@@ -1,7 +1,22 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import type { Stats } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import type { BigIntStats, Stats } from 'node:fs'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import {
@@ -147,18 +162,143 @@ export async function createFileLocal(parentPath: string, name: string, content 
   return target
 }
 
+/** Test seam for the no-overwrite rename; production callers never pass it. */
+export interface RenameNoOverwriteHooks {
+  /** Runs after the source was inspected and right before the target name is claimed. */
+  beforeClaim?: () => Promise<void>
+  /** Behaves as on a file system without hard links, so the placeholder path runs. */
+  noHardLinks?: boolean
+}
+
+/** `link()` errors that mean "no hard link possible here", not "the rename would fail too". */
+const HARD_LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK', 'EINVAL'])
+
+/** Errors a rename returns when its target is taken (a non-empty folder, or a file vs. folder clash). */
+const TARGET_TAKEN = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'])
+
+function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.ino !== 0n
+}
+
 /**
  * Renames without replacing an existing entry (fs.rename would replace it silently). A target that
  * is the source itself (a case-only rename on a case-insensitive file system, or a hard link) is allowed.
+ *
+ * Node exposes no `renameat2(RENAME_NOREPLACE)`, so the target name is claimed with an operation the
+ * OS refuses atomically when the name is taken, and a lost race surfaces as AlreadyExistsError:
+ * - file (and, on Linux, symlink): `link()` to the new name, then `unlink()` of the old one. Atomic.
+ *   `link()` does not follow a symlink on Linux; other systems may, so a symlink takes the next path.
+ * - file where hard links are unavailable (FAT, some network or FUSE mounts, protected_hardlinks),
+ *   and symlinks outside Linux: an exclusive (O_EXCL) empty placeholder, then `rename()` over it.
+ * - folder: an exclusive `mkdir()` placeholder, then `rename()`, which replaces only an empty folder.
+ * - folder on Windows: plain `rename()` after a check (see `renameWindowsFolder`).
  */
-export async function renameLocalNoOverwrite(oldPath: string, newPath: string): Promise<void> {
-  const existing = await lstatIfExists(newPath)
-  if (existing) {
-    const source = await lstat(oldPath, { bigint: true })
-    const sameEntry = source.dev === existing.dev && source.ino === existing.ino && source.ino !== 0n
-    if (!sameEntry) throw new AlreadyExistsError(newPath, basename(newPath))
+export async function renameLocalNoOverwrite(
+  oldPath: string,
+  newPath: string,
+  hooks: RenameNoOverwriteHooks = {}
+): Promise<void> {
+  const source = await lstat(oldPath, { bigint: true })
+  await hooks.beforeClaim?.()
+  if (source.isDirectory()) {
+    if (process.platform === 'win32') return renameWindowsFolder(oldPath, newPath, source)
+    return renameFolderOverPlaceholder(oldPath, newPath, source)
   }
+  const hardLinkSafe = !source.isSymbolicLink() || process.platform === 'linux'
+  if (hardLinkSafe && !hooks.noHardLinks) {
+    try {
+      await link(oldPath, newPath)
+    } catch (err) {
+      const code = errorCode(err)
+      if (code === 'EEXIST') return renameOntoExisting(oldPath, newPath, source)
+      if (!code || !HARD_LINK_UNSUPPORTED.has(code)) throw err
+      return renameFileOverPlaceholder(oldPath, newPath, source)
+    }
+    // Both names point to the file now; a crash here leaves two names, never a lost file.
+    try {
+      await unlink(oldPath)
+    } catch (err) {
+      await unlink(newPath).catch(() => undefined)
+      throw err
+    }
+    return
+  }
+  return renameFileOverPlaceholder(oldPath, newPath, source)
+}
+
+/** The target name exists: allowed only when it is the source itself, else a conflict. */
+async function renameOntoExisting(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
+  const existing = await lstatIfExists(newPath)
+  if (!existing || !sameEntry(source, existing)) throw new AlreadyExistsError(newPath, basename(newPath))
   await rename(oldPath, newPath)
+}
+
+/**
+ * Claims the name with an exclusive empty file, then renames over it. Remaining window: a process
+ * that deletes this placeholder and creates its own entry under the name between the two steps has
+ * that entry replaced. No atomic primitive closes it without hard links.
+ */
+async function renameFileOverPlaceholder(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
+  let placeholder: BigIntStats
+  try {
+    const fh = await open(newPath, 'wx', 0o600)
+    try {
+      placeholder = await fh.stat({ bigint: true })
+    } finally {
+      await fh.close()
+    }
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST') return renameOntoExisting(oldPath, newPath, source)
+    throw err
+  }
+  try {
+    await rename(oldPath, newPath)
+  } catch (err) {
+    const current = await lstatIfExists(newPath).catch(() => null)
+    if (current && sameEntry(current, placeholder)) await unlink(newPath).catch(() => undefined)
+    if (TARGET_TAKEN.has(errorCode(err) ?? '')) throw new AlreadyExistsError(newPath, basename(newPath))
+    throw err
+  }
+}
+
+/**
+ * Claims the name with an exclusive empty folder, then renames the folder over it: a folder rename
+ * replaces an empty folder, but fails on a file or a non-empty folder. Remaining window: a process
+ * that removes this placeholder and creates its own empty folder under the name between the two
+ * steps has that empty folder replaced; nothing with content can be lost.
+ */
+async function renameFolderOverPlaceholder(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
+  try {
+    await mkdir(newPath)
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST') return renameOntoExisting(oldPath, newPath, source)
+    throw err
+  }
+  try {
+    await rename(oldPath, newPath)
+  } catch (err) {
+    // rmdir removes the placeholder only while it is still empty
+    await rmdir(newPath).catch(() => undefined)
+    if (TARGET_TAKEN.has(errorCode(err) ?? '')) throw new AlreadyExistsError(newPath, basename(newPath))
+    throw err
+  }
+}
+
+/**
+ * Windows: a folder rename onto an existing folder fails instead of replacing it, so the placeholder
+ * would block the rename. Remaining window (unverified on Windows): an entry created between the
+ * check and `rename()`; the OS is expected to refuse it rather than replace it.
+ */
+async function renameWindowsFolder(oldPath: string, newPath: string, source: BigIntStats): Promise<void> {
+  if (await lstatIfExists(newPath)) return renameOntoExisting(oldPath, newPath, source)
+  try {
+    await rename(oldPath, newPath)
+  } catch (err) {
+    if (TARGET_TAKEN.has(errorCode(err) ?? '') || errorCode(err) === 'EPERM') {
+      if (await lstatIfExists(newPath)) throw new AlreadyExistsError(newPath, basename(newPath))
+    }
+    throw err
+  }
 }
 
 export async function renameLocal(oldPath: string, newName: string): Promise<string> {
