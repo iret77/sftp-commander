@@ -195,7 +195,10 @@ function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
  * one. A rename keeps both times.
  */
 function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-  return sameEntry(a, b) && a.birthtimeNs === b.birthtimeNs && a.mtimeNs === b.mtimeNs
+  if (!sameEntry(a, b) || a.birthtimeNs !== b.birthtimeNs) return false
+  // A folder's modification time changes whenever an entry inside it is added or removed, which may
+  // happen while it is renamed; only a file's must match.
+  return a.isDirectory() || a.mtimeNs === b.mtimeNs
 }
 
 /** A short hidden name next to `path` (independent of its name, so a long name never gets too long). */

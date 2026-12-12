@@ -121,3 +121,59 @@ test('local no-replace rename: an mv without --no-copy is never used (it copies 
     await rm(bin, { recursive: true, force: true })
   }
 })
+
+test('startRemoteCommand: a server that never acknowledges the exec channel, or its close, cannot keep the job open', async () => {
+  const { mock } = await import('node:test')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    // The exec channel never opens.
+    const never = startRemoteCommand(() => new Promise<ExecChannel>(() => undefined), 'true')
+    mock.timers.tick(31_000)
+    const a = await never.outcome
+    assert.equal(a.code, null)
+    assert.ok(a.stderr.includes(t('worker.ssh.commandHandshakeFailed')), a.stderr)
+
+    // The channel opens, never prints a PID line, and ignores the close.
+    const { ch, state } = fakeChannel()
+    const silent: ExecChannel = { ...ch, close: () => (state.closed = true) }
+    const run = startRemoteCommand(async () => silent, 'true')
+    await Promise.resolve()
+    await Promise.resolve()
+    mock.timers.tick(31_000)
+    const b = await run.outcome
+    assert.equal(state.closed, true)
+    assert.equal(state.input, null)
+    assert.equal(b.code, null)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('startRemoteCommand: exit status 0 of a command that never got the go line is no success', async () => {
+  const { ch, exit } = fakeChannel()
+  const run = startRemoteCommand(async () => ch, 'true')
+  await new Promise((r) => setTimeout(r, 0))
+  exit(0)
+  assert.equal((await run.outcome).code, null)
+})
+
+test('local no-replace rename: a folder that gains an entry while it is renamed is still reported as renamed', async () => {
+  const { rename: fsRename } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'sftpc-dirmove-'))
+  try {
+    const src = join(dir, 'a')
+    const dst = join(dir, 'b')
+    await mkdir(src)
+    await renameLocalNoOverwrite(src, dst, {
+      noHardLinks: true,
+      renameNoReplace: async (from, to) => {
+        await fsRename(from, to)
+        await writeFile(join(to, 'arrived-meanwhile.txt'), 'x')
+        return { code: 0, stderr: '' }
+      }
+    })
+    assert.equal(await readFile(join(dst, 'arrived-meanwhile.txt'), 'utf8'), 'x')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

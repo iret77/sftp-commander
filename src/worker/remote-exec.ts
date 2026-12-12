@@ -133,7 +133,7 @@ export interface RemoteCommandOptions extends CommandOptions {
 /** The line the client sends to let a wrapped command start (see `startRemoteCommand`). */
 const GO_LINE = 'go'
 
-/** How long a wrapped command may take to print its PID line after its channel opened. */
+/** How long a wrapped command may take from opening its channel to printing its PID line. */
 const HANDSHAKE_LIMIT_MS = 30_000
 
 /**
@@ -240,16 +240,23 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
     withheld = true
     stderr += t('worker.ssh.commandHandshakeFailed')
     channel?.close()
+    // Never wait for the server here: one that does not acknowledge the close would keep the job open.
+    finish(null)
   }
 
-  const finish = (code: number | null): void => {
+  const finish = (exitCode: number | null): void => {
     if (ended) return
     ended = true
     clearTimeout(handshakeTimer)
+    // A command that never got the go line did not run: its exit status says nothing about success.
+    const code = released ? exitCode : null
     appendStdout(pidLine.flush())
     resolveClosed(code)
   }
 
+  // The deadline runs from here, so a server that never acknowledges the exec channel cannot keep the
+  // job open either.
+  handshakeTimer = setTimeout(failHandshake, HANDSHAKE_LIMIT_MS)
   void open(wrapped).then(
     (ch) => {
       if (withheld || ended) {
@@ -263,7 +270,6 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
       ch.onStdout(onStdout)
       ch.onStderr(onStderr)
       ch.onClose(finish)
-      handshakeTimer = setTimeout(failHandshake, HANDSHAKE_LIMIT_MS)
     },
     (err: unknown) => {
       stderr += err instanceof Error ? err.message : String(err)
