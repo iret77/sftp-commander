@@ -589,10 +589,16 @@ test('E2E: an Orca VPN server without username tries one login name (from its al
         await assert.rejects(() => worker.request('connection.connect', { hostId: 'orca-env:env-1' }))
       })
       const calls = await connectionCalls()
-      assert.deepEqual(calls.map(targetOf), ['bob@127.0.0.2', 'vpn-box'])
-      // The VPN IP itself is "ask", but the host is strict under its alias.
-      assert.equal(strictOption(calls[0]), 'StrictHostKeyChecking=yes')
-      assert.equal(strictOption(calls[1]), undefined)
+      // The VPN IP is reached through the alias with its HostName overridden, so the alias's host
+      // key settings (here: strict checking) apply to it as well.
+      assert.deepEqual(calls.map(targetOf), ['vpn-box', 'vpn-box'])
+      assert.ok(calls[0].includes('HostName=127.0.0.2'), 'first attempt goes to the live VPN IP')
+      assert.ok(calls[0].includes('ProxyJump=none'), 'directly, without the alias\'s jump host')
+      assert.deepEqual(calls[0].slice(calls[0].indexOf('-l'), calls[0].indexOf('-l') + 2), ['-l', 'bob'])
+      assert.ok(!calls[1].some((a) => a.startsWith('HostName=')), 'the second attempt is the plain alias')
+      const gVpn = (await fake.calls()).find((c) => c[0] === '-G' && c.includes('HostName=127.0.0.2'))
+      assert.equal(gVpn?.[gVpn.length - 1], 'vpn-box', 'the VPN attempt is evaluated under the alias (strict)')
+      assert.equal(strictOption(calls[0]), undefined, 'the alias\'s own "yes" already applies')
     })
   } finally {
     await rm(orcaDir, { recursive: true, force: true })
@@ -740,7 +746,17 @@ test('E2E ssh2: HostKeyAlias from ssh -G: the key is looked up and recorded unde
 })
 
 // ---------------------------------------------------------------- #7: host key settings of a ~/.ssh/config alias
-// The worker caches `ssh -G` per alias for its process lifetime, so each test uses its own alias.
+// Each test uses its own alias name, so `ssh -G` results never leak between tests.
+
+test('stricterHostKeyPolicy: the stricter of two settings wins, ask and unknown count as accept-new', async () => {
+  const { stricterHostKeyPolicy } = await import('../src/worker/ssh-config.ts')
+  assert.equal(stricterHostKeyPolicy('no', 'accept-new'), 'accept-new', 'an alias set to no cannot weaken its address')
+  assert.equal(stricterHostKeyPolicy('accept-new', 'no'), 'accept-new', 'an address set to no cannot weaken its alias')
+  assert.equal(stricterHostKeyPolicy('ask', 'no'), 'accept-new')
+  assert.equal(stricterHostKeyPolicy(undefined, 'no'), 'accept-new')
+  assert.equal(stricterHostKeyPolicy('no', 'yes'), 'yes')
+  assert.equal(stricterHostKeyPolicy('no', 'no'), 'no')
+})
 
 test('E2E ssh2 (#7): known_hosts files set only under the alias apply when ssh2 connects to its address; a foreign key gets no password', async () => {
   const srv = await startServer('password')
@@ -756,6 +772,8 @@ test('E2E ssh2 (#7): known_hosts files set only under the alias apply when ssh2 
       // Only the alias pins the global file and has no user file; the bare address has neither.
       await fake.setConfig('deploy-files', [
         'user tester',
+        'hostname 127.0.0.1',
+        `port ${srv.port}`,
         'stricthostkeychecking accept-new',
         'userknownhostsfile none',
         `globalknownhostsfile ${global}`
@@ -797,6 +815,7 @@ test('E2E ssh2 (#7): HostKeyAlias set only under the alias is used when ssh2 con
       await writeFile(kh, pinned)
       await fake.setConfig('deploy-alias', [
         'user tester',
+        'hostname 127.0.0.1',
         'stricthostkeychecking true',
         `userknownhostsfile ${kh}`,
         'hostkeyalias pinned'
@@ -822,20 +841,66 @@ test('E2E ssh2 (#7): HostKeyAlias set only under the alias is used when ssh2 con
   }
 })
 
-test('E2E OpenSSH (#7): a direct address gets the alias\'s known_hosts files, HostKeyAlias, HashKnownHosts and policy', async () => {
-  await withEnv({}, async (home) => {
+test('E2E ssh2 (#7): without HostKeyAlias the key is looked up under the alias\'s HostName and Port, not under the address it connects to', async () => {
+  const srv = await startServer('password')
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      // `ssh deploy-name` knows the host as [deploy.example]:2222 — with another key than the one
+      // the server at the VPN/direct address presents.
+      const foreign = `[deploy.example]:2222 ssh-ed25519 ${foreignKeyBase64()}\n`
+      await writeFile(kh, foreign)
+      const aliasConfig = (strict: string, file: string) => [
+        'user tester',
+        'hostname deploy.example',
+        'port 2222',
+        `stricthostkeychecking ${strict}`,
+        `userknownhostsfile ${file}`
+      ]
+      await fake.setConfig('deploy-name', aliasConfig('accept-new', kh))
+      await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', `userknownhostsfile ${kh}`])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy name',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-name',
+          authMethod: 'password',
+          password: srv.password
+        })
+        await assert.rejects(() => worker.request('connection.connect', { hostId: saved.host.id }), /man-in-the-middle/i)
+        assert.equal(srv.authAttempts(), 0, 'the password never reaches a key the alias\'s name does not have')
+        assert.equal(await readFile(kh, 'utf8'), foreign, 'the address is not recorded as a new host')
+
+        // The alias now points at another file that has the right key under the alias's name: it is
+        // accepted even under yes. The configuration is read anew for every connection attempt, so
+        // this edit takes effect at once (a cached evaluation would still use the old file).
+        const kh2 = join(home, 'kh', 'known_hosts.new')
+        await writeFile(kh2, `${srv.hostKeyLine('[deploy.example]:2222')}\n`)
+        await fake.setConfig('deploy-name', aliasConfig('true', kh2))
+        const res = await worker.request('connection.connect', { hostId: saved.host.id, forceReconnect: true })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp')
+      })
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alias, keyed under its HostName, without replaying file paths', async () => {
+  await withEnv({}, async () => {
     const port = await closedPort()
-    const global = join(home, 'pinned_hosts')
     await fake.setConfig('deploy-openssh', [
       'user tester',
+      'hostname deploy.example',
+      'port 2222',
       'stricthostkeychecking accept-new',
-      'userknownhostsfile none',
-      `globalknownhostsfile ${global}`,
-      'hostkeyalias pinned',
+      'userknownhostsfile /tmp/SSH Pins/known_hosts',
       'hashknownhosts yes'
     ])
-    // The bare address has weaker settings of its own, which must not apply.
-    await fake.setConfig('default', ['user tester', 'stricthostkeychecking false', 'hashknownhosts no'])
+    await fake.setConfig('default', ['user tester', 'stricthostkeychecking false'])
     await withWorker(async (worker) => {
       const saved = await worker.request('hosts.save', {
         name: 'Deploy agent',
@@ -848,19 +913,17 @@ test('E2E OpenSSH (#7): a direct address gets the alias\'s known_hosts files, Ho
       await assert.rejects(() => worker.request('connection.connect', { hostId: saved.host.id }))
     })
     const calls = await connectionCalls()
-    assert.deepEqual(calls.map(targetOf), ['deploy-openssh', 'tester@127.0.0.1'])
-    const direct = calls[1]
-    const options = direct.filter((_, i) => direct[i - 1] === '-o')
-    for (const expected of [
-      'UserKnownHostsFile=none',
-      `GlobalKnownHostsFile=${global}`,
-      'HostKeyAlias=pinned',
-      'HashKnownHosts=yes',
-      'StrictHostKeyChecking=accept-new'
-    ]) {
-      assert.ok(options.includes(expected), `direct address gets ${expected} (got ${options.join(', ')})`)
+    assert.deepEqual(calls.map(targetOf), ['deploy-openssh', 'deploy-openssh'])
+    const [alias, address] = calls
+    assert.ok(!alias.some((a) => a.startsWith('HostName=') || a.startsWith('HostKeyAlias=')), 'the alias runs as configured')
+    const options = address.filter((_, i) => address[i - 1] === '-o')
+    for (const expected of ['HostName=127.0.0.1', 'ProxyJump=none', 'ProxyCommand=none', 'HostKeyAlias=[deploy.example]:2222']) {
+      assert.ok(options.includes(expected), `the address attempt gets ${expected} (got ${options.join(', ')})`)
     }
-    assert.equal(strictOption(calls[0]), undefined, 'the alias itself keeps its own configuration')
-    assert.ok(!calls[0].some((a) => a.startsWith('HostKeyAlias=')), 'no options are added to the alias')
+    assert.ok(
+      !options.some((o) => /^(UserKnownHostsFile|GlobalKnownHostsFile|HashKnownHosts)=/.test(o)),
+      'known_hosts files are read by ssh from the alias, never re-passed (paths may contain spaces)'
+    )
+    assert.equal(strictOption(address), undefined, 'the alias\'s accept-new applies; the bare address\'s "no" does not')
   })
 })

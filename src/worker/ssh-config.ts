@@ -17,6 +17,9 @@ export type HostKeyPolicy = Exclude<StrictHostKeyChecking, 'ask'>
 
 export interface EffectiveSshConfig {
   user?: string
+  /** `HostName` after evaluation (OpenSSH prints it in lower case). */
+  hostname?: string
+  port?: number
   strictHostKeyChecking?: StrictHostKeyChecking
   /**
    * `UserKnownHostsFile` entries in order; the first one is where OpenSSH records new keys.
@@ -78,6 +81,8 @@ export function parseSshG(output: string): EffectiveSshConfig {
   }
   return {
     user: values.get('user') || undefined,
+    hostname: values.get('hostname') || undefined,
+    port: Number(values.get('port')) > 0 ? Number(values.get('port')) : undefined,
     strictHostKeyChecking: parseStrictHostKeyChecking(values.get('stricthostkeychecking')),
     userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile')) : undefined,
     globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile')) : undefined,
@@ -91,7 +96,8 @@ const SSH_G_TIMEOUT_MS = 5_000
 const cache = new Map<string, Promise<EffectiveSshConfig | null>>()
 
 /**
- * Runs `ssh -G <args> <target>` once per distinct argument list for the lifetime of the worker.
+ * Runs `ssh -G <args> <target>` once per distinct argument list until clearSshConfigCache (called
+ * at the start of every connection attempt).
  * Resolves to `null` when `ssh` is not installed or cannot evaluate the configuration; callers
  * then keep the plugin's defaults.
  */
@@ -110,6 +116,11 @@ export function resolveSshConfig(args: readonly string[], target: string): Promi
     cache.set(key, pending)
   }
   return pending
+}
+
+/** Forgets every `ssh -G` result, so the next calls read the configuration as it is now. */
+export function clearSshConfigCache(): void {
+  cache.clear()
 }
 
 /** The local account name, which OpenSSH uses when no `User` is configured. */
@@ -138,4 +149,16 @@ export function effectiveHostKeyPolicy(
   if (own === 'yes' || primary === 'yes') return 'yes'
   if (own === 'accept-new' || own === 'no') return own
   return 'accept-new'
+}
+
+const POLICY_RANK: Record<HostKeyPolicy, number> = { no: 0, 'accept-new': 1, yes: 2 }
+
+/** The stricter of two settings, each read as effectiveHostKeyPolicy does (`ask` is `accept-new`). */
+export function stricterHostKeyPolicy(
+  a: StrictHostKeyChecking | undefined,
+  b: StrictHostKeyChecking | undefined
+): HostKeyPolicy {
+  const pa = effectiveHostKeyPolicy(a)
+  const pb = effectiveHostKeyPolicy(b)
+  return POLICY_RANK[pa] >= POLICY_RANK[pb] ? pa : pb
 }
