@@ -48,6 +48,7 @@ import {
 import { QuickEditor } from './components/QuickEditor.tsx'
 import { QuickHubPopover } from './components/QuickHubPopover.tsx'
 import { TransferPanel } from './components/TransferPanel.tsx'
+import { canSyncFolders, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import {
   applyPaneListing,
   beginPaneListing,
@@ -1420,6 +1421,10 @@ function App() {
     return null
   }
 
+  // Folder sync compares the folders the two panes list
+  const leftSyncFolder = syncEndpointOf(leftPane.listedEndpoint, leftPane.path)
+  const rightSyncFolder = syncEndpointOf(rightPane.listedEndpoint, rightPane.path)
+
   const leftTitle = getEndpointTitle(leftPane.endpoint)
   const rightTitle = getEndpointTitle(rightPane.endpoint)
   const leftConnected = isEndpointConnected(leftPane.endpoint, hostStates)
@@ -1823,6 +1828,10 @@ function App() {
           </div>
 
           <div class="header-actions">
+            <SyncFolderButton
+              enabled={canSyncFolders(leftSyncFolder, rightSyncFolder)}
+              compact={viewportWidth < 640}
+            />
             {effectiveLayout === 'split' && (
               <>
                 <button
@@ -2410,6 +2419,13 @@ function App() {
           onClose={() => setModal(null)}
         />
       )}
+
+      <SyncDialogHost
+        left={leftSyncFolder}
+        right={rightSyncFolder}
+        hostName={(hostId) => hosts.find((h) => h.id === hostId)?.name || hostId}
+        notify={notify}
+      />
 
       {(archiveJobs.length > 0 || toast) && (
         <div class="bottom-stack">

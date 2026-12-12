@@ -30,6 +30,7 @@ import {
   type StoredHostBinding
 } from './host-discovery.ts'
 import { ArchiveJobs } from './archive-jobs.ts'
+import { registerFolderSync, shutdownFolderSync } from './folder-sync.ts'
 import {
   checkCompressLocal,
   chmodLocal,
@@ -614,6 +615,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.events.on('workspace.changed', async () => {
     const hint = await computeWorkspaceHint()
     post('workspace.hint', hint)
+  })
+
+  // Folder sync: compare, preview, apply through the queue, saved pairs (see folder-sync.ts)
+  registerFolderSync({
+    handle,
+    storage: orca.storage,
+    transferManager,
+    resolveTransport: (hostId) => resolveActiveTransport(hostId),
+    getHostProfile
   })
 
   // === Panel RPC Handlers ===
@@ -1409,6 +1419,8 @@ export async function deactivate(): Promise<void> {
   // Stop the tails (remote ones over their still open connection) before the connections close.
   await activeTailSessions?.stopAll()
   activeTailSessions = null
+  // Stop comparisons and pending sync deletions before the queue and the connections go away.
+  shutdownFolderSync()
   activeManager?.shutdown()
   if (activeTransportsRef) {
     for (const t of activeTransportsRef.values()) t.destroy()

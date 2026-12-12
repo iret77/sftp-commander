@@ -735,7 +735,11 @@ export class TransferManager {
     const localFd = await openLocalFile(task.sourcePath, 'r')
     const remoteFlags =
       task.bytesDone > 0 ? SFTP_OPEN_FLAGS.WRITE_CREATE_RESUME : SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC
-    const remoteHandle = await transport.openHandle(task.tempTargetPath, remoteFlags)
+    // A target that cannot be opened must not leave the source file open.
+    const remoteHandle = await transport.openHandle(task.tempTargetPath, remoteFlags).catch(async (err: unknown) => {
+      await localFd.close().catch(() => undefined)
+      throw err
+    })
 
     try {
       await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {
@@ -774,7 +778,10 @@ export class TransferManager {
     await this.ensureResumePoint(entry, task, null)
     const remoteHandle = await transport.openHandle(task.sourcePath, SFTP_OPEN_FLAGS.READ)
     const localFlags = task.bytesDone > 0 ? 'r+' : 'w'
-    const localFd = await openLocalFile(task.tempTargetPath, localFlags)
+    const localFd = await openLocalFile(task.tempTargetPath, localFlags).catch(async (err: unknown) => {
+      await transport.closeHandle(remoteHandle).catch(() => undefined)
+      throw err
+    })
 
     try {
       await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {
@@ -819,7 +826,10 @@ export class TransferManager {
     const srcHandle = await sourceTransport.openHandle(task.sourcePath, SFTP_OPEN_FLAGS.READ)
     const dstFlags =
       task.bytesDone > 0 ? SFTP_OPEN_FLAGS.WRITE_CREATE_RESUME : SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC
-    const dstHandle = await targetTransport.openHandle(task.tempTargetPath, dstFlags)
+    const dstHandle = await targetTransport.openHandle(task.tempTargetPath, dstFlags).catch(async (err: unknown) => {
+      await sourceTransport.closeHandle(srcHandle).catch(() => undefined)
+      throw err
+    })
 
     try {
       await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {

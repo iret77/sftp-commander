@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { chmod, lstat, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, open, readdir, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,8 @@ const { Server: Ssh2Server } = require('ssh2') as { Server: typeof Ssh2ServerTyp
 const { STATUS_CODE } = require('ssh2/lib/protocol/SFTP.js') as { STATUS_CODE: Record<string, number> }
 
 /**
- * In-process SSH server whose SFTP subsystem serves the real local file system (read-only subset)
+ * In-process SSH server whose SFTP subsystem serves the real local file system (read-only subset:
+ * stat, list, and reading files; every write is refused)
  * and whose `exec` runs the command in /bin/sh, so the remote archive commands run for real over
  * the ssh2 transport. Like sshd, the channel's data goes to the command's stdin, and the client's
  * EOF, closing the channel or dropping the connection ends that stdin. Listens on 127.0.0.1 only, on a random port, for the duration of the test.
@@ -127,9 +128,34 @@ export async function startExecSshServer(
               sftp.name(reqId, items)
             })
           })
+          const fileHandles = new Map<string, Awaited<ReturnType<typeof open>>>()
+          sftp.on('OPEN', (reqId, p, flags) => {
+            // Read-only: any write, create or truncate flag is refused like a read-only mount would.
+            if (flags !== 0x01) return sftp.status(reqId, STATUS_CODE.PERMISSION_DENIED)
+            open(p, 'r').then(
+              (fd) => {
+                const id = `f${nextH++}`
+                fileHandles.set(id, fd)
+                sftp.handle(reqId, Buffer.from(id))
+              },
+              () => sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE)
+            )
+          })
+          sftp.on('READ', (reqId, handle, offset, length) => {
+            const fd = fileHandles.get(handle.toString())
+            if (!fd) return sftp.status(reqId, STATUS_CODE.FAILURE)
+            const buf = Buffer.alloc(length)
+            fd.read(buf, 0, length, offset).then(
+              ({ bytesRead }) =>
+                bytesRead > 0 ? sftp.data(reqId, buf.subarray(0, bytesRead)) : sftp.status(reqId, STATUS_CODE.EOF),
+              () => sftp.status(reqId, STATUS_CODE.FAILURE)
+            )
+          })
           sftp.on('CLOSE', (reqId, handle) => {
             dirHandles.delete(handle.toString())
-            sftp.status(reqId, STATUS_CODE.OK)
+            const fd = fileHandles.get(handle.toString())
+            fileHandles.delete(handle.toString())
+            void (fd ? fd.close() : Promise.resolve()).finally(() => sftp.status(reqId, STATUS_CODE.OK))
           })
         })
       })
