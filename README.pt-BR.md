@@ -13,6 +13,15 @@ Ponte SFTP integrada à sidebar da **Orca IDE** com suporte unificado para:
 - **Servidores Orca Remotos** (`ssh-tunnel` vinculados automaticamente + servidores pareados via IP de VPN com detecção inteligente e vínculo em 1 clique)
 - **Conexões SSH manuais** (chave privada ou usuário/senha salvos no keyring criptografado do SO via `secrets:own`)
 
+## Por que o SFTP Commander
+
+O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 1º de dezembro de 2026; as correções abaixo foram enviadas a ele como pull requests e seguem abertas. O SFTP Commander é mantido ativamente e acrescenta:
+
+- **Hosts verificados:** as chaves de host SSH são conferidas com o seu `known_hosts`, respeitando `StrictHostKeyChecking`, `HostKeyAlias`, `UserKnownHostsFile` e os aliases do `~/.ssh/config`, antes de qualquer senha ser enviada.
+- **Sem perda silenciosa de dados:** renomear, criar arquivos, backups, extrair e compactar não substituem arquivos existentes sem perguntar, e downloads não conseguem gravar fora da pasta de destino.
+- **Uma fila confiável:** pausar, retomar e cancelar funcionam sem arquivos corrompidos ou preenchidos com zeros; cancelar um job remoto encerra o comando no servidor.
+- **Seu idioma:** English, Deutsch, Español e Português (Brasil), seguindo o idioma da interface da Orca.
+
 ## Recursos
 
 - **Local ⇄ Remoto e Remoto A ⇄ Remoto B (multi-sessão):**

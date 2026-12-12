@@ -1,0 +1,71 @@
+name: ci
+
+# Typecheck, build, manifest validation and the plugin's test suite, run with the Orca CLI.
+# Orca ships its plugin test runner (`orca plugin test`, `orca/testing`) only with the desktop
+# app, so the job unpacks a pinned Orca release (.deb, verified by SHA-256) and runs its CLI in
+# Electron's Node mode. Update ORCA_VERSION and ORCA_DEB_SHA256 together.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# PR runs: a new push cancels the old run. Runs on main and manual runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ORCA_VERSION: 1.4.308
+  ORCA_DEB_SHA256: 4480f133db20cf7234c89223e897d205e699e66b5adaea70f20c85f18e328e0a
+
+jobs:
+  test:
+    name: test
+    # Public repo: GitHub-hosted runners are free.
+    runs-on: ubuntu-24.04
+    # Hang protection only, about 3x the expected run time.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install the Orca CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deb="$RUNNER_TEMP/orca.deb"
+          gh release download "v$ORCA_VERSION" -R stablyai/orca -p "orca-ide_${ORCA_VERSION}_amd64.deb" -O "$deb"
+          echo "$ORCA_DEB_SHA256  $deb" | sha256sum -c -
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/orca"
+          rm "$deb"
+          echo "ORCA=$RUNNER_TEMP/orca/opt/Orca/resources/bin/orca-ide" >> "$GITHUB_ENV"
+
+      - name: Typecheck
+        run: |
+          "$ORCA" plugin types .
+          npx tsc -p .
+
+      - name: Build and check the committed bundles
+        run: |
+          npm run build
+          git diff --exit-code -- dist panel
+
+      - name: Validate the manifest
+        run: '"$ORCA" plugin validate . --json'
+
+      - name: Test
+        run: '"$ORCA" plugin test . --json'

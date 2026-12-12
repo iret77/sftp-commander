@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "sftp-commander",
   "name": "SFTP Commander",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
@@ -15,7 +15,7 @@
       "caption": "Two panes, one queue: upload, download and copy between remote servers with pause, resume and conflict checks"
     }
   ],
-  "description": "Dual-pane and tabbed SFTP browser for Orca SSH hosts and Remote Orca Servers with Remote-to-Remote streaming, pause/resume priority transfer queue, diff/backup conflict guard, live log tail, and quick editor. Based on SFTP Bridge by Hygor Fragas.",
+  "description": "SFTP file manager for Orca: two panes for local, SSH and Remote Orca Server hosts, server-to-server transfers, a pausable priority queue and conflict checks with diff and backup. Maintained continuation of SFTP Bridge with SSH host-key verification, no silent overwrites and an English, German, Spanish and Portuguese UI.",
   "author": {
     "name": "Christian Wendler",
     "url": "https://github.com/iret77"
