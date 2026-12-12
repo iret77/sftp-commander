@@ -73,6 +73,8 @@ export default {
   'worker.error.invalidFileName': 'Nome de arquivo inválido.',
   'worker.error.invalidNewName': 'Novo nome inválido.',
   'worker.error.alreadyExists': '"{name}" já existe. Escolha outro nome.',
+  'worker.error.renameSourceReplaced':
+    '"{name}" já existe e outro programa criou "{source}" de novo nesse meio-tempo. Nada foi substituído; o arquivo que você renomeou foi mantido como "{kept}".',
   'worker.error.noFreeBackupName': 'Nenhum nome livre encontrado para o backup de "{name}".',
   'worker.error.unsafeTargetName': 'Recusado "{name}": esse nome gravaria fora da pasta de destino.',
   'worker.error.deleteRootBlocked': 'Operação bloqueada por segurança: não é permitido excluir "/".',

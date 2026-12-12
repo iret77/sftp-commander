@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -61,6 +61,53 @@ for (const variant of [
       assert.equal(after.nlink, 1, 'no second name is left')
       assert.equal(after.mode & 0o777, 0o640)
       assert.deepEqual(await readdir(dir), ['b.txt'])
+    })
+  })
+}
+
+for (const variant of [
+  { label: 'hard link', hooks: {} },
+  { label: 'placeholder (no hard links)', hooks: { noHardLinks: true } }
+] as Array<{ label: string; hooks: RenameNoOverwriteHooks }>) {
+  test(`local rename (${variant.label}) never deletes a version an editor saves at the source meanwhile`, async () => {
+    await withTempDir(async (dir) => {
+      const from = join(dir, 'a.txt')
+      const to = join(dir, 'b.txt')
+      await writeFile(from, 'v1')
+      // An editor's atomic save: write a new file, rename it over the source name
+      const atomicSave = async () => {
+        await writeFile(join(dir, 'a.txt.swp'), 'v2')
+        await rename(join(dir, 'a.txt.swp'), from)
+      }
+      await renameLocalNoOverwrite(from, to, { ...variant.hooks, beforeRelease: atomicSave })
+      assert.equal(await readFile(to, 'utf8'), 'v1', 'the renamed file arrives under the new name')
+      assert.equal(await readFile(from, 'utf8'), 'v2', 'the version saved meanwhile is kept')
+      assert.deepEqual((await readdir(dir)).sort(), ['a.txt', 'b.txt'])
+    })
+  })
+
+  test(`local rename (${variant.label}) keeps everything when the target is taken and the source is recreated`, async () => {
+    await withTempDir(async (dir) => {
+      const from = join(dir, 'a.txt')
+      const to = join(dir, 'b.txt')
+      await writeFile(from, 'v1')
+      let error: unknown
+      await renameLocalNoOverwrite(from, to, {
+        ...variant.hooks,
+        beforeClaim: async () => {
+          await writeFile(to, 'competitor')
+          await writeFile(from, 'v2')
+        }
+      }).catch((err) => {
+        error = err
+      })
+      assert.ok(error instanceof Error && !isAlreadyExists(error), `a specific error is reported: ${String(error)}`)
+      assert.equal(await readFile(to, 'utf8'), 'competitor')
+      assert.equal(await readFile(from, 'utf8'), 'v2')
+      const kept = (await readdir(dir)).filter((name) => name !== 'a.txt' && name !== 'b.txt')
+      assert.equal(kept.length, 1, `the renamed file is kept under one temp name: ${kept.join(', ')}`)
+      assert.equal(await readFile(join(dir, kept[0]), 'utf8'), 'v1')
+      assert.ok((error as Error).message.includes(kept[0]), 'the error names where the file was kept')
     })
   })
 }
