@@ -867,6 +867,14 @@ async function createSsh2Session(
                 onClose: (cb) => {
                   stream.on('close', (code: number | null) => cb(typeof code === 'number' ? code : null))
                 },
+                endInput: (text) => {
+                  try {
+                    // (the channel stays half-open: EOF for the command's stdin, output still read)
+                    stream.end(text)
+                  } catch {
+                    // already closed
+                  }
+                },
                 close: () => {
                   try {
                     stream.close()

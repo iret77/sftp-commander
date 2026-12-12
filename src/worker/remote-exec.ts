@@ -10,6 +10,8 @@ export interface ExecChannel {
   onStderr(cb: (chunk: Buffer) => void): void
   /** Called once, when the channel is closed (exit status, or null when unknown). */
   onClose(cb: (code: number | null) => void): void
+  /** Writes `text` to the remote command's stdin, then ends its stdin (EOF). */
+  endInput(text: string): void
   /**
    * Closes the channel. This does NOT stop the remote command: without a tty, sshd sends it no
    * SIGHUP, and a command that writes only to files (tar, zip) never notices the closed channel.
@@ -17,7 +19,10 @@ export interface ExecChannel {
   close(): void
 }
 
-/** Starts `command` with the remote user's shell (`$SHELL -c command`). */
+/**
+ * Starts `command` with the remote user's shell (`$SHELL -c command`), its stdin connected to the
+ * channel. Closing the channel, or losing the connection, ends that stdin (EOF).
+ */
 export type ExecOpener = (command: string) => Promise<ExecChannel>
 
 /** Upper bound for the short helper command that stops a cancelled command (a protocol limit). */
@@ -123,18 +128,41 @@ export interface RemoteCommandOptions extends CommandOptions {
   onOutput?: (text: string, stream: 'stdout' | 'stderr') => void
 }
 
+/** The line the client sends to let a wrapped command start (see `startRemoteCommand`). */
+const GO_LINE = 'go'
+
 /**
- * Runs `command` remotely without a time limit and makes it cancellable. The command is prefixed
- * with a line that prints its shell's PID (`$$`) behind a random marker; `cancel()` then stops
- * the command's process group with `buildRemoteKillScript` over a second exec channel, removes
- * its temp files and closes the channel. Closing the channel alone would leave the remote
- * command running (an archiver, a `tail -F`).
+ * Wraps `command` so that it is cancellable: the wrapper prints its shell's PID (`$$`) behind
+ * `marker`, then waits for the go line on stdin and only then runs `command`, with stdin from
+ * /dev/null as before. Without the go line (the client closed the channel, the connection is gone:
+ * stdin ends) the wrapper exits before `command` has started. POSIX sh, also BusyBox ash.
+ */
+function wrapRemoteCommand(command: string, marker: string): string {
+  return [
+    `printf '%s%s\\n' '${marker}' "$$"`,
+    `IFS= read -r sftpb_go || exit 1`,
+    `[ "$sftpb_go" = ${GO_LINE} ] || exit 1`,
+    `exec </dev/null`,
+    command
+  ].join('\n')
+}
+
+/**
+ * Runs `command` remotely without a time limit and makes it cancellable. The command is wrapped
+ * (`wrapRemoteCommand`) so that it prints its shell's PID first and starts only when the client
+ * sends the go line. The client sends it once it has adopted the channel and read the PID, and
+ * never after `cancel()`: until then, cancelling only has to close the channel, and the wrapper
+ * exits without starting the command (also when the channel opens only after the cancel, or the
+ * connection drops). Once the command runs, `cancel()` stops its process group with
+ * `buildRemoteKillScript` over a second exec channel, removes its temp files and closes the
+ * channel. Closing the channel alone would leave a running command running (an archiver, a
+ * `tail -F`).
  */
 export function startRemoteCommand(open: ExecOpener, command: string, options: RemoteCommandOptions = {}): RunningCommand {
   const maxBuffer = options.maxBuffer ?? 1024 * 1024
   const onOutput = options.onOutput
   const marker = `${randomBytes(8).toString('hex')} PID `
-  const wrapped = `printf '%s%s\\n' '${marker}' "$$"\n${command}`
+  const wrapped = wrapRemoteCommand(command, marker)
 
   let channel: ExecChannel | null = null
   let stdout = ''
@@ -143,10 +171,9 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   let overflow = false
   let cancelled = false
   let ended = false
-  let resolvePid: (pid: number | null) => void = () => undefined
-  const pidKnown = new Promise<number | null>((resolve) => {
-    resolvePid = resolve
-  })
+  // The go line was sent: the command may be running. `withheld`: it will never be sent.
+  let released = false
+  let withheld = false
   let resolveClosed: (code: number | null) => void = () => undefined
   const closed = new Promise<number | null>((resolve) => {
     resolveClosed = resolve
@@ -171,8 +198,14 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
 
   const onStdout = (chunk: Buffer): void => {
     const wasDone = pidLine.done
-    appendStdout(pidLine.push(stdoutDecoder.write(chunk)))
-    if (!wasDone && pidLine.done) resolvePid(pidLine.pid)
+    const text = pidLine.push(stdoutDecoder.write(chunk))
+    // The PID line was read (or given up on after `limit` characters without one, as before: the
+    // command then runs without a known PID). Unless the job was cancelled meanwhile, let it start.
+    if (!wasDone && pidLine.done && !withheld && !ended && channel) {
+      released = true
+      channel.endInput(`${GO_LINE}\n`)
+    }
+    appendStdout(text)
   }
 
   const onStderr = (chunk: Buffer): void => {
@@ -187,21 +220,17 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   const finish = (code: number | null): void => {
     if (ended) return
     ended = true
-    adopting = false
     appendStdout(pidLine.flush())
-    resolvePid(pidLine.pid)
     resolveClosed(code)
   }
 
-  // Until `stop` has given up waiting for the channel, an opened channel becomes the job's channel.
-  // One that opens later (slow channel open, then cancel) is never adopted: its command started
-  // anyway, so it is stopped like a cancelled one and the channel closed (see `stopLateChannel`).
-  let adopting = true
-
   void open(wrapped).then(
     (ch) => {
-      if (!adopting) {
-        void stopLateChannel(open, ch, marker, options.tempPaths, options.claims)
+      if (withheld || ended) {
+        // Opened only after the job was cancelled or had ended: the wrapper still waits for the go
+        // line, so closing the channel ends it before its command started. Nothing is attached:
+        // nothing it prints reaches the job.
+        ch.close()
         return
       }
       channel = ch
@@ -216,11 +245,15 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   )
 
   const stop = async (): Promise<void> => {
-    // (bounded: if the channel never opened, there is nothing to stop)
-    const knownPid = await Promise.race([pidKnown, closed.then(() => null), delay(KILL_COMMAND_LIMIT_MS)])
-    adopting = false
-    if (knownPid && !ended) {
-      await runKillHelper(open, buildRemoteKillScript(knownPid, options.tempPaths, options.claims))
+    if (!released) {
+      // The command has not started and never will: no go line after this point.
+      withheld = true
+      if (!channel) {
+        finish(null)
+        return
+      }
+    } else if (pidLine.pid && !ended) {
+      await runKillHelper(open, buildRemoteKillScript(pidLine.pid, options.tempPaths, options.claims))
     }
     channel?.close()
     await Promise.race([closed, delay(CLOSE_WAIT_MS)])
@@ -246,41 +279,6 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
 }
 
 /**
- * Stops the command of a channel that opened after its job had already ended or been stopped: the
- * channel is not adopted (nothing it prints reaches the job), the command's PID line is awaited
- * (bounded), the command is stopped with the kill helper, and the channel is closed.
- */
-async function stopLateChannel(
-  open: ExecOpener,
-  ch: ExecChannel,
-  marker: string,
-  tempPaths?: string[],
-  claims?: ClaimPath[]
-): Promise<void> {
-  const pidLine = new PidLineStripper(marker)
-  const decoder = new StringDecoder('utf8')
-  let channelClosed = false
-  const pid = await new Promise<number | null>((resolve) => {
-    ch.onStdout((chunk) => {
-      if (pidLine.done) return
-      pidLine.push(decoder.write(chunk))
-      if (pidLine.done) resolve(pidLine.pid)
-    })
-    ch.onStderr(() => undefined)
-    ch.onClose(() => {
-      channelClosed = true
-      resolve(null)
-    })
-    void delay(KILL_COMMAND_LIMIT_MS).then(() => resolve(null))
-  })
-  try {
-    if (pid && !channelClosed) await runKillHelper(open, buildRemoteKillScript(pid, tempPaths, claims))
-  } finally {
-    ch.close()
-  }
-}
-
-/**
  * Runs the kill helper and waits until it has finished (bounded, as the connection may be gone).
  * A helper channel that opens only after that bound is closed at once and never adopted.
  */
@@ -298,6 +296,7 @@ async function runKillHelper(open: ExecOpener, script: string): Promise<void> {
         c.onStdout(() => undefined)
         c.onStderr(() => undefined)
         c.onClose(() => resolve())
+        c.endInput('')
       }, reject)
     })
     await Promise.race([done, delay(KILL_COMMAND_LIMIT_MS)])
@@ -349,13 +348,15 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * Exec channels over the system OpenSSH client: one `ssh <args> -- <command>` process per command.
- * Closing a channel ends that local ssh process (the remote command keeps running; see
- * `ExecChannel.close`).
+ * Exec channels over the system OpenSSH client: one `ssh <args> -- <command>` process per command,
+ * whose stdin ssh forwards to the remote command. Closing a channel ends that local ssh process
+ * (the remote command's stdin ends, but a running command keeps running; see `ExecChannel.close`).
  */
 export function openSshExecOpener(sshArgs: string[], binary = 'ssh'): ExecOpener {
   return async (command) => {
-    const proc = spawn(binary, [...sshArgs, '--', command], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(binary, [...sshArgs, '--', command], { stdio: ['pipe', 'pipe', 'pipe'] })
+    // Writing to an ssh that has already exited fails with EPIPE; 'close' reports the end.
+    proc.stdin.on('error', () => undefined)
     let closeCb: ((code: number | null) => void) | null = null
     let closedWith: { code: number | null } | null = null
     let spawnError = ''
@@ -386,6 +387,9 @@ export function openSshExecOpener(sshArgs: string[], binary = 'ssh'): ExecOpener
       onClose: (cb) => {
         closeCb = cb
         if (closedWith) cb((closedWith as { code: number | null }).code)
+      },
+      endInput: (text) => {
+        if (!proc.stdin.writableEnded) proc.stdin.end(text)
       },
       close: () => {
         if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM')
