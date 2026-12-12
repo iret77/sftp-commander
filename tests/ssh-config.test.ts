@@ -215,7 +215,7 @@ async function closedPort(): Promise<number> {
 }
 
 /** Minimal ssh2 server that accepts any (or only password) authentication and records user names. */
-async function startServer(mode: 'any' | 'password'): Promise<{
+async function startServer(mode: 'any' | 'password', opts: { alsoEd25519?: boolean } = {}): Promise<{
   port: number
   password: string
   hostKeyLine: (name: string) => string
@@ -235,7 +235,12 @@ async function startServer(mode: 'any' | 'password'): Promise<{
   const usernames: string[] = []
   let authAttempts = 0
   const clients = new Set<{ end: () => void }>()
-  const server = new Ssh2Server({ hostKeys: [privateKey] }, (client) => {
+  // With alsoEd25519 the server offers an Ed25519 key too, which ssh2 prefers by default.
+  const hostKeys: string[] = [privateKey]
+  if (opts.alsoEd25519) {
+    hostKeys.unshift((utils as unknown as { generateKeyPairSync: (t: string) => { private: string } }).generateKeyPairSync('ed25519').private)
+  }
+  const server = new Ssh2Server({ hostKeys }, (client) => {
     clients.add(client)
     client.on('close', () => clients.delete(client))
     client.on('authentication', (ctx) => {
@@ -920,6 +925,52 @@ test('combinedHostKeyDecision: a pin under any identity is honoured; a key known
   assert.deepEqual(combinedHostKeyDecision([c(unknown), c(unknown)], 'accept-new', true), { accept: true, record: [true, true] })
 })
 
+test('preferredKeyTypes: key types known under more identities come first', async () => {
+  const { preferredKeyTypes } = await import('../src/worker/known-hosts.ts')
+  assert.deepEqual(preferredKeyTypes([[], ['ssh-rsa']]), ['ssh-rsa'])
+  assert.deepEqual(preferredKeyTypes([['ssh-ed25519'], ['ssh-rsa', 'ssh-ed25519']]), ['ssh-ed25519', 'ssh-rsa'])
+  assert.deepEqual(preferredKeyTypes([['ssh-rsa']]), ['ssh-rsa'])
+})
+
+test('E2E ssh2 (#7): an RSA key an earlier version recorded for the address is negotiated and accepted while the alias is not known yet', async () => {
+  const srv = await startServer('password', { alsoEd25519: true })
+  try {
+    await withEnv({}, async (home) => {
+      const kh = join(home, 'kh', 'known_hosts')
+      await mkdir(join(home, 'kh'))
+      const addressPin = `${srv.hostKeyLine(`[127.0.0.1]:${srv.port}`)}\n`
+      await writeFile(kh, addressPin)
+      await fake.setConfig('deploy-rsa', [
+        'user tester',
+        'hostname deploy.example',
+        'stricthostkeychecking accept-new',
+        `userknownhostsfile ${kh}`
+      ])
+      await fake.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', `userknownhostsfile ${kh}`])
+      await withWorker(async (worker) => {
+        const saved = await worker.request('hosts.save', {
+          name: 'Deploy rsa',
+          hostname: '127.0.0.1',
+          port: srv.port,
+          username: 'tester',
+          sshAlias: 'deploy-rsa',
+          authMethod: 'password',
+          password: srv.password
+        })
+        const res = await worker.request('connection.connect', { hostId: saved.host.id })
+        assert.equal(res.connection.transportMode, 'ssh2-sftp', 'the server presents the pinned RSA key, not its Ed25519 key')
+      })
+      assert.equal(
+        await readFile(kh, 'utf8'),
+        `${addressPin}${srv.hostKeyLine('deploy.example')}\n`,
+        'the RSA key is recorded for the alias as well'
+      )
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
 test('E2E ssh2 (#7): a key 0.5.1 recorded for the address is still enforced when the alias\'s name is not known yet', async () => {
   const srv = await startServer('password')
   try {
@@ -965,7 +1016,8 @@ test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alia
       'stricthostkeychecking accept-new',
       'userknownhostsfile /tmp/SSH Pins/known_hosts',
       'globalknownhostsfile none',
-      'hashknownhosts yes'
+      'hashknownhosts yes',
+      'updatehostkeys yes'
     ])
     await fake.setConfig('default', ['user tester', 'stricthostkeychecking false'])
     await withWorker(async (worker) => {
@@ -992,6 +1044,7 @@ test('E2E OpenSSH (#7): an alias\'s other addresses are reached through the alia
       'UserKnownHostsFile="/tmp/SSH Pins/known_hosts"',
       'GlobalKnownHostsFile=none',
       'HashKnownHosts=yes',
+      'UpdateHostKeys=yes',
       'HostKeyAlias=[deploy.example]:2222',
       'StrictHostKeyChecking=accept-new'
     ]) {

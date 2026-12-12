@@ -58,6 +58,8 @@ import {
   HostKeyVerificationError,
   type KnownHostsFiles,
   knownHostsName,
+  orderHostKeyAlgorithms,
+  preferredKeyTypes,
   prepareHostKeyCheck
 } from './known-hosts.ts'
 import {
@@ -305,6 +307,9 @@ async function buildAliasAddressTarget(
     extraArgs.push('-o', `GlobalKnownHostsFile=${quotedFiles(primary.globalKnownHostsFiles)}`)
   }
   extraArgs.push('-o', `HashKnownHosts=${primary.hashKnownHosts ? 'yes' : 'no'}`)
+  // Passing UserKnownHostsFile turns OpenSSH's default UpdateHostKeys off; keep the alias's value,
+  // so rotated server keys are still learned on this route.
+  if (primary.updateHostKeys) extraArgs.push('-o', `UpdateHostKeys=${primary.updateHostKeys}`)
   const keyIdentity = aliasKeyIdentity(primary)
   const hostKeyAlias =
     primary.hostKeyAlias ??
@@ -673,7 +678,14 @@ async function createSsh2Session(
     username,
     readyTimeout: 15_000,
     keepaliveInterval: 20_000,
-    algorithms: { serverHostKey: hostKeyChecks[0].serverHostKeyAlgorithms as ServerHostKeyAlgorithm[] },
+    // Offer key types recorded under any identity first (most widely known first), so a server that
+    // still has a pinned key presents it, e.g. an RSA key an earlier version recorded for the address.
+    algorithms: {
+      serverHostKey: orderHostKeyAlgorithms(
+        preferredKeyTypes(hostKeyChecks.map((check) => check.knownKeyTypes)),
+        DEFAULT_SERVER_HOST_KEY as string[]
+      ) as ServerHostKeyAlgorithm[]
+    },
     hostVerifier: (key: Buffer, verify: (valid: boolean) => void): void => {
       const decision = combinedHostKeyDecision(
         hostKeyChecks.map((check) => ({ verdict: check.verify(key), canRecord: check.path !== null })),

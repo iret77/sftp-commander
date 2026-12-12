@@ -36,6 +36,8 @@ export interface EffectiveSshConfig {
    * (without a port suffix). `ssh -G` prints it in lower case, as OpenSSH uses it.
    */
   hostKeyAlias: string | undefined
+  /** `UpdateHostKeys` (yes, no or ask) as printed; undefined when not printed. */
+  updateHostKeys: string | undefined
 }
 
 export function parseStrictHostKeyChecking(value: string | undefined): StrictHostKeyChecking | undefined {
@@ -98,7 +100,10 @@ export function parseSshG(output: string): EffectiveSshConfig {
     globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile')) : undefined,
     hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes',
     // Printed only when set. OpenSSH lower-cases it (ssh.c) and has no "none" value for it.
-    hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined
+    hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined,
+    // OpenSSH turns its default on only for the default known_hosts files, so it must be passed on
+    // when the files are passed explicitly.
+    updateHostKeys: values.get('updatehostkeys')?.toLowerCase() || undefined
   }
 }
 

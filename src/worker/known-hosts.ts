@@ -244,6 +244,20 @@ export function hostKeyDecision(
   }
 }
 
+/**
+ * Known key types of several identities in the order to prefer them: types known under more
+ * identities first, so a server that still has the recorded key presents one every pin accepts.
+ */
+export function preferredKeyTypes(perIdentity: ReadonlyArray<readonly string[]>): string[] {
+  const all: string[] = []
+  for (const types of perIdentity) for (const type of types) if (!all.includes(type)) all.push(type)
+  const count = (type: string) => perIdentity.filter((types) => types.includes(type)).length
+  return all
+    .map((type, index) => ({ type, index, n: count(type) }))
+    .sort((a, b) => b.n - a.n || a.index - b.index)
+    .map((entry) => entry.type)
+}
+
 export type CombinedHostKeyDecision =
   | { accept: true; record: boolean[] }
   | { accept: false; reason: 'unknown' | 'unknownNoUserFile' | 'changed' | 'revoked'; index: number }
@@ -286,6 +300,8 @@ export interface HostKeyCheck {
   path: string | null
   /** Host key algorithms to offer, known key types first. */
   serverHostKeyAlgorithms: string[]
+  /** Key types listed for `name` (not revoked), in file order. */
+  knownKeyTypes: string[]
   /**
    * Checks the presented key against all known_hosts files under `name`, and for a non-default port
    * without `HostKeyAlias` also under the plain host when `name` is not listed, like OpenSSH.
@@ -338,6 +354,7 @@ export async function prepareHostKeyCheck(
     name,
     path: recordPath,
     serverHostKeyAlgorithms: orderHostKeyAlgorithms(knownKeyTypes(entries, name), availableAlgorithms),
+    knownKeyTypes: knownKeyTypes(entries, name),
     verify(keyBlob) {
       const verdict = checkHostKey(entries, name, keyBlob)
       if (verdict.status !== 'unknown' || nameWithoutPort === name) return verdict
