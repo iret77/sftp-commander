@@ -73,6 +73,8 @@ export default {
   'worker.error.invalidFileName': 'Ungültiger Dateiname.',
   'worker.error.invalidNewName': 'Ungültiger neuer Name.',
   'worker.error.alreadyExists': '„{name}“ existiert bereits. Wähle einen anderen Namen.',
+  'worker.error.renameSourceReplaced':
+    '„{name}“ existiert bereits, und ein anderes Programm hat „{source}“ inzwischen neu angelegt. Nichts wurde ersetzt; die umbenannte Datei liegt jetzt unter „{kept}“.',
   'worker.error.noFreeBackupName': 'Für das Backup von „{name}“ wurde kein freier Name gefunden.',
   'worker.error.unsafeTargetName': '„{name}“ abgelehnt: Dieser Name würde außerhalb des Zielordners schreiben.',
   'worker.error.deleteRootBlocked': 'Aus Sicherheitsgründen blockiert: „/“ darf nicht gelöscht werden.',
