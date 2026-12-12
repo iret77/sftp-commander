@@ -1,6 +1,6 @@
 # SFTP Commander — Plugin para Orca IDE
 
-[English](./README.md) · **Português (Brasil)**
+[English](./README.md) · [Deutsch](./README.de.md) · [Español](./README.es.md) · **Português (Brasil)**
 
 [Abrir na Orca (Catálogo da Comunidade)](https://orca.dev/plugins/iret77.sftp-commander?catalog=community) · [Repositório](https://github.com/iret77/sftp-commander)
 

@@ -1,0 +1,75 @@
+# SFTP Commander — Plugin für die Orca IDE
+
+[English](./README.md) · **Deutsch** · [Español](./README.es.md) · [Português (Brasil)](./README.pt-BR.md)
+
+[In Orca öffnen (Community-Katalog)](https://orca.dev/plugins/iret77.sftp-commander?catalog=community) · [Repository](https://github.com/iret77/sftp-commander)
+
+SFTP Commander ist ein zweispaltiger SFTP-Dateimanager für Orca, im Geist der klassischen Zwei-Fenster-Commander. Er basiert auf **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas)** — danke, Hygor, für die Grundlage. Was sich geändert hat, steht unter [Danksagung](#danksagung).
+
+![SFTP Commander Cover](./assets/cover.png)
+
+SFTP direkt in der Seitenleiste der **Orca IDE**, mit einheitlicher Unterstützung für:
+- **SSH-Hosts** aus Orca (`orca host list`) und aus `~/.ssh/config` (übernimmt `ProxyJump`, `IdentityFile`, `ssh-agent` und VPN-Routen)
+- **Remote Orca Server** (`ssh-tunnel` wird automatisch verknüpft, dazu Server, die über eine VPN-IP gekoppelt sind, mit automatischer Erkennung und Verknüpfung per Klick)
+- **Manuelle SSH-Verbindungen** (privater Schlüssel oder Benutzer/Passwort, gespeichert im verschlüsselten Schlüsselbund des Betriebssystems über `secrets:own`)
+
+## Warum SFTP Commander
+
+SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 2026 nicht mehr aktualisiert; die Korrekturen unten liegen dort als Pull Requests und sind noch offen. SFTP Commander wird aktiv gepflegt und bringt:
+
+- **Geprüfte Hosts:** SSH-Host-Schlüssel werden gegen deine `known_hosts` geprüft, unter Beachtung von `StrictHostKeyChecking`, `HostKeyAlias`, `UserKnownHostsFile` und Aliassen aus `~/.ssh/config`, bevor ein Passwort gesendet wird.
+- **Kein stiller Datenverlust:** Umbenennen, neue Dateien, Backups, Entpacken und Komprimieren ersetzen vorhandene Dateien nicht ohne Rückfrage, und Downloads können nicht außerhalb ihres Zielordners schreiben.
+- **Eine verlässliche Warteschlange:** Pausieren, Fortsetzen und Abbrechen funktionieren ohne beschädigte oder mit Nullen gefüllte Dateien; ein abgebrochener Remote-Job beendet seinen Befehl auf dem Server.
+- **Deine Sprache:** Deutsch, English, Español und Português (Brasil), passend zur Sprache der Orca-Oberfläche.
+
+## Funktionen
+
+- **Lokal ⇄ Remote und Remote A ⇄ Remote B (mehrere Sitzungen):**
+  - Startet standardmäßig als **`Lokal × Remote`**; über die Kopfzeile eines Fensters (`LOKAL ⌄` oder `REMOTE ⌄`) wechselst du dessen Quelle auf einen anderen Server und überträgst Dateien direkt **zwischen zwei Remote-Servern** (SSH, Remote Orca Server über VPN/Tunnel oder manuell, in beide Richtungen).
+  - Übertragungen **Remote ⇄ Remote** laufen direkt im Speicher (Blöcke zu 64 KB), ohne temporäre Dateien auf der lokalen Platte, und behalten **byte-genaues Pausieren/Fortsetzen**, **visuellen Diff** und **`.bak`-Backup**.
+- **Automatischer Abgleich mit Orca + Verbindungsverwaltung:**
+  - Hosts und Remote Orca Server, die in Orca schon verbunden sind, stehen in SFTP Commander sofort bereit (🟢), mit Abgleich im Hintergrund (erkennt neue Hosts, verbindet neu und trennt automatisch).
+  - Eigene **Verwaltung für SFTP-Verbindungen und Hosts (`🖥️`)** und **Schnellzugriff (`⚡` / Statusleiste)** mit fest angehefteter Kopfleiste, Live-Status (🟢 verbunden · 🟡 verbindet neu · 🔴 getrennt) und `Links`/`Rechts`-Anzeige der benutzten Hosts.
+- **Anpassungsfähiges Layout (Tabs ↔ Menü ↔ Geteilt):**
+  - **Geteilte Ansicht (`>= 520px`, wie Electerm):** Fenster nebeneinander mit verschiebbarem Trenner, **synchrone Navigation (`🔗 Sync`)**, Ziehen und Ablegen zwischen den Fenstern, **direkt aus dem macOS-Finder ziehen** zum Hochladen, und gut sichtbarer Knopf bzw. Schublade für Übertragungen.
+  - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Zähler bzw. rotem Punkt; unter `310px` werden die Tabs zu einem kompakten Auswahlmenü.
+- **Sitzung bleibt erhalten:** merkt sich die Quellen beider Fenster, den lokalen und den Remote-Ordner pro Host, Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
+- **Größtmöglicher Schutz vor Überschreiben:** automatische Konflikterkennung bei Uploads, Downloads und Remote-zu-Remote-Übertragungen, wobei der **Zielserver deutlich hervorgehoben** wird (auch bei identischen Pfaden), **zeilenweiser visueller Diff**, und die Optionen **Vor dem Ersetzen ein `.bak`-Backup anlegen**, **Umbenennen und beide behalten** oder **Konflikte überspringen**.
+
+![SFTP Commander Übertragungswarteschlange](./assets/screenshot.png)
+- **Vollständige Übertragungswarteschlange:** Pausieren, Starten/Fortsetzen ab dem genauen Byte (`.orca-sftp.part`), Stoppen/Abbrechen, Priorität (hoch, normal, niedrig), Umsortieren (ganz nach oben, hoch, runter), Geschwindigkeit, Restzeit und ein Eintrag in Orcas Statusleiste.
+- **Rekursive Suche in Unterordnern:** findet Dateien in tiefen Verzeichnissen lokal und remote (`find`) und öffnet sie direkt im Editor oder in der Vorschau.
+- **Live-Logansicht (`tail -f`):** verfolgt Remote- oder lokale Logs, während sie geschrieben werden, mit Echtzeitfilter, Scroll-Pause und Zeilenumbruch.
+- **Schnell-Editor + Vorschau für Markdown und Bilder:** bearbeite `.md`, `.txt`, `.srt`, `.json`, `.yml`, `.env` und Code direkt im Panel (`⌘S` / `⌘F`), wechsle bei Markdown zwischen **Bearbeiten ↔ Vorschau** und zeige Bilder (`.png`, `.jpg`, `.svg`, `.webp`, `.gif`) mit Zoom an, ohne sie herunterzuladen.
+- **Kontextmenü (Rechtsklick):** Upload/Download (normal oder mit Priorität), Bearbeiten, Bild anzeigen, `tail -f`, Komprimieren (`.zip` / `.tar.gz` auf dem Server oder lokal), Entpacken (`.zip`, `.tar.gz`, `.tgz`, `.tar`, `.tar.bz2`, `.tar.xz`, `.gz`, `.7z`, `.rar`; Komprimieren und Entpacken laufen ohne Zeitlimit und lassen sich abbrechen), neuer Ordner, neue Datei, Umbenennen, Pfad kopieren, `chmod` und Löschen mit Bestätigung.
+- **Sprachen:** Panel, Meldungen und Benachrichtigungen folgen der Sprache der Orca-Oberfläche — Deutsch, English, Español und Português (Brasil); jede andere Sprache fällt auf Englisch zurück. Namen von Befehlen und Einstellungen in Orcas Einstellungen bleiben englisch, weil Orca Plugin-Manifeste nicht übersetzt.
+
+## Entwicklung und Prüfung
+
+```bash
+npm install
+npm run build
+npm run typecheck
+orca plugin test . --json
+orca plugin validate ./plugin --json
+orca plugin inspect ./plugin --json
+```
+
+Die Übersetzungen liegen in `src/shared/i18n/locales/<locale>/`; Englisch (`en`) ist der Quellkatalog, und jede andere Sprache muss dieselben Schlüssel und Platzhalter definieren (geprüft vom Type-Checker und von `tests/i18n.test.ts`). Für eine neue Sprache den Ordner `en` kopieren, übersetzen und die Sprache in `src/shared/i18n/index.ts` eintragen.
+
+## Danksagung
+
+SFTP Commander begann als Fork von [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas), veröffentlicht unter der MIT-Lizenz. Alle Funktionen stammen aus seiner Arbeit. Vielen Dank, dass er sie gebaut und als Open Source geteilt hat.
+
+Diese Version ergänzt:
+- Übersetzungen (English, Deutsch, Español, Português (Brasil));
+- Sicherheitskorrekturen: Prüfung der Host-Schlüssel und Schutz davor, dass vom Server gelieferte Dateinamen außerhalb des Download-Ordners schreiben;
+- Korrekturen gegen Datenverlust: Umbenennen, neue Datei, Backups, Speichern im Editor, Übertragungswarteschlange;
+- Rückfrage, bevor Entpacken oder Komprimieren vorhandene Dateien überschreibt, und abbrechbare Archiv-Jobs;
+- Beachtung deiner Host-Schlüssel- und Benutzereinstellungen aus `~/.ssh/config`.
+
+Alle diese Änderungen wurden dem Original als Pull Requests angeboten ([hygorfragas/sftp-bridge#1–#11](https://github.com/hygorfragas/sftp-bridge/pulls)). Dieses Projekt ist eine Fortführung für alle, die sie jetzt nutzen wollen, kein Ersatz für das Original.
+
+## Lizenz
+
+MIT — siehe [LICENSE](./LICENSE). Ursprüngliches Werk © Hygor Fragas und die Mitwirkenden von SFTP Bridge.
