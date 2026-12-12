@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { buildCompressCommand, buildExtractCommand } from '../src/worker/archive-commands.ts'
 import { renameLocalNoOverwrite, type RenameNoOverwriteHooks } from '../src/worker/local-fs.ts'
@@ -163,6 +163,50 @@ test('local rename without hard links behaves like 0.5.1: an existing target is 
     assert.equal(await readFile(from, 'utf8'), 'mine')
     assert.equal(await readFile(to, 'utf8'), 'theirs')
     assert.deepEqual((await readdir(dir)).sort(), ['a.txt', 'b.txt'])
+  })
+})
+
+test('local rename of a source that cannot be hard-linked (protected_hardlinks) falls back to a plain rename', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    const sourceIno = (await lstat(from)).ino
+    // Only links of the real source fail, as for another user's read-only file under protected_hardlinks=1
+    const linkUnlessSource = async (existing: string, created: string) => {
+      if ((await lstat(existing)).ino === sourceIno) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, link '${existing}'`), { code: 'EPERM' })
+      }
+      await link(existing, created)
+    }
+    await renameLocalNoOverwrite(from, to, { link: linkUnlessSource })
+    assert.equal(await readFile(to, 'utf8'), 'mine')
+    assert.equal((await lstat(to)).ino, sourceIno)
+    assert.deepEqual(await readdir(dir), ['b.txt'], 'nothing is left behind')
+  })
+})
+
+test('local rename never deletes the staged file when the staging rename reports an error after moving it', async () => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'a.txt')
+    const to = join(dir, 'b.txt')
+    await writeFile(from, 'mine')
+    // A lost NFS reply: the rename happened on the server, the client sees ENOENT on its retry
+    const renameThenFail = async (oldPath: string, newPath: string) => {
+      await rename(oldPath, newPath)
+      if (basename(newPath).startsWith('.sftpc-')) {
+        throw Object.assign(new Error(`ENOENT: no such file or directory, rename '${oldPath}'`), { code: 'ENOENT' })
+      }
+    }
+    let error: unknown
+    await renameLocalNoOverwrite(from, to, { rename: renameThenFail }).catch((err) => {
+      error = err
+    })
+    const left = (await readdir(dir)).filter((name) => name.startsWith('.sftpc-'))
+    assert.equal(left.length, 1, `the staged file is kept: ${(await readdir(dir)).join(', ')}`)
+    assert.equal(await readFile(join(dir, left[0]), 'utf8'), 'mine', 'it still holds the file')
+    assert.ok(error instanceof Error, 'the failure is reported')
+    assert.ok((error as Error).message.includes(join(dir, left[0])), `the error names the full staging path: ${error}`)
   })
 })
 

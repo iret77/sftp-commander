@@ -73,8 +73,8 @@ export default {
   'worker.error.invalidFileName': 'Ungültiger Dateiname.',
   'worker.error.invalidNewName': 'Ungültiger neuer Name.',
   'worker.error.alreadyExists': '„{name}“ existiert bereits. Wähle einen anderen Namen.',
-  'worker.error.renameStagingLeft':
-    '„{name}“ wurde umbenannt, aber der temporäre zweite Name „{path}“ ließ sich nicht entfernen.',
+  'worker.error.renameLeftStaged':
+    '„{name}“: Der temporäre Name „{path}“ wurde stehen gelassen, weil er deine Datei enthalten kann. Nichts wurde gelöscht.',
   'worker.error.noFreeStagingName': 'Neben „{name}“ wurde kein freier temporärer Name gefunden.',
   'worker.error.renameSourceReplaced':
     '„{name}“ existiert bereits, und ein anderes Programm hat „{source}“ inzwischen neu angelegt. Nichts wurde ersetzt; die umbenannte Datei liegt jetzt unter „{kept}“.',
