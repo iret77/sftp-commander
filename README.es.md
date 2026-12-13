@@ -37,8 +37,8 @@ SFTP Bridge, el plugin del que este es continuación, no se actualiza desde el 1
   - **Gestor propio de conexiones y hosts SFTP (`🖥️`)** y **acceso rápido (`⚡` / barra de estado)** con barra superior siempre fija, estado en vivo (🟢 conectado · 🟡 reconectando · 🔴 desconectado) e indicadores `Izq`/`Der` de los hosts en uso.
 - **Diseño adaptable (Pestañas ↔ Menú ↔ Dividido):**
   - **Modo dividido (`>= 520px`, estilo Electerm):** paneles lado a lado con divisor ajustable, **navegación sincronizada (`🔗 Sync`)**, arrastrar y soltar entre paneles, **arrastrar directamente desde el Finder de macOS** para subir, y una barra de transferencias de una línea con el progreso total, que se despliega en la lista completa (se abre sola cuando falla una transferencia).
-  - **Modo pestañas (`< 520px` o manual):** `Local` | `Remoto` | `Transferencias` con contador dinámico o punto rojo; por debajo de `310px` las pestañas se convierten en un menú desplegable compacto.
-- **La sesión se conserva:** recuerda el origen de ambos paneles, la carpeta local y la remota por host, el diseño, el divisor y el estado de `Sync` al salir del panel y volver.
+  - **Modo pestañas (`< 520px` o manual):** `Local` | `Remoto` | `Transferencias` con indicador de estado dinámico; por debajo de `310px` las pestañas se convierten en un menú desplegable compacto.
+- **La sesión se conserva:** recuerda el host y la carpeta de cada panel (dos paneles en el mismo host conservan cada uno su propia carpeta), el diseño, el divisor y el estado de `Sync` al salir del panel y volver.
 - **Máxima protección contra sobrescrituras:** detección automática de conflictos en subidas, descargas y transferencias entre remotos, con el **servidor de destino claramente resaltado** (incluso con rutas idénticas), **diff visual línea a línea** y las opciones **Crear una copia `.bak` antes de sustituir**, **Renombrar y conservar ambos** u **Omitir los conflictos**.
 
 ![Cola de transferencias de SFTP Commander](./assets/screenshot.png)
@@ -48,6 +48,23 @@ SFTP Bridge, el plugin del que este es continuación, no se actualiza desde el 1
 - **Editor rápido + vista previa de Markdown e imágenes:** edita `.md`, `.txt`, `.srt`, `.json`, `.yml`, `.env` y código directamente en el panel (`⌘S` / `⌘F`), alterna **Editar ↔ Vista previa** en Markdown y muestra imágenes (`.png`, `.jpg`, `.svg`, `.webp`, `.gif`) con zoom sin descargarlas.
 - **Menú contextual (clic derecho):** subir/descargar (normal o con prioridad), editar, ver imagen, `tail -f`, comprimir (`.zip` / `.tar.gz` en el servidor o en local), extraer (`.zip`, `.tar.gz`, `.tgz`, `.tar`, `.tar.bz2`, `.tar.xz`, `.gz`, `.7z`, `.rar`; comprimir y extraer funcionan sin límite de tiempo y se pueden cancelar), nueva carpeta, nuevo archivo, renombrar, copiar ruta, `chmod` y eliminar con confirmación.
 - **Idiomas:** el panel, los mensajes y las notificaciones siguen el idioma de la interfaz de Orca: Español, English, Deutsch y Português (Brasil); cualquier otro idioma usa el inglés. Los nombres de comandos y ajustes en la configuración de Orca quedan en inglés, porque Orca no traduce los manifiestos de los plugins.
+
+## Control desde agentes (CLI local)
+
+Los agentes en el equipo donde se ejecuta Orca Desktop pueden apuntar uno o ambos paneles a una carpeta con `scripts/sftp-commander-ctl.mjs` (Node.js puro, sin dependencias; está en la carpeta del plugin):
+
+```bash
+node scripts/sftp-commander-ctl.mjs hosts --json        # IDs exactos de host
+node scripts/sftp-commander-ctl.mjs get --json          # dónde están los paneles
+node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
+  --right-host "$HOST_ID" --right /var/www/app --open --json
+```
+
+- `--*-host` es `local` o un ID de host exacto devuelto por `hosts`; si se omite, el panel conserva su host actual. Los nombres y los IDs parciales se rechazan.
+- Cada carpeta debe existir y ser una carpeta; se resuelve a su ruta real. Si se rechaza el destino de un panel, ninguno de los dos se mueve y ningún panel vuelve nunca a la carpeta personal.
+- `--open` también muestra el panel (`orca plugin open <publisher>.sftp-commander`; la clave se busca en `orca plugin list`, o bien pásala con `--plugin-key`).
+- La CLI se comunica con el plugin mediante un socket Unix privado (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, si no `~/.config/sftp-commander/control.sock`; carpeta `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` sobrescribe la ruta). No hay ningún puerto TCP.
+- Los agentes en un entorno Orca remoto sin ventana (`orca serve`) no pueden alcanzar ese socket: para ello Orca necesitaría un relay RPC autorizado para plugins, que todavía no ofrece. La CLI falla entonces con `no_control_socket`.
 
 ## Desarrollo y validación
 

@@ -37,8 +37,8 @@ O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 
   - Gerenciador dedicado de **Conexões e Hosts SFTP (`🖥️`)** e **Central Rápida (`⚡` / Status Bar)** com barra superior sempre fixa, status real ao vivo (🟢 conectado · 🟡 reconectando · 🔴 desconectado) e indicadores `Esq`/`Dir` dos hosts em uso.
 - **Responsividade inteligente (Abas ↔ Menu ↔ Dividido):**
   - **Modo Dividido (`>= 520px`, estilo Electerm):** painéis lado a lado com divisor redimensionável, **Navegação Sincronizada (`🔗 Sync`)**, drag-and-drop entre painéis, **arrastar direto do Finder do macOS** para upload e uma barra de transferências de uma linha com o progresso total, que se expande na lista completa (abre sozinha quando uma transferência falha).
-  - **Modo Abas (`< 520px` ou manual):** `Local` | `Remoto` | `Transferências` com badge/ponto vermelho dinâmico; abaixo de `310px` as abas viram um menu dropdown compacto.
-- **Persistência completa de sessão:** lembra os endpoints dos dois painéis, pastas Local e Remota por host, layout, divisor e estado do `Sync` ao sair e voltar ao painel.
+  - **Modo Abas (`< 520px` ou manual):** `Local` | `Remoto` | `Transferências` com badge de status dinâmico; abaixo de `310px` as abas viram um menu dropdown compacto.
+- **Persistência completa de sessão:** lembra o host e a pasta de cada painel (dois painéis no mesmo host mantêm cada um a sua pasta), layout, divisor e estado do `Sync` ao sair e voltar ao painel.
 - **Segurança máxima contra sobrescrita:** detecção automática de conflitos em uploads, downloads e transferências remoto-a-remoto com **destaque explícito do servidor de destino** (mesmo quando os caminhos são idênticos), **Diff visual linha a linha**, opção **Criar backup `.bak` antes de substituir**, **Renomear e manter ambos** ou **Pular conflitantes**.
 
 ![Fila de transferências do SFTP Commander](./assets/screenshot.png)
@@ -48,6 +48,23 @@ O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 
 - **Editor rápido + Preview de Markdown e Imagens:** edite `.md`, `.txt`, `.srt`, `.json`, `.yml`, `.env` e código direto no painel (`⌘S` / `⌘F`), alterne **Editar ↔ Preview** em arquivos Markdown e visualize imagens (`.png`, `.jpg`, `.svg`, `.webp`, `.gif`) com zoom sem precisar baixar.
 - **Menu de contexto (botão direito):** enviar/baixar (normal ou prioritário), editar, visualizar imagem, `tail -f`, compactar (`.zip` / `.tar.gz` no servidor ou local), descompactar (`.zip`, `.tar.gz`, `.tgz`, `.tar`, `.tar.bz2`, `.tar.xz`, `.gz`, `.7z`, `.rar`; compactar e descompactar rodam sem limite de tempo e podem ser cancelados), nova pasta, novo arquivo, renomear, copiar caminho, `chmod` e excluir com confirmação.
 - **Idiomas:** o painel, as mensagens e as notificações seguem o idioma da interface da Orca — English, Português (Brasil), Español e Deutsch; qualquer outro idioma usa inglês. Os nomes de comandos e configurações nas configurações da Orca ficam em inglês, pois a Orca não traduz manifestos de plugins.
+
+## Controle por agentes (CLI local)
+
+Agentes no computador onde o Orca Desktop está rodando podem apontar um ou ambos os painéis para uma pasta usando `scripts/sftp-commander-ctl.mjs` (Node.js puro, sem dependências; fica na pasta do plugin):
+
+```bash
+node scripts/sftp-commander-ctl.mjs hosts --json        # IDs exatos dos hosts
+node scripts/sftp-commander-ctl.mjs get --json          # onde os painéis estão
+node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
+  --right-host "$HOST_ID" --right /var/www/app --open --json
+```
+
+- `--*-host` é `local` ou um ID de host exato retornado por `hosts`; quando omitido, o painel mantém seu host atual. Nomes e IDs parciais são recusados.
+- Cada pasta precisa existir e ser uma pasta; ela é resolvida para seu caminho real. Se o destino de um painel for recusado, nenhum dos dois muda e nenhum painel volta para a pasta inicial.
+- `--open` também exibe o painel (`orca plugin open <publisher>.sftp-commander`; a chave é buscada em `orca plugin list`, ou passe `--plugin-key`).
+- A CLI conversa com o plugin por um socket Unix privado (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, senão `~/.config/sftp-commander/control.sock`; pasta `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` substitui o caminho). Não há nenhuma porta TCP.
+- Agentes em um runtime Orca remoto sem janela (`orca serve`) não alcançam esse socket: isso exige um relay RPC autorizado para plugins no Orca, ainda não disponível. Nesse caso a CLI falha com `no_control_socket`.
 
 ## Desenvolvimento e Validação
 
