@@ -14,6 +14,7 @@ import type {
   Side,
   TransferDirection
 } from '../../shared/types.ts'
+import { selectionSummary } from '../transfer-view.ts'
 import { Icon } from './Icons.tsx'
 
 type SortField = 'name' | 'size' | 'mtime'
@@ -327,21 +328,6 @@ export function FilePane(props: FilePaneProps) {
     : 'disconnected'
 
   const renderEndpointSubbar = () => {
-    const transferIcon =
-      props.transferDirection === 'remote-to-remote'
-        ? 'arrows-up-down'
-        : props.transferDirection === 'download'
-          ? 'download'
-          : 'upload'
-    const transferText =
-      props.transferDirection === 'remote-to-remote'
-        ? props.narrow
-          ? t('panes.pane.send')
-          : t('panes.pane.sendTo', { target: props.otherPaneTitle || t('panes.common.remote') })
-        : props.transferDirection === 'download'
-          ? t('panes.pane.download')
-          : t('panes.pane.upload')
-
     return (
       <div class="pane-subbar">
         <div ref={endpointMenuRef} class="pane-endpoint-wrap">
@@ -462,16 +448,6 @@ export function FilePane(props: FilePaneProps) {
         </div>
 
         {props.headerAccessory}
-
-        {props.connected && selectedEntries.length > 0 && props.canTransfer && (
-          <button
-            class="btn primary xs"
-            onClick={() => props.onTransferSelected(selectedEntries)}
-          >
-            <Icon name={transferIcon} size={11} />
-            {transferText} ({selectedEntries.length})
-          </button>
-        )}
       </div>
     )
   }
@@ -725,17 +701,72 @@ export function FilePane(props: FilePaneProps) {
         </>
       )}
 
-      <div class="pane-footer">
-        <span>
-          {t('panes.pane.itemCount', { count: filteredEntries.length })}
-          {selectedEntries.length > 0
-            ? ` · ${t('panes.pane.selectedCount', { count: selectedEntries.length })}`
-            : ''}
-        </span>
-        <span class="pane-footer-hint" style={{ opacity: 0.75 }}>
-          {t('panes.pane.contextHint')}
-        </span>
-      </div>
+      {props.connected && selectedEntries.length > 0 && props.canTransfer ? (
+        <SelectionBar
+          entries={selectedEntries}
+          direction={props.transferDirection ?? 'upload'}
+          targetTitle={props.otherPaneTitle || t('panes.common.remote')}
+          onTransfer={() => props.onTransferSelected(selectedEntries)}
+          onClear={() => props.onSelectChange(new Set())}
+        />
+      ) : (
+        <div class="pane-footer">
+          <span>
+            {t('panes.pane.itemCount', { count: filteredEntries.length })}
+            {selectedEntries.length > 0
+              ? ` · ${t('panes.pane.selectedCount', { count: selectedEntries.length })}`
+              : ''}
+          </span>
+          <span class="pane-footer-hint" style={{ opacity: 0.75 }}>
+            {t('panes.pane.contextHint')}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The pane footer while entries are selected and can be transferred: count and size, the transfer
+ * to the other pane, and a way to clear the selection. Shrinks down to icons in a narrow pane.
+ */
+function SelectionBar(props: {
+  entries: FileEntry[]
+  direction: TransferDirection
+  targetTitle: string
+  onTransfer: () => void
+  onClear: () => void
+}) {
+  const { count, bytes } = selectionSummary(props.entries)
+  const icon = props.direction === 'remote-to-remote' ? 'arrows-up-down' : props.direction === 'download' ? 'download' : 'upload'
+  const label =
+    props.direction === 'remote-to-remote'
+      ? t('panes.pane.send')
+      : props.direction === 'download'
+        ? t('panes.pane.download')
+        : t('panes.pane.upload')
+  const title = t('panes.pane.transferSelectedTitle', { count, target: props.targetTitle })
+  return (
+    <div class="pane-footer selection-mode" role="toolbar" aria-label={t('panes.pane.selectionBarLabel')}>
+      <span class="pane-selection-info" title={t('panes.pane.selectedCount', { count })}>
+        <strong class="pane-selection-word">{t('panes.pane.selectedCount', { count })}</strong>
+        <strong class="pane-selection-number">{count}</strong>
+        {bytes !== null && <span class="pane-selection-size"> · {formatBytes(bytes)}</span>}
+      </span>
+      <span class="pane-selection-actions">
+        <button class="btn primary xs" onClick={props.onTransfer} title={title} aria-label={title}>
+          <Icon name={icon} size={11} />
+          <span class="pane-selection-label">{label}</span>
+        </button>
+        <button
+          class="icon-btn sm"
+          onClick={props.onClear}
+          title={t('panes.pane.clearSelection')}
+          aria-label={t('panes.pane.clearSelection')}
+        >
+          <Icon name="close" size={12} />
+        </button>
+      </span>
     </div>
   )
 }

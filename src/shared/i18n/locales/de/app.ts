@@ -22,9 +22,6 @@ export default {
   'app.finder.needRemote': 'Verbinde dich mit einem Remote-Host, bevor du Dateien aus dem Finder ziehst.',
   'app.finder.queued_one': '{count} Datei aus dem Finder in der Warteschlange',
   'app.finder.queued_other': '{count} Dateien aus dem Finder in der Warteschlange',
-  'app.finder.uploading': 'Lade aus dem Finder hoch: {name}...',
-  'app.finder.uploaded_one': '{count} Datei aus dem Finder nach {dir} hochgeladen',
-  'app.finder.uploaded_other': '{count} Dateien aus dem Finder nach {dir} hochgeladen',
   'app.finder.diffUnavailable': 'Dateien, die du von außerhalb von Orca hereinziehst, lassen sich vor dem Upload nicht vergleichen.',
 
   'app.workspace.localSynced': 'Lokale Ansicht mit {workspace} synchronisiert',
@@ -46,9 +43,6 @@ export default {
   'app.hosts.refreshed_one': '{count} Host aktualisiert',
   'app.hosts.refreshed_other': '{count} Hosts aktualisiert',
 
-  'app.transfers.runningOne': '{name} ({percent} %)',
-  'app.transfers.runningMany_one': '{count} Übertragung läuft ({percent} %)',
-  'app.transfers.runningMany_other': '{count} Übertragungen laufen ({percent} %)',
 
   'app.extract.running': '{name} wird entpackt...',
   'app.extract.done': 'Entpackt nach {path}',
@@ -94,10 +88,6 @@ export default {
   'app.tabs.transfersShort': 'Übertr.',
   'app.tabs.transferQueue': 'Übertragungswarteschlange',
   'app.split.dragToResize': 'Zum Ändern der Größe ziehen',
-  'app.drawer.paused_one': '{count} pausiert',
-  'app.drawer.paused_other': '{count} pausiert',
-  'app.drawer.completed_one': '{count} abgeschlossen',
-  'app.drawer.completed_other': '{count} abgeschlossen',
 
   'app.editor.saved': 'Gespeichert: {name}',
   'app.editor.reloaded': 'Datei neu geladen',

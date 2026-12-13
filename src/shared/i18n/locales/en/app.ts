@@ -21,9 +21,6 @@ export default {
   'app.finder.needRemote': 'Connect to a remote host before dragging files from Finder.',
   'app.finder.queued_one': '{count} file from Finder queued',
   'app.finder.queued_other': '{count} files from Finder queued',
-  'app.finder.uploading': 'Uploading from Finder: {name}...',
-  'app.finder.uploaded_one': '{count} file uploaded from Finder to {dir}',
-  'app.finder.uploaded_other': '{count} files uploaded from Finder to {dir}',
   'app.finder.diffUnavailable': "Files dropped from outside Orca can't be compared before the upload.",
 
   'app.workspace.localSynced': 'Local pane synced with {workspace}',
@@ -45,9 +42,6 @@ export default {
   'app.hosts.refreshed_one': '{count} host refreshed',
   'app.hosts.refreshed_other': '{count} hosts refreshed',
 
-  'app.transfers.runningOne': '{name} ({percent}%)',
-  'app.transfers.runningMany_one': '{count} transfer running ({percent}%)',
-  'app.transfers.runningMany_other': '{count} transfers running ({percent}%)',
 
   'app.extract.running': 'Extracting {name}...',
   'app.extract.done': 'Extracted to {path}',
@@ -93,10 +87,6 @@ export default {
   'app.tabs.transfersShort': 'Xfers',
   'app.tabs.transferQueue': 'Transfer queue',
   'app.split.dragToResize': 'Drag to resize',
-  'app.drawer.paused_one': '{count} paused',
-  'app.drawer.paused_other': '{count} paused',
-  'app.drawer.completed_one': '{count} completed',
-  'app.drawer.completed_other': '{count} completed',
 
   'app.editor.saved': 'Saved: {name}',
   'app.editor.reloaded': 'File reloaded',

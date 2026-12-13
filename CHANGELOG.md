@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+### Changed
+- **Calmer upload and transfer UI (#20):** split mode now shows a compact one-line bottom transfer strip by default (auto-expanding the drawer only on new errors without stealing focus), replaces error red on active transfers with blue (`--primary`), uses a single-row status-filtered drawer toolbar and compact two-line transfer rows with a keyboard-accessible `⋯` menu for priority and ordering, groups completed transfers under a collapsible summary row, moves the selection transfer action into a responsive pane footer, and surfaces live progress and cancellation for Finder chunked uploads.
+
+### Fixed
+- **Queue clear & folder sync safety (#20, #17):** clearing completed transfers no longer drops resumable cancelled transfers, and folder sync tracks its transfer outcomes independently so clearing completed items never causes pending target-only deletions to be skipped.
+
 ## 0.6.0
 
 ### Added

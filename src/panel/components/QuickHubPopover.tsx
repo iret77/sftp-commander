@@ -218,7 +218,7 @@ export function QuickHubPopover(props: QuickHubPopoverProps) {
                   tx.direction === 'remote-to-remote' ? '⇄' : tx.direction === 'upload' ? '↑' : '↓'
                 return (
                   <div key={tx.id} class="hub-tx-row">
-                    <span class={`tx-dir ${tx.direction}`}>{dirSymbol}</span>
+                    <span class={`tx-dir s-${tx.status}`}>{dirSymbol}</span>
                     <div class="hub-tx-info">
                       <div class="hub-tx-name" title={tx.name}>
                         {tx.name}
