@@ -57,10 +57,19 @@ export interface HostProfile {
   hasSecret?: boolean
 }
 
+/** Where one pane is: its endpoint and the folder it lists there. */
+export interface PersistedPaneLocation {
+  endpoint: PaneEndpoint
+  /** The folder on `endpoint`; null while the pane switched there but listed nothing yet. */
+  path: string | null
+}
+
 export interface PersistedSessionState {
   lastHostId: string | null
   wasConnected: boolean
+  /** The last folder listed on this computer, by any pane: only a default for a pane without its own. */
   lastLocalPath: string | null
+  /** The last folder listed per host, by any pane: only a default for a pane without its own. */
   remotePathsByHost: Record<string, string>
   activeTab: 'local' | 'remote' | 'transfers'
   layout?: LayoutMode
@@ -70,6 +79,57 @@ export interface PersistedSessionState {
   rightEndpoint?: PaneEndpoint | null
   /** Panes that follow Orca's focused workspace (default: both). */
   followWorkspace?: { left: boolean; right: boolean }
+  /**
+   * Each pane's own folder, so two panes on the same host (or both on this computer) keep their
+   * own. Only `session.savePane` and `panes.navigate` change them.
+   */
+  leftLocation?: PersistedPaneLocation
+  rightLocation?: PersistedPaneLocation
+  /** The revision the latest `panes.navigate` got; 0 before the first. Only ever grows. */
+  navRevision?: number
+  /** Per pane, the revision of the latest `panes.navigate` that moved it (0: none did). */
+  paneRevisions?: Record<PaneId, number>
+}
+
+/** A pane target an agent asks for: `host` 'local', a host id, or left out for the pane's endpoint. */
+export interface PaneNavigateTarget {
+  host?: string
+  path: string
+}
+
+/** A validated pane target: the endpoint and the canonical folder there. */
+export interface ResolvedPaneTarget {
+  /** 'local' or the host id. */
+  host: string
+  endpoint: PaneEndpoint
+  path: string
+}
+
+export interface PanesNavigateResult {
+  ok: true
+  revision: number
+  left?: ResolvedPaneTarget
+  right?: ResolvedPaneTarget
+}
+
+/** What the panel saves for one pane: its endpoint and, once listed, the folder it shows. */
+export interface PaneSaveInput {
+  paneId: PaneId
+  /** Null only for the right pane, when it shows no host. */
+  endpoint: PaneEndpoint | null
+  /** The folder the pane lists; left out keeps the stored one while the endpoint stays the same. */
+  path?: string | null
+  /** The latest `panes.navigate` revision the panel has applied. */
+  baseRevision: number
+}
+
+/** One pane as `panes.get` reports it. */
+export interface PaneStateReport {
+  host: string | null
+  endpoint: PaneEndpoint | null
+  path: string | null
+  /** The revision of the latest `panes.navigate` that moved this pane (0: none did). */
+  revision: number
 }
 
 export interface SaveHostInput {

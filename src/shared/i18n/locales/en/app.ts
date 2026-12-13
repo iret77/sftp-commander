@@ -34,6 +34,8 @@ export default {
   'app.follow.needsBinding': 'Not following “{workspace}”: {host} needs SSH details first',
   'app.follow.unreachable': 'Not following “{workspace}”: {host} is not reachable',
   'app.follow.folderMissing': 'Could not open the folder of workspace “{workspace}”',
+  'app.agentNav.unreachable': 'An agent asked for {path} on {host}, but {host} is not reachable',
+  'app.agentNav.folderFailed': 'An agent asked for {path}, but the folder could not be opened',
   'app.bookmarks.added': 'Bookmarked {path}',
   'app.bookmarks.exists': '{path} is already bookmarked',
   'app.bookmarks.removed': 'Bookmark removed',

@@ -38,7 +38,7 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
 - **Smart responsive layout (Tabs ↔ Menu ↔ Split):**
   - **Split mode (`>= 520px`, Electerm style):** side-by-side panes with a resizable divider, **synchronized navigation (`🔗 Sync`)**, drag and drop between panes, **drag straight from the macOS Finder** to upload, and a one-line transfer strip with overall progress that opens into the full list (it opens by itself when a transfer fails).
   - **Tabs mode (`< 520px` or manual):** `Local` | `Remote` | `Transfers` with a dynamic badge/red dot; below `310px` the tabs turn into a compact dropdown menu.
-- **Full session persistence:** remembers both panes' endpoints, the local and per-host remote folders, layout, divider and `Sync` state when you leave and return to the panel.
+- **Full session persistence:** remembers each pane's host and folder (two panes on the same host keep their own), layout, divider and `Sync` state when you leave and return to the panel.
 - **Maximum overwrite safety:** automatic conflict detection for uploads, downloads and remote-to-remote transfers with the **destination server explicitly highlighted** (even when the paths are identical), **line-by-line visual diff**, and the options **Create a `.bak` backup before replacing**, **Rename and keep both** or **Skip conflicting files**.
 
 ![SFTP Commander transfer queue](./assets/screenshot.png)
@@ -48,6 +48,23 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
 - **Quick editor + Markdown and image preview:** edit `.md`, `.txt`, `.srt`, `.json`, `.yml`, `.env` and code right in the panel (`⌘S` / `⌘F`), toggle **Edit ↔ Preview** for Markdown files, and view images (`.png`, `.jpg`, `.svg`, `.webp`, `.gif`) with zoom without downloading them.
 - **Context menu (right click):** upload/download (normal or priority), edit, view image, `tail -f`, compress (`.zip` / `.tar.gz` on the server or locally), extract (`.zip`, `.tar.gz`, `.tgz`, `.tar`, `.tar.bz2`, `.tar.xz`, `.gz`, `.7z`, `.rar`; compressing and extracting run without a time limit and can be cancelled), new folder, new file, rename, copy path, `chmod` and delete with confirmation.
 - **Languages:** the panel, messages and notifications follow Orca's interface language — English, Português (Brasil), Español and Deutsch; any other language falls back to English. Command and setting names in Orca's settings stay in English, since Orca does not translate plugin manifests.
+
+## Agent control (local CLI)
+
+Agents on the computer where Orca Desktop runs can point one or both panes at a folder with `scripts/sftp-commander-ctl.mjs` (plain Node.js, no dependencies; it is in the plugin folder):
+
+```bash
+node scripts/sftp-commander-ctl.mjs hosts --json        # exact host ids
+node scripts/sftp-commander-ctl.mjs get --json          # where the panes are
+node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
+  --right-host "$HOST_ID" --right /var/www/app --open --json
+```
+
+- `--*-host` is `local` or an exact host id from `hosts`; left out, the pane keeps its host. Names and partial ids are refused.
+- Every folder must exist and be a folder; it is resolved to its real path. If one pane's target is refused, neither pane moves, and no pane ever falls back to a home folder.
+- `--open` also shows the panel (`orca plugin open <publisher>.sftp-commander`; the key is looked up in `orca plugin list`, or pass `--plugin-key`).
+- The CLI talks to the plugin over a private Unix socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, else `~/.config/sftp-commander/control.sock`; folder `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` overrides the path). There is no TCP port.
+- Agents on a remote headless Orca runtime (`orca serve`) cannot reach that socket: that needs an authorized plugin RPC relay in Orca, which Orca does not offer yet. The CLI then fails with `no_control_socket`.
 
 ## Development and validation
 

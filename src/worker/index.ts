@@ -1,4 +1,5 @@
 import { readdir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import '../protocol.ts'
@@ -17,6 +18,7 @@ import type {
   ConnectionStatus,
   HostProfile,
   HostSftpState,
+  PanesNavigateResult,
   PersistedSessionState,
   PluginUserSettings,
   Side,
@@ -33,6 +35,15 @@ import { ArchiveJobs } from './archive-jobs.ts'
 import { registerFolderSync, shutdownFolderSync } from './folder-sync.ts'
 import { addBookmark, bookmarksOfHost, removeBookmark } from '../shared/bookmarks.ts'
 import { sanitizeFollowFlags } from '../shared/workspace-follow.ts'
+import {
+  applyNavigation,
+  applyPaneSave,
+  reportPane,
+  sanitizeEndpoint,
+  sanitizePaneFields
+} from '../shared/pane-session.ts'
+import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
+import { validateNavigation } from './pane-navigation.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
@@ -90,6 +101,8 @@ let activeManager: TransferManager | null = null
 let activeHostPollTimer: ReturnType<typeof setInterval> | null = null
 let activeArchiveJobs: ArchiveJobs | null = null
 let activeTailSessions: TailSessions | null = null
+/** The local control socket (see control-socket.ts); resolves to null when it is off or failed. */
+let activeControlServer: Promise<ControlServer | null> | null = null
 
 export default function activate(orca: OrcaWorkerApi): void {
   const transports = new Map<string, RemoteTransport>()
@@ -326,48 +339,80 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (cachedSession) return cachedSession
     try {
       const raw = (await orca.storage.get(STORAGE_SESSION_KEY)) as Partial<PersistedSessionState> | null
-      cachedSession = {
+      const lastLocalPath = typeof raw?.lastLocalPath === 'string' ? raw.lastLocalPath : null
+      const remotePathsByHost: Record<string, string> = {}
+      if (raw?.remotePathsByHost && typeof raw.remotePathsByHost === 'object') {
+        for (const [hostId, path] of Object.entries(raw.remotePathsByHost)) {
+          if (typeof path === 'string' && path) remotePathsByHost[hostId] = path
+        }
+      }
+      const loaded: PersistedSessionState = {
         lastHostId: typeof raw?.lastHostId === 'string' ? raw.lastHostId : null,
         wasConnected: Boolean(raw?.wasConnected),
-        lastLocalPath: typeof raw?.lastLocalPath === 'string' ? raw.lastLocalPath : null,
-        remotePathsByHost:
-          raw?.remotePathsByHost && typeof raw.remotePathsByHost === 'object'
-            ? { ...raw.remotePathsByHost }
-            : {},
+        lastLocalPath,
+        remotePathsByHost,
         activeTab:
           raw?.activeTab === 'remote' || raw?.activeTab === 'transfers' ? raw.activeTab : 'local',
         layout: raw?.layout === 'split' || raw?.layout === 'tabs' ? raw.layout : undefined,
         splitRatio: typeof raw?.splitRatio === 'number' ? raw.splitRatio : undefined,
         syncBrowsing: Boolean(raw?.syncBrowsing),
-        leftEndpoint:
-          raw?.leftEndpoint && (raw.leftEndpoint.kind === 'local' || raw.leftEndpoint.kind === 'remote')
-            ? raw.leftEndpoint
-            : { kind: 'local' },
-        rightEndpoint:
-          raw?.rightEndpoint && (raw.rightEndpoint.kind === 'local' || raw.rightEndpoint.kind === 'remote')
-            ? raw.rightEndpoint
-            : undefined,
-        followWorkspace: sanitizeFollowFlags(raw?.followWorkspace)
+        followWorkspace: sanitizeFollowFlags(raw?.followWorkspace),
+        ...sanitizePaneFields(raw, { lastLocalPath, remotePathsByHost })
       }
+      // A write that came in while the store was read wins over what was read.
+      cachedSession ??= loaded
     } catch {
-      cachedSession = { ...DEFAULT_SESSION, remotePathsByHost: {} }
+      cachedSession ??= {
+        ...DEFAULT_SESSION,
+        remotePathsByHost: {},
+        ...sanitizePaneFields(null, { lastLocalPath: null, remotePathsByHost: {} })
+      }
     }
     return cachedSession
   }
 
+  let sessionWrites: Promise<void> = Promise.resolve()
+
+  /**
+   * Changes the session in one step: `update` gets the current session and nothing else can
+   * change it in between, so concurrent updates never lose each other's changes. The store gets
+   * the latest session, in order.
+   */
+  async function updateSession(
+    update: (cur: PersistedSessionState) => PersistedSessionState
+  ): Promise<PersistedSessionState> {
+    await loadSession()
+    const next = update(cachedSession!)
+    cachedSession = next
+    const write = sessionWrites.then(() =>
+      orca.storage.set(STORAGE_SESSION_KEY, toJson(cachedSession) as unknown as import('orca/worker').JsonValue)
+    )
+    sessionWrites = write.catch(() => undefined)
+    await write
+    return next
+  }
+
+  /** Session fields only `session.savePane` and `panes.navigate` may change. */
+  const PANE_FIELDS = [
+    'leftEndpoint',
+    'rightEndpoint',
+    'leftLocation',
+    'rightLocation',
+    'navRevision',
+    'paneRevisions'
+  ] as const
+
   async function patchSession(patch: Partial<PersistedSessionState>): Promise<PersistedSessionState> {
-    const cur = await loadSession()
-    const next: PersistedSessionState = {
+    const clean: Partial<PersistedSessionState> = { ...patch }
+    for (const key of PANE_FIELDS) delete clean[key]
+    return updateSession((cur) => ({
       ...cur,
-      ...patch,
+      ...clean,
       remotePathsByHost: {
         ...cur.remotePathsByHost,
-        ...(patch.remotePathsByHost || {})
+        ...(clean.remotePathsByHost || {})
       }
-    }
-    cachedSession = next
-    await orca.storage.set(STORAGE_SESSION_KEY, toJson(next) as unknown as import('orca/worker').JsonValue)
-    return next
+    }))
   }
 
   async function refreshHosts(): Promise<HostProfile[]> {
@@ -678,13 +723,87 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  handle('session.save', async (patch) => {
-    const session = await patchSession(patch)
-    if ('leftEndpoint' in patch || 'rightEndpoint' in patch) {
-      updateStatusBar(transferManager.getSnapshot())
+  handle('session.save', async (patch) => ({ session: await patchSession(patch ?? {}) }))
+
+  handle('session.savePane', async (input) => {
+    const endpoint = input?.endpoint === null ? null : sanitizeEndpoint(input?.endpoint)
+    if (
+      !input ||
+      (input.paneId !== 'left' && input.paneId !== 'right') ||
+      typeof input.baseRevision !== 'number' ||
+      (input.path !== undefined && input.path !== null && typeof input.path !== 'string') ||
+      (endpoint === null && (input.endpoint !== null || input.paneId === 'left'))
+    ) {
+      const err = new Error('session.savePane: invalid input') as Error & { code?: string }
+      err.code = 'invalid_params'
+      throw err
     }
-    return { session }
+    let accepted = false
+    const session = await updateSession((cur) => {
+      const result = applyPaneSave(cur, { ...input, endpoint })
+      accepted = result.accepted
+      return result.session
+    })
+    if (accepted) updateStatusBar(transferManager.getSnapshot())
+    return { accepted, session }
   })
+
+  /** Marks a host connected after `panes.navigate` opened its SFTP session, as a connect does. */
+  async function markNavigatedHostConnected(profile: HostProfile): Promise<void> {
+    const transport = transports.get(profile.id)
+    if (!transport || !transport.isAlive) return
+    manuallyDisconnected.delete(profile.id)
+    const prev = hostStates.get(profile.id)
+    const remoteHome = prev?.remoteHome ?? (await transport.realpath('.').catch(() => undefined))
+    hostStates.set(profile.id, {
+      hostId: profile.id,
+      hostName: profile.name,
+      state: 'connected',
+      source: prev?.source ?? (profile.orcaStatus === 'connected' ? 'orca' : 'sftp'),
+      transportMode: transport.mode,
+      remoteHome
+    })
+  }
+
+  /**
+   * Agent navigation: validate everything (see pane-navigation.ts), then move the panes' persisted
+   * state in one step under a new revision and tell the open panels.
+   */
+  async function navigatePanes(input: unknown): Promise<PanesNavigateResult> {
+    const validated = await validateNavigation(input, {
+      session: loadSession,
+      hosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
+      connect: (hostId) => getOrConnectTransport(hostId, false)
+    })
+    for (const profile of validated.profiles.values()) await markNavigatedHostConnected(profile)
+    let revision = 0
+    await updateSession((cur) => {
+      const result = applyNavigation(cur, validated.targets)
+      revision = result.revision
+      return result.session
+    })
+    if (validated.profiles.size) {
+      refreshLegacyConnectionStatus()
+      post('hostStates.updated', getHostStatesSnapshot())
+      post('connection.updated', connectionStatus)
+    }
+    updateStatusBar(transferManager.getSnapshot())
+    const event = { revision, left: validated.targets.left, right: validated.targets.right }
+    post('panes.navigate', event)
+    return { ok: true, ...event }
+  }
+
+  async function reportPanes(): Promise<{
+    revision: number
+    left: ReturnType<typeof reportPane>
+    right: ReturnType<typeof reportPane>
+  }> {
+    const session = await loadSession()
+    return { revision: session.navRevision ?? 0, left: reportPane(session, 'left'), right: reportPane(session, 'right') }
+  }
+
+  handle('panes.navigate', (input) => navigatePanes(input))
+  handle('panes.get', () => reportPanes())
 
   handle('hosts.list', async () => {
     const hosts = await refreshHosts()
@@ -870,14 +989,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handle('fs.list', async ({ side, path, hostId }) => {
+    // Listing never writes the session: the panel saves a pane once it shows the listing
+    // (`session.savePane`), so a listing that arrives late cannot move a pane an agent moved since.
     if (side === 'local') {
       const res = await listLocalDir(path)
-      void patchSession({ lastLocalPath: res.path }).catch(() => undefined)
       return { side: 'local' as const, path: res.path, entries: res.entries }
     }
     const transport = await resolveActiveTransport(hostId)
     const res = await transport.listDir(path || '.')
-    void patchSession({ remotePathsByHost: { [transport.hostId]: res.path } }).catch(() => undefined)
     return { side: 'remote' as const, path: res.path, entries: res.entries }
   })
 
@@ -1455,6 +1574,40 @@ export default function activate(orca: OrcaWorkerApi): void {
     getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts)
   })
 
+  // Local control socket for agents on this computer (scripts/sftp-commander-ctl.mjs)
+  const socketLocation = resolveControlSocket(process.env, homedir())
+  if (socketLocation.enabled) {
+    activeControlServer = startControlServer(socketLocation.path, {
+      'hosts.list': async () => {
+        const hosts = await refreshHosts()
+        const states = getHostStatesSnapshot()
+        return {
+          hosts: hosts.map((h) => ({
+            id: h.id,
+            name: h.name,
+            kind: h.kind,
+            source: h.sourceLabel,
+            state: states[h.id]?.state ?? 'disconnected',
+            needsSshBinding: Boolean(h.needsSshBinding)
+          }))
+        }
+      },
+      'panes.get': () => reportPanes(),
+      'panes.navigate': (params) => navigatePanes(params)
+    }).then(
+      (server) => {
+        orca.log(`SFTP Commander control socket: ${server.path}`)
+        return server
+      },
+      (err: unknown) => {
+        orca.log(`SFTP Commander control socket not started: ${err instanceof Error ? err.message : String(err)}`)
+        return null
+      }
+    )
+  } else {
+    orca.log(`SFTP Commander control socket off: ${socketLocation.reason}`)
+  }
+
   orca.log('SFTP Commander worker activated')
 }
 
@@ -1464,6 +1617,10 @@ function mapTask<T, U>(task: RunningTask<T>, map: (value: T) => U): RunningTask<
 }
 
 export async function deactivate(): Promise<void> {
+  // First, so no agent request starts while the rest shuts down.
+  const controlServer = activeControlServer
+  activeControlServer = null
+  await (await controlServer)?.close()
   if (activeHostPollTimer) {
     clearInterval(activeHostPollTimer)
     activeHostPollTimer = null

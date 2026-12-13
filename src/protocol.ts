@@ -12,7 +12,12 @@ import type {
   HostSftpState,
   ImagePreviewPayload,
   LineEnding,
+  PaneSaveInput,
+  PaneStateReport,
+  PaneNavigateTarget,
+  PanesNavigateResult,
   PersistedSessionState,
+  ResolvedPaneTarget,
   PluginUserSettings,
   SaveHostInput,
   SearchResultEntry,
@@ -46,9 +51,38 @@ declare module 'orca' {
         session: PersistedSessionState
       }
     }
+    /**
+     * Saves the panel's session fields. The per-pane fields (endpoints, locations, revisions) are
+     * ignored here: they change only through `session.savePane` and `panes.navigate`.
+     */
     'session.save': {
       input: Partial<PersistedSessionState>
       output: { session: PersistedSessionState }
+    }
+    /**
+     * Saves one pane: its endpoint and, once listed, its folder. Dropped (`accepted: false`) when
+     * `baseRevision` is older than the `panes.navigate` that last moved the pane.
+     */
+    'session.savePane': {
+      input: PaneSaveInput
+      output: { accepted: boolean; session: PersistedSessionState }
+    }
+
+    // Agent navigation (also served over the local control socket)
+    /**
+     * Points one or both panes at a host and folder. Everything is validated first (exact host
+     * id, folder exists and is a folder, canonical path); on any problem nothing changes and the
+     * request fails with `invalid_params`. On success the panes' persisted state moves under a new
+     * revision and open panels get `panes.navigate`. `openPanel` is for the CLI helper, which
+     * opens the panel with `orca plugin open`; the worker cannot open panels itself.
+     */
+    'panes.navigate': {
+      input: { left?: PaneNavigateTarget; right?: PaneNavigateTarget; openPanel?: boolean }
+      output: PanesNavigateResult
+    }
+    /** The panes as persisted: endpoint, folder and the revision that last moved each. */
+    'panes.get': {
+      output: { revision: number; left: PaneStateReport; right: PaneStateReport }
     }
 
     // Host discovery & connection management
@@ -387,5 +421,7 @@ declare module 'orca' {
     'tail.data': { tailId: string; chunk: string }
     'tail.closed': { tailId: string; reason?: string }
     'quickHub.toggle': { open?: boolean }
+    /** An agent moved panes (`panes.navigate`); a panel that applied a newer revision ignores it. */
+    'panes.navigate': { revision: number; left?: ResolvedPaneTarget; right?: ResolvedPaneTarget }
   }
 }

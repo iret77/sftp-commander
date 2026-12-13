@@ -35,6 +35,8 @@ export default {
   'app.follow.needsBinding': 'Não seguindo “{workspace}”: {host} precisa primeiro dos dados SSH',
   'app.follow.unreachable': 'Não seguindo “{workspace}”: {host} não está acessível',
   'app.follow.folderMissing': 'Não foi possível abrir a pasta do workspace “{workspace}”',
+  'app.agentNav.unreachable': 'Um agente pediu {path} em {host}, mas {host} não está acessível',
+  'app.agentNav.folderFailed': 'Um agente pediu {path}, mas não foi possível abrir a pasta',
   'app.bookmarks.added': 'Favoritado: {path}',
   'app.bookmarks.exists': '{path} já está nos favoritos',
   'app.bookmarks.removed': 'Favorito removido',

@@ -1,3 +1,4 @@
+import { sameEndpoint } from '../shared/pane-session.ts'
 import type { FileEntry, PaneEndpoint } from '../shared/types.ts'
 
 export interface PaneState {
@@ -28,11 +29,7 @@ export const EMPTY_PANE: PaneState = {
   showHidden: true
 }
 
-export function sameEndpoint(a: PaneEndpoint | null | undefined, b: PaneEndpoint | null | undefined): boolean {
-  if (!a || !b) return !a && !b
-  if (a.kind === 'local' || b.kind === 'local') return a.kind === b.kind
-  return a.hostId === b.hostId
-}
+export { sameEndpoint }
 
 /**
  * Points the pane at `endpoint`. Another endpoint drops the old listing (entries, path, selection)
