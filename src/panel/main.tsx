@@ -71,11 +71,15 @@ import { panePathFor } from '../shared/pane-session.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
 import {
-  applyPaneListing,
+  commitPaneListing as commitListing,
+  loadPaneDirectory as loadListing,
+  type PaneListingDeps,
+  refreshPane as refreshListing
+} from './pane-listing.ts'
+import {
   beginPaneListing,
   clearPaneListing,
   EMPTY_PANE,
-  failPaneListing,
   paneActionTarget,
   type PaneState,
   sameEndpoint,
@@ -388,51 +392,40 @@ function App() {
     }).catch(() => undefined)
   }, [])
 
-  /** Shows a listing of `endpoint` in the pane, unless the pane moved on to another endpoint or request meanwhile. */
-  const commitPaneListing = useCallback(
-    (paneId: PaneId, endpoint: PaneEndpoint, token: number, listing: { path: string; entries: FileEntry[] }) => {
-      const prev = getPane(paneId)
-      if (patchPane(paneId, (p) => applyPaneListing(p, endpoint, token, listing)) === prev) return false
-      if (endpoint.kind === 'local') lastLocalPathRef.current = listing.path
-      else remotePathsByHostRef.current[endpoint.hostId] = listing.path
-      // Persisted only now that the pane shows it: a listing that was dropped never moves the pane.
-      savePane(paneId, endpoint, listing.path)
-      return true
-    },
-    [getPane, patchPane, savePane]
+  /** How the pane's listings are made (see pane-listing.ts). */
+  const paneListingDeps = useMemo<PaneListingDeps>(
+    () => ({
+      navTokens: navTokensRef.current,
+      getPane,
+      patchPane,
+      nextListingToken,
+      list: (endpoint, path) =>
+        requestWorker('fs.list', {
+          side: endpoint.kind,
+          path,
+          hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
+        }),
+      shown: (paneId, endpoint, path) => {
+        if (endpoint.kind === 'local') lastLocalPathRef.current = path
+        else remotePathsByHostRef.current[endpoint.hostId] = path
+        savePane(paneId, endpoint, path)
+      }
+    }),
+    [getPane, nextListingToken, patchPane, savePane]
   )
 
-  /**
-   * Lists `targetPath` on `endpoint` into the pane. 'stale': the pane switched endpoints or started a
-   * newer listing meanwhile, and the answer was dropped. `quiet` reports a failure only by the result.
-   * Every listing is a navigation of the pane (it supersedes a workspace jump still waiting there),
-   * except a `refresh` of the folder the pane already shows.
-   */
+  /** Shows a listing of `endpoint` in the pane, unless the pane moved on to another endpoint or request meanwhile. */
+  const commitPaneListing = useCallback(
+    (paneId: PaneId, endpoint: PaneEndpoint, token: number, listing: { path: string; entries: FileEntry[] }) =>
+      commitListing(paneListingDeps, paneId, endpoint, token, listing),
+    [paneListingDeps]
+  )
+
+  /** Lists `targetPath` on `endpoint` into the pane (see `loadPaneDirectory` in pane-listing.ts). */
   const loadPaneDirectory = useCallback(
-    async (
-      paneId: PaneId,
-      endpoint: PaneEndpoint,
-      targetPath?: string,
-      opts?: { quiet?: boolean; refresh?: boolean }
-    ): Promise<'ok' | 'failed' | 'stale'> => {
-      if (!opts?.refresh) beginPaneNavigation(navTokensRef.current, paneId)
-      const token = nextListingToken()
-      const before = getPane(paneId)
-      if (patchPane(paneId, (p) => beginPaneListing(p, endpoint, token)) === before) return 'stale'
-      try {
-        const res = await requestWorker('fs.list', {
-          side: endpoint.kind,
-          path: targetPath,
-          hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
-        })
-        return commitPaneListing(paneId, endpoint, token, res) ? 'ok' : 'stale'
-      } catch (err) {
-        const message = opts?.quiet ? null : err instanceof Error ? err.message : String(err)
-        const prev = getPane(paneId)
-        return patchPane(paneId, (p) => failPaneListing(p, endpoint, token, message)) === prev ? 'stale' : 'failed'
-      }
-    },
-    [commitPaneListing, getPane, nextListingToken, patchPane]
+    (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean; refresh?: boolean }) =>
+      loadListing(paneListingDeps, paneId, endpoint, targetPath, opts),
+    [paneListingDeps]
   )
 
   /** Why an action on the pane's listing is refused (see `paneActionTarget`). */
@@ -647,14 +640,12 @@ function App() {
     [connectHostById, loadPaneDirectory, patchPane, savePane]
   )
 
+  /** Lists the pane's folder again; never displaces a navigation in flight (see pane-listing.ts). */
   const refreshPane = useCallback(
-    async (paneId: PaneId) => {
-      const pane = getPane(paneId)
-      if (!pane.endpoint) return
-      if (pane.endpoint.kind === 'remote' && !isEndpointConnected(pane.endpoint)) return
-      await loadPaneDirectory(paneId, pane.endpoint, pane.path || pane.homePath, { refresh: true })
+    async (paneId: PaneId, opts?: { recover?: boolean }) => {
+      await refreshListing(paneListingDeps, paneId, (endpoint) => isEndpointConnected(endpoint), opts)
     },
-    [getPane, isEndpointConnected, loadPaneDirectory]
+    [isEndpointConnected, paneListingDeps]
   )
 
   /** An agent moved panes (`panes.navigate`, see agent-navigation.ts). */
@@ -1880,7 +1871,7 @@ function App() {
     onDelete: (paneId: PaneId, entries: FileEntry[]) => {
       openPaneModal(paneId, (endpoint, path) => ({ kind: 'delete', paneId, side: endpoint.kind, endpoint, path, entries }))
     },
-    onRefresh: (paneId: PaneId) => void refreshPane(paneId),
+    onRefresh: (paneId: PaneId) => void refreshPane(paneId, { recover: true }),
     onBookmarkFolder: (paneId: PaneId, entry: FileEntry | null) => {
       const folder = !entry ? getPane(paneId).path : entry.isDirectory ? entry.path : posixDirname(entry.path)
       void handleAddBookmark(paneId, folder)
@@ -2007,7 +1998,7 @@ function App() {
         onOpenConnectionsManager={() => setConnectionsOpen(true)}
         onToggleHidden={() => patchPane(paneId, (prev) => ({ ...prev, showHidden: !prev.showHidden }))}
         onNavigate={(p, rel) => void navigatePane(paneId, p, rel)}
-        onRefresh={() => void refreshPane(paneId)}
+        onRefresh={() => void refreshPane(paneId, { recover: true })}
         onSelectChange={(next) => patchPane(paneId, { selected: next })}
         onOpenEntry={(entry) => {
           if (entry.isDirectory) void navigatePane(paneId, entry.path, { kind: 'enter', name: entry.name })
