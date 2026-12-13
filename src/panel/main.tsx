@@ -55,7 +55,7 @@ import {
   type TransferRowAction
 } from './components/TransferPanel.tsx'
 import { TransferStrip } from './components/TransferStrip.tsx'
-import { type PanelUpload, PanelUploadQueue } from './panel-uploads.ts'
+import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
 import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
@@ -1151,12 +1151,18 @@ function App() {
   /**
    * Checks the plan's target for name clashes; without any, runs `run(items)`. With some, the
    * conflict dialog decides: overwrite (optionally keeping a .bak), rename, or skip the clashing items.
+   * On overwrite, `approvedOverwrites` holds the source paths of the clashing items the user chose to replace.
    */
   const runWithConflictCheck = useCallback(
     async (
       plan: TransferPlan,
       items: TransferItem[],
-      run: (items: TransferItem[], renameMap?: Record<string, string>, backupBeforeOverwrite?: boolean) => Promise<void>,
+      run: (
+        items: TransferItem[],
+        renameMap?: Record<string, string>,
+        backupBeforeOverwrite?: boolean,
+        approvedOverwrites?: ReadonlySet<string>
+      ) => Promise<void>,
       diff: (conflict: TransferConflict) => Promise<ConflictDiffResult>
     ) => {
       if (!items.length) return
@@ -1182,7 +1188,7 @@ function App() {
             totalCount: items.length,
             conflicts: check.conflicts,
             diff,
-            overwrite: (backupBeforeOverwrite) => run(items, undefined, backupBeforeOverwrite),
+            overwrite: (backupBeforeOverwrite) => run(items, undefined, backupBeforeOverwrite, conflicting),
             rename: (customNames) => run(items, customNames, false),
             skip: () => run(items.filter((e) => !conflicting.has(e.path)))
           })
@@ -1232,6 +1238,33 @@ function App() {
   const refreshPanesShowingRef = useRef(refreshPanesShowing)
   refreshPanesShowingRef.current = refreshPanesShowing
 
+  /** A panel upload is retried only through the conflict check, against the target as it is now. */
+  const checkPanelUploadRetry = useCallback<RetryConflictCheck>(
+    async (upload, restart) => {
+      const target: PaneEndpoint | null = upload.hostId ? { kind: 'remote', hostId: upload.hostId } : null
+      if (!target) return
+      const plan: TransferPlan = { direction: 'upload', source: { kind: 'local' }, target, targetDir: upload.targetDir }
+      // mtimeMs 0: the dialog leaves out the dropped file's time, which the queue does not keep
+      const item: TransferItem = { path: upload.name, name: upload.name, isDirectory: false, size: upload.totalBytes, mtimeMs: 0 }
+      await runWithConflictCheck(
+        plan,
+        [item],
+        async (chosen, renameMap, backupBeforeOverwrite, approvedOverwrites) => {
+          if (!chosen.length) return
+          restart({
+            name: renameMap?.[item.path] || item.name,
+            allowOverwrite: Boolean(approvedOverwrites?.has(item.path)),
+            backupBeforeOverwrite: Boolean(backupBeforeOverwrite)
+          })
+        },
+        () => Promise.reject(new Error(t('app.finder.diffUnavailable')))
+      )
+    },
+    [runWithConflictCheck]
+  )
+  const checkPanelUploadRetryRef = useRef(checkPanelUploadRetry)
+  checkPanelUploadRetryRef.current = checkPanelUploadRetry
+
   const panelUploadQueueRef = useRef<PanelUploadQueue | null>(null)
   if (!panelUploadQueueRef.current) {
     panelUploadQueueRef.current = new PanelUploadQueue({
@@ -1241,6 +1274,7 @@ function App() {
         finish: (input) => requestWorker('fs.uploadChunkFinish', input)
       },
       onChange: setPanelUploads,
+      checkRetry: (upload, restart) => checkPanelUploadRetryRef.current(upload, restart),
       onSettled: (upload, remaining) => {
         if (remaining === 0 && upload.status === 'completed') {
           refreshPanesShowingRef.current(upload.hostId, upload.targetDir)
@@ -1255,11 +1289,15 @@ function App() {
    * They run one at a time and show in the transfer list with their progress and a Cancel action.
    */
   const uploadFileBlobs = useCallback(
-    (plan: TransferPlan, uploads: { file: File; name: string }[], backupBeforeOverwrite: boolean) => {
+    (
+      plan: TransferPlan,
+      uploads: { file: File; name: string; allowOverwrite: boolean }[],
+      backupBeforeOverwrite: boolean
+    ) => {
       if (!uploads.length || plan.target.kind !== 'remote') return
       const hostId = plan.target.hostId
       panelUploadQueueRef.current!.add(
-        uploads.map(({ file, name }) => ({ source: file, name })),
+        uploads.map(({ file, name, allowOverwrite }) => ({ source: file, name, allowOverwrite })),
         {
           hostId,
           hostName: hostsRef.current.find((h) => h.id === hostId)?.name || hostId,
@@ -1324,10 +1362,14 @@ function App() {
       await runWithConflictCheck(
         plan,
         items,
-        async (chosen, renameMap, backupBeforeOverwrite) => {
+        async (chosen, renameMap, backupBeforeOverwrite, approvedOverwrites) => {
           uploadFileBlobs(
             plan,
-            chosen.map((item) => ({ file: fileByItem.get(item)!, name: renameMap?.[item.path] || item.name })),
+            chosen.map((item) => ({
+              file: fileByItem.get(item)!,
+              name: renameMap?.[item.path] || item.name,
+              allowOverwrite: Boolean(approvedOverwrites?.has(item.path))
+            })),
             Boolean(backupBeforeOverwrite)
           )
         },

@@ -819,7 +819,7 @@ test('E2E: backups never replace an existing backup, and a confirmed overwrite s
     assert.equal([...srv.files.keys()].some((p) => p.startsWith('/root/plain.txt.')), false)
 
     srv.files.set('/root/chunk.txt', memFile('chunk-old'))
-    const up2 = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'chunk.txt' })
+    const up2 = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'chunk.txt', allowOverwrite: true })
     await worker.request('fs.uploadChunkWrite', { uploadId: up2.uploadId, offset: 0, dataBase64: Buffer.from('chunk-new').toString('base64') })
     await worker.request('fs.uploadChunkFinish', { uploadId: up2.uploadId })
     assert.equal(srv.files.get('/root/chunk.txt')?.data.toString('utf8'), 'chunk-new')
@@ -849,11 +849,65 @@ test('E2E: finalizing an upload deletes the existing target only when it really 
     await worker.request('connection.connect', { hostId: saved.host.id })
 
     // The temporary .part vanishes before the final rename: that failure must not delete the target
-    const up = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'target.txt' })
+    const up = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'target.txt', allowOverwrite: true })
     await worker.request('fs.uploadChunkWrite', { uploadId: up.uploadId, offset: 0, dataBase64: Buffer.from('incoming').toString('base64') })
     srv.files.delete('/root/target.txt.orca-sftp.part')
     await assert.rejects(() => worker.request('fs.uploadChunkFinish', { uploadId: up.uploadId }))
     assert.equal(srv.files.get('/root/target.txt')?.data.toString('utf8'), 'keep-me')
+    })
+  } finally {
+    await srv.close()
+  }
+})
+
+test('E2E: a chunked upload without approved overwrite never replaces a file that appeared at its target', async () => {
+  const srv = await startTestSftpServer()
+  try {
+    await withTestWorker(async (worker) => {
+      const saved = await worker.request('hosts.save', {
+        name: 'No Overwrite Server',
+        hostname: '127.0.0.1',
+        port: srv.port,
+        username: 'tester',
+        authMethod: 'password',
+        password: srv.password,
+        defaultRemotePath: '/root'
+      })
+      await worker.request('connection.connect', { hostId: saved.host.id })
+      const upload = async (name: string, content: string, opts: { allowOverwrite?: boolean } = {}) => {
+        const up = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name, ...opts })
+        await worker.request('fs.uploadChunkWrite', { uploadId: up.uploadId, offset: 0, dataBase64: Buffer.from(content).toString('base64') })
+        // The target appears while the upload runs (another client, or while a retried upload was cancelled)
+        if (!srv.files.has(`/root/${name}`)) srv.files.set(`/root/${name}`, memFile('appeared-meanwhile'))
+        return worker.request('fs.uploadChunkFinish', { uploadId: up.uploadId })
+      }
+
+      // No approval: refused, the target is kept and the part file is gone
+      await assert.rejects(() => upload('race.txt', 'incoming'))
+      assert.equal(srv.files.get('/root/race.txt')?.data.toString('utf8'), 'appeared-meanwhile')
+      assert.equal(srv.files.has('/root/race.txt.orca-sftp.part'), false)
+      assert.equal([...srv.files.keys()].some((p) => p.startsWith('/root/race.txt.')), false, 'no backup or leftover')
+
+      // Approved overwrite replaces it
+      srv.files.delete('/root/race.txt')
+      await upload('race.txt', 'approved', { allowOverwrite: true })
+      assert.equal(srv.files.get('/root/race.txt')?.data.toString('utf8'), 'approved')
+
+      // Approved backup-before-overwrite keeps the file that appeared as .bak
+      srv.files.delete('/root/race.txt')
+      const up = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'race.txt', backupBeforeOverwrite: true })
+      await worker.request('fs.uploadChunkWrite', { uploadId: up.uploadId, offset: 0, dataBase64: Buffer.from('with-bak').toString('base64') })
+      srv.files.set('/root/race.txt', memFile('appeared-meanwhile'))
+      await worker.request('fs.uploadChunkFinish', { uploadId: up.uploadId })
+      assert.equal(srv.files.get('/root/race.txt')?.data.toString('utf8'), 'with-bak')
+      assert.equal(srv.files.get('/root/race.txt.bak')?.data.toString('utf8'), 'appeared-meanwhile')
+
+      // Nothing at the target: the upload is published as before
+      await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'fresh.txt' }).then(async (fresh) => {
+        await worker.request('fs.uploadChunkWrite', { uploadId: fresh.uploadId, offset: 0, dataBase64: Buffer.from('fresh').toString('base64') })
+        await worker.request('fs.uploadChunkFinish', { uploadId: fresh.uploadId })
+      })
+      assert.equal(srv.files.get('/root/fresh.txt')?.data.toString('utf8'), 'fresh')
     })
   } finally {
     await srv.close()
