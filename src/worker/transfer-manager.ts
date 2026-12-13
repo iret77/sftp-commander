@@ -13,6 +13,20 @@ import { backupLocalBeforeOverwrite } from './local-fs.ts'
 import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
+export interface EnqueueTransferParams {
+  hostId: string
+  hostName: string
+  sourceSide?: Side
+  sourceHostId?: string
+  sourceHostName?: string
+  targetSide?: Side
+  targetHostId?: string
+  targetHostName?: string
+  direction: TransferDirection
+  items: EnqueueTransferItemInput[]
+  priority?: TransferPriority
+}
+
 export interface EnqueueTransferItemInput {
   sourcePath: string
   targetDir: string
@@ -65,6 +79,86 @@ export interface TransferRunnerHooks {
   getTransport: (hostId: string) => Promise<RemoteTransport>
   onSnapshot: (snapshot: TransferSnapshot) => void
   onQueueSettled?: (summary: { completed: number; failed: number }) => void
+}
+
+/** How a transfer ended, for a caller that waits for it (a folder sync before it deletes). */
+export type TransferOutcome = 'completed' | 'error' | 'cancelled' | 'removed'
+
+/** Result of {@link TransferOutcomeTracker.waitAllCompleted}. */
+export type TransferWaitResult = 'completed' | 'failed' | 'aborted'
+
+/**
+ * Records how each transfer of one enqueue ended, independently of the list the panel shows:
+ * clearing finished items from the queue never loses an outcome. The first outcome of a transfer
+ * counts; a later retry of a failed transfer does not turn it into a success.
+ */
+export class TransferOutcomeTracker {
+  readonly ids: readonly string[]
+  private readonly outcomes = new Map<string, TransferOutcome>()
+  private readonly listeners = new Set<() => void>()
+  private disposed = false
+  private readonly release: (tracker: TransferOutcomeTracker) => void
+
+  constructor(ids: readonly string[], release: (tracker: TransferOutcomeTracker) => void) {
+    this.ids = [...new Set(ids)]
+    this.release = release
+    if (!this.ids.length) this.dispose()
+  }
+
+  /** Called by the TransferManager when a transfer reaches an outcome. */
+  record(id: string, outcome: TransferOutcome): void {
+    if (this.disposed || this.outcomes.has(id) || !this.ids.includes(id)) return
+    this.outcomes.set(id, outcome)
+    for (const fn of [...this.listeners]) fn()
+    if (this.outcomes.size >= this.ids.length) this.dispose()
+  }
+
+  outcomeOf(id: string): TransferOutcome | undefined {
+    return this.outcomes.get(id)
+  }
+
+  /** True once some transfer ended other than completed. */
+  get failed(): boolean {
+    for (const o of this.outcomes.values()) if (o !== 'completed') return true
+    return false
+  }
+
+  get allCompleted(): boolean {
+    return this.outcomes.size >= this.ids.length && !this.failed
+  }
+
+  /**
+   * Resolves 'completed' once every transfer completed, 'failed' as soon as one ended otherwise
+   * (error, cancelled or removed from the queue before it finished), 'aborted' when `signal` fires.
+   */
+  waitAllCompleted(signal?: AbortSignal): Promise<TransferWaitResult> {
+    return new Promise((resolve) => {
+      const check = (): boolean => {
+        let result: TransferWaitResult | null = null
+        if (this.failed) result = 'failed'
+        else if (this.allCompleted) result = 'completed'
+        else if (signal?.aborted) result = 'aborted'
+        if (!result) return false
+        this.listeners.delete(onChange)
+        signal?.removeEventListener('abort', onChange)
+        resolve(result)
+        return true
+      }
+      const onChange = (): void => {
+        check()
+      }
+      if (check()) return
+      this.listeners.add(onChange)
+      signal?.addEventListener('abort', onChange, { once: true })
+    })
+  }
+
+  /** Stops recording (the manager forgets this tracker). */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.release(this)
+  }
 }
 
 const PRIORITY_RANK: Record<TransferPriority, number> = {
@@ -147,6 +241,7 @@ export class TransferManager {
   private readonly hooks: TransferRunnerHooks
   private batchCompleted = 0
   private batchFailed = 0
+  private readonly trackers = new Set<TransferOutcomeTracker>()
 
   constructor(hooks: TransferRunnerHooks, maxConcurrent = 2) {
     this.hooks = hooks
@@ -205,19 +300,32 @@ export class TransferManager {
     }
   }
 
-  enqueue(params: {
-    hostId: string
-    hostName: string
-    sourceSide?: Side
-    sourceHostId?: string
-    sourceHostName?: string
-    targetSide?: Side
-    targetHostId?: string
-    targetHostName?: string
-    direction: TransferDirection
-    items: EnqueueTransferItemInput[]
-    priority?: TransferPriority
-  }): TransferSnapshot {
+  enqueue(params: EnqueueTransferParams): TransferSnapshot {
+    this.addTransfers(params)
+    this.pump()
+    this.scheduleEmit(true)
+    return this.getSnapshot()
+  }
+
+  /**
+   * Enqueues like {@link enqueue} and returns a tracker that records how each new transfer ends,
+   * whatever happens to the queue list meanwhile (the panel may clear completed items at any time).
+   */
+  enqueueTracked(params: EnqueueTransferParams): {
+    ids: string[]
+    snapshot: TransferSnapshot
+    outcomes: TransferOutcomeTracker
+  } {
+    const ids = this.addTransfers(params)
+    const outcomes = new TransferOutcomeTracker(ids, (tracker) => this.trackers.delete(tracker))
+    if (ids.length) this.trackers.add(outcomes)
+    this.pump()
+    this.scheduleEmit(true)
+    return { ids, snapshot: this.getSnapshot(), outcomes }
+  }
+
+  private addTransfers(params: EnqueueTransferParams): string[] {
+    const ids: string[] = []
     const priority = params.priority || 'normal'
     const now = Date.now()
     const sourceSide: Side =
@@ -234,7 +342,8 @@ export class TransferManager {
       targetSide === 'remote' ? params.targetHostName || params.hostName : t('worker.side.local')
 
     for (const input of params.items) {
-      const id = `tx-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+      let id = `tx-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+      while (this.transfers.has(id)) id = `tx-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`
       const finalName = input.targetName?.trim() || input.name
       const targetPath =
         targetSide === 'remote'
@@ -286,11 +395,14 @@ export class TransferManager {
         runActive: false,
         pendingCleanup: null
       })
+      ids.push(id)
     }
+    return ids
+  }
 
-    this.pump()
-    this.scheduleEmit(true)
-    return this.getSnapshot()
+  /** Tells every tracker that watches `id` how it ended (the first outcome counts). */
+  private settle(id: string, outcome: TransferOutcome): void {
+    for (const tracker of [...this.trackers]) tracker.record(id, outcome)
   }
 
   pause(transferId: string): TransferSnapshot {
@@ -342,6 +454,7 @@ export class TransferManager {
       // A run that is still draining after a pause removes the part files itself when it exits.
       if (!entry.runActive) this.startCleanup(entry)
     }
+    if (entry.item.status === 'cancelled') this.settle(transferId, 'cancelled')
     this.scheduleEmit(true)
     return this.getSnapshot()
   }
@@ -355,6 +468,8 @@ export class TransferManager {
       this.startCleanup(entry)
     }
     this.transfers.delete(transferId)
+    // A transfer that had already ended keeps that outcome; any other one never finishes now.
+    this.settle(transferId, 'removed')
     this.scheduleEmit(true)
     return this.getSnapshot()
   }
@@ -377,11 +492,13 @@ export class TransferManager {
     return this.getSnapshot()
   }
 
+  /**
+   * Removes the completed transfers from the list. Cancelled ones stay: they can be restarted, and
+   * the user removes them one by one. Outcome trackers already hold how the removed ones ended.
+   */
   clearCompleted(): TransferSnapshot {
     for (const [id, entry] of this.transfers) {
-      if (entry.item.status === 'completed' || entry.item.status === 'cancelled') {
-        this.transfers.delete(id)
-      }
+      if (entry.item.status === 'completed') this.transfers.delete(id)
     }
     this.scheduleEmit(true)
     return this.getSnapshot()
@@ -555,6 +672,7 @@ export class TransferManager {
         entry.item.speedBps = 0
         entry.item.etaSeconds = 0
         this.batchCompleted++
+        this.settle(entry.item.id, 'completed')
       }
       entry.item.updatedAt = Date.now()
     } catch (err) {
@@ -568,6 +686,7 @@ export class TransferManager {
         entry.item.status = 'error'
         entry.item.error = err instanceof Error ? err.message : String(err)
         this.batchFailed++
+        this.settle(entry.item.id, 'error')
       }
       entry.item.speedBps = 0
       entry.item.etaSeconds = null

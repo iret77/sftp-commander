@@ -14,9 +14,9 @@ import type {
   SyncPair,
   SyncPreview
 } from '../shared/sync-types.ts'
-import type { FileEntry, HostProfile, Side, TransferDirection, TransferItem } from '../shared/types.ts'
+import type { FileEntry, HostProfile, Side, TransferDirection } from '../shared/types.ts'
 import { listLocalDir } from './local-fs.ts'
-import type { EnqueueTransferItemInput, TransferManager } from './transfer-manager.ts'
+import type { EnqueueTransferItemInput, TransferManager, TransferOutcomeTracker } from './transfer-manager.ts'
 import type { RemoteTransport } from './transport-types.ts'
 
 /** Modification times closer than this count as equal (FAT, SFTP whole seconds, clock rounding). */
@@ -35,7 +35,6 @@ const FINISHED_JOB_TTL_MS = 10 * 60_000
 /** A preview can be applied for this long. */
 const PREVIEW_TTL_MS = 30 * 60_000
 const MAX_STORED_PREVIEWS = 8
-const TRANSFER_POLL_MS = 400
 const STORAGE_SYNC_PAIRS_KEY = 'sftp.syncPairs.v1'
 
 class SyncCancelledError extends Error {
@@ -738,13 +737,19 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     const { source, target, plan } = stored
     const direction = directionOf(source, target)
 
-    let transferIds: string[] = []
+    const deletes = deleteTargetOnly
+      ? plan.deletes.filter((d) => isStrictlyInside(target.side, target.path, d.path))
+      : []
+
+    let enqueued = 0
+    // Deleting waits for this sync's own transfers. Their outcomes are tracked apart from the queue
+    // list, so clearing completed items there never makes a pending deletion lose track of them.
+    let outcomes: TransferOutcomeTracker | null = null
     if (plan.transfers.length) {
       const srcProfile = source.side === 'remote' ? await deps.getHostProfile(source.hostId) : null
       const dstProfile = target.side === 'remote' ? await deps.getHostProfile(target.hostId) : null
       const primary = (dstProfile || srcProfile)!
-      const before = new Set(transferManager.getSnapshot().items.map((i) => i.id))
-      const after = transferManager.enqueue({
+      const request = {
         hostId: primary.id,
         hostName: primary.name,
         sourceSide: source.side,
@@ -755,31 +760,32 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
         targetHostName: dstProfile?.name,
         direction,
         items: plan.transfers.map((item) => ({ ...item, backupBeforeOverwrite: Boolean(backupBeforeOverwrite) }))
-      })
-      transferIds = after.items.map((i) => i.id).filter((id) => !before.has(id))
+      }
+      if (deletes.length) {
+        const queued = transferManager.enqueueTracked(request)
+        outcomes = queued.outcomes
+        enqueued = queued.ids.length
+      } else {
+        transferManager.enqueue(request)
+        enqueued = plan.transfers.length
+      }
     }
-
-    const deletes = deleteTargetOnly
-      ? plan.deletes.filter((d) => isStrictlyInside(target.side, target.path, d.path))
-      : []
 
     const jobId = jobs.start(
       async ({ signal, setPhase }) => {
         if (!deletes.length) return { status: 'done', deleted: 0 }
-        // Deleting waits until every transfer of this sync has completed.
-        setPhase('waitingForTransfers', 0)
-        for (;;) {
-          if (signal.aborted) throw new SyncCancelledError()
-          const items = new Map<string, TransferItem>(
-            transferManager.getSnapshot().items.map((i) => [i.id, i])
-          )
-          const mine = transferIds.map((id) => items.get(id))
-          if (mine.some((i) => !i || i.status === 'error' || i.status === 'cancelled')) {
-            return { status: 'deleteSkipped', reason: t('sync.error.deleteSkipped') }
+        try {
+          // Deleting waits until every transfer of this sync has completed.
+          setPhase('waitingForTransfers', 0)
+          if (outcomes) {
+            const result = await outcomes.waitAllCompleted(signal)
+            if (result === 'aborted') throw new SyncCancelledError()
+            if (result === 'failed') return { status: 'deleteSkipped', reason: t('sync.error.deleteSkipped') }
           }
-          if (mine.every((i) => i!.status === 'completed')) break
-          await new Promise((r) => setTimeout(r, TRANSFER_POLL_MS))
+        } finally {
+          outcomes?.dispose()
         }
+        if (signal.aborted) throw new SyncCancelledError()
         setPhase('deleting', 0)
         const transport = target.side === 'remote' ? await deps.resolveTransport(target.hostId) : null
         let deleted = 0
@@ -794,7 +800,7 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
       { unattendedCancel: false }
     )
     // A bounded acknowledgement: the panel follows the queue through its usual snapshots.
-    return { jobId, enqueued: transferIds.length, deleting: deletes.length }
+    return { jobId, enqueued, deleting: deletes.length }
   })
 
   const loadPairs = async (): Promise<SyncPair[]> => {
