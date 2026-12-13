@@ -37,7 +37,7 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
   - Eigene **Verwaltung für SFTP-Verbindungen und Hosts (`🖥️`)** und **Schnellzugriff (`⚡` / Statusleiste)** mit fest angehefteter Kopfleiste, Live-Status (🟢 verbunden · 🟡 verbindet neu · 🔴 getrennt) und `Links`/`Rechts`-Anzeige der benutzten Hosts.
 - **Anpassungsfähiges Layout (Tabs ↔ Menü ↔ Geteilt):**
   - **Geteilte Ansicht (`>= 520px`, wie Electerm):** Fenster nebeneinander mit verschiebbarem Trenner, **synchrone Navigation (`🔗 Sync`)**, Ziehen und Ablegen zwischen den Fenstern, **direkt aus dem macOS-Finder ziehen** zum Hochladen, und eine einzeilige Übertragungsleiste mit Gesamtfortschritt, die sich zur vollständigen Liste aufklappen lässt (bei einem Fehler klappt sie von selbst auf).
-  - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Zähler bzw. rotem Punkt; unter `310px` werden die Tabs zu einem kompakten Auswahlmenü.
+  - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Status-Zähler; unter `310px` werden die Tabs zu einem kompakten Auswahlmenü.
 - **Sitzung bleibt erhalten:** merkt sich Host und Ordner jedes Fensters (zwei Fenster auf demselben Host behalten jeweils ihren eigenen), Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
 - **Größtmöglicher Schutz vor Überschreiben:** automatische Konflikterkennung bei Uploads, Downloads und Remote-zu-Remote-Übertragungen, wobei der **Zielserver deutlich hervorgehoben** wird (auch bei identischen Pfaden), **zeilenweiser visueller Diff**, und die Optionen **Vor dem Ersetzen ein `.bak`-Backup anlegen**, **Umbenennen und beide behalten** oder **Konflikte überspringen**.
 
