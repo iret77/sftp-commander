@@ -149,6 +149,8 @@ declare module 'orca' {
         targetDir: string
         name: string
         backupBeforeOverwrite?: boolean
+        /** The user approved replacing an existing target; without it (or a backup) an existing target is kept. */
+        allowOverwrite?: boolean
       }
       output: { uploadId: string; targetPath: string }
     }

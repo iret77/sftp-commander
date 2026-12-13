@@ -37,6 +37,7 @@ export interface ChunkUploadApi {
     targetDir: string
     name: string
     backupBeforeOverwrite?: boolean
+    allowOverwrite?: boolean
   }): Promise<{ uploadId: string; targetPath: string }>
   write(input: { uploadId: string; offset: number; dataBase64: string }): Promise<unknown>
   finish(input: { uploadId: string; cancel?: boolean }): Promise<unknown>
@@ -49,6 +50,21 @@ export interface PanelUploadTarget {
   backupBeforeOverwrite: boolean
 }
 
+/** What a fresh conflict check decided for one upload: its target name and whether it may replace a file. */
+export interface UploadDecision {
+  name: string
+  /** The user approved replacing the existing file of that name. */
+  allowOverwrite: boolean
+  backupBeforeOverwrite: boolean
+}
+
+/**
+ * Runs the conflict check for an upload that is about to be retried, against the target as it is now.
+ * Calls `restart` with the user's decision; never calling it (the user skipped or cancelled) leaves the
+ * upload as it is.
+ */
+export type RetryConflictCheck = (upload: PanelUpload, restart: (decision: UploadDecision) => void) => void | Promise<void>
+
 /** Stays safely under Orca's 64 KiB JSON request limit once base64-encoded. */
 export const UPLOAD_CHUNK_BYTES = 40 * 1024
 const UPLOAD_CONCURRENCY = 4
@@ -59,6 +75,8 @@ interface Entry {
   upload: PanelUpload
   source: UploadSource | null
   target: PanelUploadTarget
+  /** Only set for a file the conflict check found and the user chose to overwrite. */
+  allowOverwrite: boolean
   cancelRequested: boolean
   speedWindow: Array<{ at: number; bytes: number }>
 }
@@ -92,6 +110,7 @@ export class PanelUploadQueue {
   private readonly api: ChunkUploadApi
   private readonly onChange: (uploads: PanelUpload[]) => void
   private readonly onSettled: (upload: PanelUpload, remaining: number) => void
+  private readonly checkRetry: RetryConflictCheck
   private readonly now: () => number
   private running: Entry | null = null
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -102,11 +121,14 @@ export class PanelUploadQueue {
     api: ChunkUploadApi
     onChange: (uploads: PanelUpload[]) => void
     onSettled?: (upload: PanelUpload, remaining: number) => void
+    /** Retry goes through it: a file may have appeared at the target since the upload was first checked. */
+    checkRetry: RetryConflictCheck
     now?: () => number
   }) {
     this.api = options.api
     this.onChange = options.onChange
     this.onSettled = options.onSettled ?? (() => undefined)
+    this.checkRetry = options.checkRetry
     this.now = options.now ?? Date.now
   }
 
@@ -114,11 +136,11 @@ export class PanelUploadQueue {
     return [...this.entries.values()].map((e) => ({ ...e.upload }))
   }
 
-  /** Queues `files` for `target`; returns their ids. */
-  add(files: Array<{ source: UploadSource; name: string }>, target: PanelUploadTarget): string[] {
+  /** Queues `files` for `target`; returns their ids. `allowOverwrite`: the user chose to overwrite that file. */
+  add(files: Array<{ source: UploadSource; name: string; allowOverwrite?: boolean }>, target: PanelUploadTarget): string[] {
     const ids: string[] = []
     const at = this.now()
-    for (const { source, name } of files) {
+    for (const { source, name, allowOverwrite } of files) {
       const id = `pu-${at.toString(36)}-${(this.seq++).toString(36)}`
       this.entries.set(id, {
         upload: {
@@ -138,6 +160,7 @@ export class PanelUploadQueue {
         },
         source,
         target,
+        allowOverwrite: Boolean(allowOverwrite),
         cancelRequested: false,
         speedWindow: []
       })
@@ -159,11 +182,29 @@ export class PanelUploadQueue {
     }
   }
 
-  /** Starts a failed or cancelled upload again from the beginning. */
+  /**
+   * Starts a failed or cancelled upload again from the beginning, once the conflict check has run again:
+   * the earlier decision (name, overwrite, backup) does not carry over.
+   */
   retry(id: string): void {
     const entry = this.entries.get(id)
-    if (!entry || !entry.source) return
-    if (entry.upload.status !== 'error' && entry.upload.status !== 'cancelled') return
+    if (!entry || !this.canRetry(entry)) return
+    void Promise.resolve(this.checkRetry({ ...entry.upload }, (decision) => this.restart(id, entry, decision))).catch(
+      () => undefined
+    )
+  }
+
+  private canRetry(entry: Entry): boolean {
+    return Boolean(entry.source) && (entry.upload.status === 'error' || entry.upload.status === 'cancelled')
+  }
+
+  private restart(id: string, entry: Entry, decision: UploadDecision): void {
+    // The upload may have been removed or restarted while the check ran
+    if (this.entries.get(id) !== entry || !this.canRetry(entry)) return
+    entry.target = { ...entry.target, backupBeforeOverwrite: decision.backupBeforeOverwrite }
+    entry.allowOverwrite = decision.allowOverwrite
+    entry.upload.name = decision.name
+    entry.upload.targetPath = joinRemote(entry.upload.targetDir, decision.name)
     entry.cancelRequested = false
     entry.speedWindow = []
     Object.assign(entry.upload, {
@@ -224,7 +265,8 @@ export class PanelUploadQueue {
         hostId: target.hostId,
         targetDir: target.targetDir,
         name: upload.name,
-        backupBeforeOverwrite: target.backupBeforeOverwrite
+        backupBeforeOverwrite: target.backupBeforeOverwrite,
+        allowOverwrite: entry.allowOverwrite
       })
       uploadId = init.uploadId
       upload.targetPath = init.targetPath

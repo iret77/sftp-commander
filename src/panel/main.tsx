@@ -55,7 +55,7 @@ import {
   type TransferRowAction
 } from './components/TransferPanel.tsx'
 import { TransferStrip } from './components/TransferStrip.tsx'
-import { type PanelUpload, PanelUploadQueue } from './panel-uploads.ts'
+import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
 import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
@@ -71,11 +71,15 @@ import { panePathFor } from '../shared/pane-session.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
 import {
-  applyPaneListing,
+  commitPaneListing as commitListing,
+  loadPaneDirectory as loadListing,
+  type PaneListingDeps,
+  refreshPane as refreshListing
+} from './pane-listing.ts'
+import {
   beginPaneListing,
   clearPaneListing,
   EMPTY_PANE,
-  failPaneListing,
   paneActionTarget,
   type PaneState,
   sameEndpoint,
@@ -388,51 +392,40 @@ function App() {
     }).catch(() => undefined)
   }, [])
 
-  /** Shows a listing of `endpoint` in the pane, unless the pane moved on to another endpoint or request meanwhile. */
-  const commitPaneListing = useCallback(
-    (paneId: PaneId, endpoint: PaneEndpoint, token: number, listing: { path: string; entries: FileEntry[] }) => {
-      const prev = getPane(paneId)
-      if (patchPane(paneId, (p) => applyPaneListing(p, endpoint, token, listing)) === prev) return false
-      if (endpoint.kind === 'local') lastLocalPathRef.current = listing.path
-      else remotePathsByHostRef.current[endpoint.hostId] = listing.path
-      // Persisted only now that the pane shows it: a listing that was dropped never moves the pane.
-      savePane(paneId, endpoint, listing.path)
-      return true
-    },
-    [getPane, patchPane, savePane]
+  /** How the pane's listings are made (see pane-listing.ts). */
+  const paneListingDeps = useMemo<PaneListingDeps>(
+    () => ({
+      navTokens: navTokensRef.current,
+      getPane,
+      patchPane,
+      nextListingToken,
+      list: (endpoint, path) =>
+        requestWorker('fs.list', {
+          side: endpoint.kind,
+          path,
+          hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
+        }),
+      shown: (paneId, endpoint, path) => {
+        if (endpoint.kind === 'local') lastLocalPathRef.current = path
+        else remotePathsByHostRef.current[endpoint.hostId] = path
+        savePane(paneId, endpoint, path)
+      }
+    }),
+    [getPane, nextListingToken, patchPane, savePane]
   )
 
-  /**
-   * Lists `targetPath` on `endpoint` into the pane. 'stale': the pane switched endpoints or started a
-   * newer listing meanwhile, and the answer was dropped. `quiet` reports a failure only by the result.
-   * Every listing is a navigation of the pane (it supersedes a workspace jump still waiting there),
-   * except a `refresh` of the folder the pane already shows.
-   */
+  /** Shows a listing of `endpoint` in the pane, unless the pane moved on to another endpoint or request meanwhile. */
+  const commitPaneListing = useCallback(
+    (paneId: PaneId, endpoint: PaneEndpoint, token: number, listing: { path: string; entries: FileEntry[] }) =>
+      commitListing(paneListingDeps, paneId, endpoint, token, listing),
+    [paneListingDeps]
+  )
+
+  /** Lists `targetPath` on `endpoint` into the pane (see `loadPaneDirectory` in pane-listing.ts). */
   const loadPaneDirectory = useCallback(
-    async (
-      paneId: PaneId,
-      endpoint: PaneEndpoint,
-      targetPath?: string,
-      opts?: { quiet?: boolean; refresh?: boolean }
-    ): Promise<'ok' | 'failed' | 'stale'> => {
-      if (!opts?.refresh) beginPaneNavigation(navTokensRef.current, paneId)
-      const token = nextListingToken()
-      const before = getPane(paneId)
-      if (patchPane(paneId, (p) => beginPaneListing(p, endpoint, token)) === before) return 'stale'
-      try {
-        const res = await requestWorker('fs.list', {
-          side: endpoint.kind,
-          path: targetPath,
-          hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined
-        })
-        return commitPaneListing(paneId, endpoint, token, res) ? 'ok' : 'stale'
-      } catch (err) {
-        const message = opts?.quiet ? null : err instanceof Error ? err.message : String(err)
-        const prev = getPane(paneId)
-        return patchPane(paneId, (p) => failPaneListing(p, endpoint, token, message)) === prev ? 'stale' : 'failed'
-      }
-    },
-    [commitPaneListing, getPane, nextListingToken, patchPane]
+    (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean; refresh?: boolean }) =>
+      loadListing(paneListingDeps, paneId, endpoint, targetPath, opts),
+    [paneListingDeps]
   )
 
   /** Why an action on the pane's listing is refused (see `paneActionTarget`). */
@@ -647,14 +640,12 @@ function App() {
     [connectHostById, loadPaneDirectory, patchPane, savePane]
   )
 
+  /** Lists the pane's folder again; never displaces a navigation in flight (see pane-listing.ts). */
   const refreshPane = useCallback(
-    async (paneId: PaneId) => {
-      const pane = getPane(paneId)
-      if (!pane.endpoint) return
-      if (pane.endpoint.kind === 'remote' && !isEndpointConnected(pane.endpoint)) return
-      await loadPaneDirectory(paneId, pane.endpoint, pane.path || pane.homePath, { refresh: true })
+    async (paneId: PaneId, opts?: { recover?: boolean }) => {
+      await refreshListing(paneListingDeps, paneId, (endpoint) => isEndpointConnected(endpoint), opts)
     },
-    [getPane, isEndpointConnected, loadPaneDirectory]
+    [isEndpointConnected, paneListingDeps]
   )
 
   /** An agent moved panes (`panes.navigate`, see agent-navigation.ts). */
@@ -1151,12 +1142,18 @@ function App() {
   /**
    * Checks the plan's target for name clashes; without any, runs `run(items)`. With some, the
    * conflict dialog decides: overwrite (optionally keeping a .bak), rename, or skip the clashing items.
+   * On overwrite, `approvedOverwrites` holds the source paths of the clashing items the user chose to replace.
    */
   const runWithConflictCheck = useCallback(
     async (
       plan: TransferPlan,
       items: TransferItem[],
-      run: (items: TransferItem[], renameMap?: Record<string, string>, backupBeforeOverwrite?: boolean) => Promise<void>,
+      run: (
+        items: TransferItem[],
+        renameMap?: Record<string, string>,
+        backupBeforeOverwrite?: boolean,
+        approvedOverwrites?: ReadonlySet<string>
+      ) => Promise<void>,
       diff: (conflict: TransferConflict) => Promise<ConflictDiffResult>
     ) => {
       if (!items.length) return
@@ -1182,7 +1179,7 @@ function App() {
             totalCount: items.length,
             conflicts: check.conflicts,
             diff,
-            overwrite: (backupBeforeOverwrite) => run(items, undefined, backupBeforeOverwrite),
+            overwrite: (backupBeforeOverwrite) => run(items, undefined, backupBeforeOverwrite, conflicting),
             rename: (customNames) => run(items, customNames, false),
             skip: () => run(items.filter((e) => !conflicting.has(e.path)))
           })
@@ -1232,6 +1229,33 @@ function App() {
   const refreshPanesShowingRef = useRef(refreshPanesShowing)
   refreshPanesShowingRef.current = refreshPanesShowing
 
+  /** A panel upload is retried only through the conflict check, against the target as it is now. */
+  const checkPanelUploadRetry = useCallback<RetryConflictCheck>(
+    async (upload, restart) => {
+      const target: PaneEndpoint | null = upload.hostId ? { kind: 'remote', hostId: upload.hostId } : null
+      if (!target) return
+      const plan: TransferPlan = { direction: 'upload', source: { kind: 'local' }, target, targetDir: upload.targetDir }
+      // mtimeMs 0: the dialog leaves out the dropped file's time, which the queue does not keep
+      const item: TransferItem = { path: upload.name, name: upload.name, isDirectory: false, size: upload.totalBytes, mtimeMs: 0 }
+      await runWithConflictCheck(
+        plan,
+        [item],
+        async (chosen, renameMap, backupBeforeOverwrite, approvedOverwrites) => {
+          if (!chosen.length) return
+          restart({
+            name: renameMap?.[item.path] || item.name,
+            allowOverwrite: Boolean(approvedOverwrites?.has(item.path)),
+            backupBeforeOverwrite: Boolean(backupBeforeOverwrite)
+          })
+        },
+        () => Promise.reject(new Error(t('app.finder.diffUnavailable')))
+      )
+    },
+    [runWithConflictCheck]
+  )
+  const checkPanelUploadRetryRef = useRef(checkPanelUploadRetry)
+  checkPanelUploadRetryRef.current = checkPanelUploadRetry
+
   const panelUploadQueueRef = useRef<PanelUploadQueue | null>(null)
   if (!panelUploadQueueRef.current) {
     panelUploadQueueRef.current = new PanelUploadQueue({
@@ -1241,6 +1265,7 @@ function App() {
         finish: (input) => requestWorker('fs.uploadChunkFinish', input)
       },
       onChange: setPanelUploads,
+      checkRetry: (upload, restart) => checkPanelUploadRetryRef.current(upload, restart),
       onSettled: (upload, remaining) => {
         if (remaining === 0 && upload.status === 'completed') {
           refreshPanesShowingRef.current(upload.hostId, upload.targetDir)
@@ -1255,11 +1280,15 @@ function App() {
    * They run one at a time and show in the transfer list with their progress and a Cancel action.
    */
   const uploadFileBlobs = useCallback(
-    (plan: TransferPlan, uploads: { file: File; name: string }[], backupBeforeOverwrite: boolean) => {
+    (
+      plan: TransferPlan,
+      uploads: { file: File; name: string; allowOverwrite: boolean }[],
+      backupBeforeOverwrite: boolean
+    ) => {
       if (!uploads.length || plan.target.kind !== 'remote') return
       const hostId = plan.target.hostId
       panelUploadQueueRef.current!.add(
-        uploads.map(({ file, name }) => ({ source: file, name })),
+        uploads.map(({ file, name, allowOverwrite }) => ({ source: file, name, allowOverwrite })),
         {
           hostId,
           hostName: hostsRef.current.find((h) => h.id === hostId)?.name || hostId,
@@ -1324,10 +1353,14 @@ function App() {
       await runWithConflictCheck(
         plan,
         items,
-        async (chosen, renameMap, backupBeforeOverwrite) => {
+        async (chosen, renameMap, backupBeforeOverwrite, approvedOverwrites) => {
           uploadFileBlobs(
             plan,
-            chosen.map((item) => ({ file: fileByItem.get(item)!, name: renameMap?.[item.path] || item.name })),
+            chosen.map((item) => ({
+              file: fileByItem.get(item)!,
+              name: renameMap?.[item.path] || item.name,
+              allowOverwrite: Boolean(approvedOverwrites?.has(item.path))
+            })),
             Boolean(backupBeforeOverwrite)
           )
         },
@@ -1838,7 +1871,7 @@ function App() {
     onDelete: (paneId: PaneId, entries: FileEntry[]) => {
       openPaneModal(paneId, (endpoint, path) => ({ kind: 'delete', paneId, side: endpoint.kind, endpoint, path, entries }))
     },
-    onRefresh: (paneId: PaneId) => void refreshPane(paneId),
+    onRefresh: (paneId: PaneId) => void refreshPane(paneId, { recover: true }),
     onBookmarkFolder: (paneId: PaneId, entry: FileEntry | null) => {
       const folder = !entry ? getPane(paneId).path : entry.isDirectory ? entry.path : posixDirname(entry.path)
       void handleAddBookmark(paneId, folder)
@@ -1965,7 +1998,7 @@ function App() {
         onOpenConnectionsManager={() => setConnectionsOpen(true)}
         onToggleHidden={() => patchPane(paneId, (prev) => ({ ...prev, showHidden: !prev.showHidden }))}
         onNavigate={(p, rel) => void navigatePane(paneId, p, rel)}
-        onRefresh={() => void refreshPane(paneId)}
+        onRefresh={() => void refreshPane(paneId, { recover: true })}
         onSelectChange={(next) => patchPane(paneId, { selected: next })}
         onOpenEntry={(entry) => {
           if (entry.isDirectory) void navigatePane(paneId, entry.path, { kind: 'enter', name: entry.name })

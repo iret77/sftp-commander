@@ -64,7 +64,7 @@ import {
   startLocalTail,
   writeLocalText
 } from './local-fs.ts'
-import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
+import { backupRemoteBeforeOverwrite, isAlreadyExists } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS, SshSftpTransport } from './ssh-sftp-client.ts'
 import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
@@ -128,6 +128,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       tempPath: string
       targetPath: string
       backupBeforeOverwrite: boolean
+      allowOverwrite: boolean
     }
   >()
   let cachedHosts: HostProfile[] = []
@@ -1050,7 +1051,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return transport.searchRecursive(rootPath, query, maxResults, context?.signal)
   })
 
-  handle('fs.uploadChunkInit', async ({ hostId, targetDir, name, backupBeforeOverwrite }) => {
+  handle('fs.uploadChunkInit', async ({ hostId, targetDir, name, backupBeforeOverwrite, allowOverwrite }) => {
     const cleanName = name.trim()
     if (!cleanName || cleanName.includes('/') || cleanName === '.' || cleanName === '..') {
       throw new Error(t('worker.error.invalidUploadName'))
@@ -1065,7 +1066,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       handle: handleBuf,
       tempPath,
       targetPath,
-      backupBeforeOverwrite: Boolean(backupBeforeOverwrite)
+      backupBeforeOverwrite: Boolean(backupBeforeOverwrite),
+      allowOverwrite: Boolean(allowOverwrite)
     })
     return { uploadId, targetPath }
   })
@@ -1090,8 +1092,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (up.backupBeforeOverwrite) {
       // A failed backup aborts here, so the target is never replaced without its backup
       await backupRemoteBeforeOverwrite(up.transport, up.targetPath)
+      await up.transport.renameOverwrite(up.tempPath, up.targetPath)
+    } else if (up.allowOverwrite) {
+      await up.transport.renameOverwrite(up.tempPath, up.targetPath)
+    } else {
+      // No overwrite was approved: a file that appeared at the target since the conflict check stays
+      try {
+        await up.transport.renameNoOverwrite(up.tempPath, up.targetPath)
+      } catch (err) {
+        if (isAlreadyExists(err)) await up.transport.unlink(up.tempPath).catch(() => undefined)
+        throw err
+      }
     }
-    await up.transport.renameOverwrite(up.tempPath, up.targetPath)
     return { targetPath: up.targetPath, ok: true as const }
   })
 
