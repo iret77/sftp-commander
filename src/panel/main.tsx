@@ -1,5 +1,5 @@
 import { render } from 'preact'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import '../protocol.ts'
 import { formatModeOctal, posixBasename, posixDirname, posixJoin } from '../shared/file-utils.ts'
 import { deduplicateHostsForDisplay } from '../shared/host-display.ts'
@@ -49,7 +49,14 @@ import {
 } from './components/Modals.tsx'
 import { QuickEditor } from './components/QuickEditor.tsx'
 import { QuickHubPopover } from './components/QuickHubPopover.tsx'
-import { TransferPanel } from './components/TransferPanel.tsx'
+import {
+  type TransferBulkAction,
+  TransferPanel,
+  type TransferRowAction
+} from './components/TransferPanel.tsx'
+import { TransferStrip } from './components/TransferStrip.tsx'
+import { type PanelUpload, PanelUploadQueue } from './panel-uploads.ts'
+import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
 import {
@@ -228,6 +235,9 @@ function App() {
   const [splitRatio, setSplitRatio] = useState(50)
   const [draggingSplit, setDraggingSplit] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // Files dropped from outside Orca without a local path, uploaded by the panel itself
+  const [panelUploads, setPanelUploads] = useState<PanelUpload[]>([])
+  const [transferFilter, setTransferFilter] = useState<TransferFilter>('all')
   const [compactTabMenuOpen, setCompactTabMenuOpen] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth)
 
@@ -235,6 +245,9 @@ function App() {
   const splitContainerRef = useRef<HTMLDivElement>(null)
   const compactMenuRef = useRef<HTMLDivElement>(null)
   const prevCompletedRef = useRef(0)
+  // True while the split layout shows the transfer strip or drawer: then no "queued" toast is needed
+  const transferStripVisibleRef = useRef(false)
+  const seenErrorIdsRef = useRef<Set<string>>(new Set())
 
   // Live refs so async callbacks never read stale pane/host state
   const leftPaneRef = useRef(leftPane)
@@ -1041,9 +1054,8 @@ function App() {
           }))
         })
         setTransfers(res.snapshot)
-        if (layout === 'split') {
-          setDrawerOpen(true)
-        }
+        // The split layout's transfer strip shows the new transfers already.
+        if (transferStripVisibleRef.current) return
         if (opts.fromFinder) {
           notify(t('app.finder.queued', { count: items.length }))
           return
@@ -1059,7 +1071,7 @@ function App() {
         notify(err instanceof Error ? err.message : String(err), true)
       }
     },
-    [getEndpointTitle, layout, notify]
+    [getEndpointTitle, notify]
   )
 
   const diffForPlan = useCallback(
@@ -1141,65 +1153,59 @@ function App() {
     [diffForPlan, enqueuePlan, planTransfer, runWithConflictCheck]
   )
 
-  /** Uploads dropped files through the panel (no local path available), each under its target name. */
-  const uploadFileBlobs = useCallback(
-    async (
-      targetPaneId: PaneId,
-      plan: TransferPlan,
-      uploads: { file: File; name: string }[],
-      backupBeforeOverwrite: boolean
-    ) => {
-      if (!uploads.length) return
-      const hostId = plan.target.kind === 'remote' ? plan.target.hostId : undefined
-      // Stay safely under Orca's 64 KiB JSON request limit & pipeline writes
-      const CHUNK = 40 * 1024
-      let uploaded = 0
-      try {
-        for (const { file, name } of uploads) {
-          notify(t('app.finder.uploading', { name }))
-          const init = await requestWorker('fs.uploadChunkInit', {
-            hostId,
-            targetDir: plan.targetDir,
-            name,
-            backupBeforeOverwrite
-          })
-          try {
-            const buf = new Uint8Array(await file.arrayBuffer())
-            let nextOff = 0
-            const workers = Array.from({ length: 4 }, async () => {
-              while (true) {
-                const offset = nextOff
-                nextOff += CHUNK
-                if (offset >= buf.length) break
-                const slice = buf.subarray(offset, Math.min(buf.length, offset + CHUNK))
-                let binary = ''
-                for (let i = 0; i < slice.length; i++) binary += String.fromCharCode(slice[i])
-                const dataBase64 = btoa(binary)
-                await requestWorker('fs.uploadChunkWrite', {
-                  uploadId: init.uploadId,
-                  offset,
-                  dataBase64
-                })
-              }
-            })
-            await Promise.all(workers)
-            await requestWorker('fs.uploadChunkFinish', { uploadId: init.uploadId })
-            uploaded++
-          } catch (innerErr) {
-            await requestWorker('fs.uploadChunkFinish', {
-              uploadId: init.uploadId,
-              cancel: true
-            }).catch(() => undefined)
-            throw innerErr
-          }
+  /** Refreshes every pane that lists `dir` on `hostId` (after the panel uploaded files there). */
+  const refreshPanesShowing = useCallback(
+    (hostId: string | undefined, dir: string) => {
+      for (const paneId of ['left', 'right'] as const) {
+        const pane = getPane(paneId)
+        if (pane.endpoint?.kind === 'remote' && pane.endpoint.hostId === hostId && pane.path === dir) {
+          void refreshPane(paneId)
         }
-        notify(t('app.finder.uploaded', { count: uploaded, dir: plan.targetDir }))
-        await refreshPane(targetPaneId)
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), true)
       }
     },
-    [notify, refreshPane]
+    [getPane, refreshPane]
+  )
+  const refreshPanesShowingRef = useRef(refreshPanesShowing)
+  refreshPanesShowingRef.current = refreshPanesShowing
+
+  const panelUploadQueueRef = useRef<PanelUploadQueue | null>(null)
+  if (!panelUploadQueueRef.current) {
+    panelUploadQueueRef.current = new PanelUploadQueue({
+      api: {
+        init: (input) => requestWorker('fs.uploadChunkInit', input),
+        write: (input) => requestWorker('fs.uploadChunkWrite', input),
+        finish: (input) => requestWorker('fs.uploadChunkFinish', input)
+      },
+      onChange: setPanelUploads,
+      onSettled: (upload, remaining) => {
+        if (remaining === 0 && upload.status === 'completed') {
+          refreshPanesShowingRef.current(upload.hostId, upload.targetDir)
+        }
+      }
+    })
+  }
+  useEffect(() => () => panelUploadQueueRef.current?.dispose(), [])
+
+  /**
+   * Uploads dropped files through the panel (no local path available), each under its target name.
+   * They run one at a time and show in the transfer list with their progress and a Cancel action.
+   */
+  const uploadFileBlobs = useCallback(
+    (plan: TransferPlan, uploads: { file: File; name: string }[], backupBeforeOverwrite: boolean) => {
+      if (!uploads.length || plan.target.kind !== 'remote') return
+      const hostId = plan.target.hostId
+      panelUploadQueueRef.current!.add(
+        uploads.map(({ file, name }) => ({ source: file, name })),
+        {
+          hostId,
+          hostName: hostsRef.current.find((h) => h.id === hostId)?.name || hostId,
+          targetDir: plan.targetDir,
+          backupBeforeOverwrite
+        }
+      )
+      if (!transferStripVisibleRef.current) notify(t('app.finder.queued', { count: uploads.length }))
+    },
+    [notify]
   )
 
   /**
@@ -1255,8 +1261,7 @@ function App() {
         plan,
         items,
         async (chosen, renameMap, backupBeforeOverwrite) => {
-          void uploadFileBlobs(
-            targetPaneId,
+          uploadFileBlobs(
             plan,
             chosen.map((item) => ({ file: fileByItem.get(item)!, name: renameMap?.[item.path] || item.name })),
             Boolean(backupBeforeOverwrite)
@@ -1273,10 +1278,37 @@ function App() {
       action: 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'pauseAll' | 'resumeAll' | 'clearCompleted',
       transferId?: string
     ) => {
-      const res = await requestWorker('transfers.action', { action, transferId })
-      setTransfers(res.snapshot)
+      try {
+        const res = await requestWorker('transfers.action', { action, transferId })
+        setTransfers(res.snapshot)
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), true)
+      }
     },
-    []
+    [notify]
+  )
+
+  /** A row's action: queue transfers go to the worker, the panel's own uploads to their queue. */
+  const handleRowAction = useCallback(
+    (action: TransferRowAction, row: TransferRow) => {
+      if (row.origin === 'panel') {
+        const queue = panelUploadQueueRef.current!
+        if (action === 'cancel') queue.cancel(row.id)
+        else if (action === 'retry') queue.retry(row.id)
+        else if (action === 'remove') queue.remove(row.id)
+        return
+      }
+      void handleTransferAction(action, row.id)
+    },
+    [handleTransferAction]
+  )
+
+  const handleBulkAction = useCallback(
+    (action: TransferBulkAction) => {
+      if (action === 'clearCompleted') panelUploadQueueRef.current!.clearCompleted()
+      void handleTransferAction(action)
+    },
+    [handleTransferAction]
   )
 
   const handleSetPriority = useCallback(async (transferId: string, priority: TransferPriority) => {
@@ -1462,8 +1494,6 @@ function App() {
       ? 'connected'
       : 'disconnected'
 
-  const pendingTransfers = transfers.activeCount + transfers.queuedCount
-
   // Responsive layout breakpoints
   const canSplit = viewportWidth >= 520
   const effectiveLayout: LayoutMode = layout === 'split' && canSplit ? 'split' : 'tabs'
@@ -1474,40 +1504,78 @@ function App() {
   const rightPaneNarrow =
     effectiveLayout === 'split' ? viewportWidth * ((100 - splitRatio) / 100) < 350 : viewportWidth < 350
 
-  const runningSummary = useMemo(() => {
-    const running = transfers.items.filter((i) => i.status === 'running')
-    if (!running.length) return null
-    const total = running.reduce((s, i) => s + i.totalBytes, 0)
-    const done = running.reduce((s, i) => s + i.bytesTransferred, 0)
-    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-    const sym =
-      running[0].direction === 'remote-to-remote' ? '⇄' : running[0].direction === 'upload' ? '↑' : '↓'
-    return {
-      pct,
-      label:
-        running.length === 1
-          ? `${sym} ${t('app.transfers.runningOne', { name: running[0].name, percent: pct })}`
-          : t('app.transfers.runningMany', { count: running.length, percent: pct })
+  // Queue transfers and the panel's own uploads, as the strip and the transfer list show them
+  const transferRows = useMemo(() => mergeTransferRows(transfers, panelUploads), [transfers, panelUploads])
+  const transferSummary = useMemo(() => stripSummary(transferRows), [transferRows])
+  const pendingRows = transferSummary.running + transferSummary.queued
+
+  // The split layout shows a one-line strip; the full list opens on request or when a transfer fails.
+  const showTransferStrip = effectiveLayout === 'split' && !drawerOpen && transferRows.length > 0
+  transferStripVisibleRef.current = effectiveLayout === 'split' && (drawerOpen || transferRows.length > 0)
+
+  useEffect(() => {
+    const seen = seenErrorIdsRef.current
+    const current = errorIds(transferRows)
+    const fresh = current.filter((id) => !seen.has(id))
+    seenErrorIdsRef.current = new Set(current)
+    // Opening the drawer moves no focus: typing in a dialog or the path field goes on undisturbed.
+    if (fresh.length && effectiveLayout === 'split') setDrawerOpen(true)
+  }, [transferRows, effectiveLayout])
+
+  // Toasts and archive jobs float above the bottom chrome (pane footers, transfer strip or drawer,
+  // workspace line), so they never cover its controls.
+  useLayoutEffect(() => {
+    const chrome = document.querySelectorAll<HTMLElement>(
+      '.pane-footer, .tx-strip, .transfer-drawer, .follow-status-line'
+    )
+    let top = window.innerHeight
+    chrome.forEach((el) => {
+      const r = el.getBoundingClientRect()
+      if (r.height > 0) top = Math.min(top, r.top)
+    })
+    const reserve = `${Math.max(0, Math.round(window.innerHeight - top))}px`
+    if (document.documentElement.style.getPropertyValue('--bottom-reserve') !== reserve) {
+      document.documentElement.style.setProperty('--bottom-reserve', reserve)
     }
-  }, [transfers.items])
+  })
+
+  const showTransferErrors = () => {
+    setTransferFilter('errors')
+    if (effectiveLayout === 'split') setDrawerOpen(true)
+    else selectTab('transfers')
+  }
 
   const renderTransferBadge = () => {
-    if (pendingTransfers > 0) {
+    if (pendingRows > 0) {
       return (
         <>
           <span class="tab-dot" />
-          <span class="tab-badge">{pendingTransfers}</span>
+          <span class="tab-badge">{pendingRows}</span>
+          {transferSummary.errors > 0 && <span class="tab-badge error">{transferSummary.errors}</span>}
         </>
       )
     }
-    if (transfers.errorCount > 0) {
-      return <span class="tab-badge">{transfers.errorCount}</span>
+    if (transferSummary.errors > 0) {
+      return <span class="tab-badge error">{transferSummary.errors}</span>
     }
-    if (transfers.pausedCount > 0) {
-      return <span class="tab-badge paused">{transfers.pausedCount}</span>
+    if (transferSummary.paused > 0) {
+      return <span class="tab-badge paused">{transferSummary.paused}</span>
     }
     return null
   }
+
+  const transferPanelEl = (onCollapse?: () => void) => (
+    <TransferPanel
+      rows={transferRows}
+      onRowAction={handleRowAction}
+      onBulkAction={handleBulkAction}
+      onSetPriority={(id, p) => void handleSetPriority(id, p)}
+      onReorder={(id, m) => void handleReorder(id, m)}
+      onCollapse={onCollapse}
+      filter={transferFilter}
+      onFilterChange={setTransferFilter}
+    />
+  )
 
   // Folder sync compares the folders the two panes list
   const leftSyncFolder = syncEndpointOf(leftPane.listedEndpoint, leftPane.path)
@@ -1975,13 +2043,13 @@ function App() {
                   }}
                 >
                   <Icon name="arrows-up-down" size={14} />
-                  {pendingTransfers > 0 && <span class="icon-corner-badge">{pendingTransfers}</span>}
-                  {pendingTransfers === 0 && transfers.errorCount > 0 && (
-                    <span class="icon-corner-badge">{transfers.errorCount}</span>
-                  )}
-                  {pendingTransfers === 0 && transfers.errorCount === 0 && transfers.pausedCount > 0 && (
-                    <span class="icon-corner-badge paused">{transfers.pausedCount}</span>
-                  )}
+                  {transferSummary.errors > 0 ? (
+                    <span class="icon-corner-badge error">{transferSummary.errors}</span>
+                  ) : pendingRows > 0 ? (
+                    <span class="icon-corner-badge">{pendingRows}</span>
+                  ) : transferSummary.paused > 0 ? (
+                    <span class="icon-corner-badge paused">{transferSummary.paused}</span>
+                  ) : null}
                 </button>
               </>
             )}
@@ -2157,14 +2225,7 @@ function App() {
           <div class="workspace-body">
             {activeTab === 'local' && leftPaneEl}
             {activeTab === 'remote' && rightPaneEl}
-            {activeTab === 'transfers' && (
-              <TransferPanel
-                snapshot={transfers}
-                onAction={(a, id) => void handleTransferAction(a, id)}
-                onSetPriority={(id, p) => void handleSetPriority(id, p)}
-                onReorder={(id, m) => void handleReorder(id, m)}
-              />
-            )}
+            {activeTab === 'transfers' && transferPanelEl()}
           </div>
         </>
       )}
@@ -2189,39 +2250,23 @@ function App() {
             </div>
           </div>
 
-          <div
-            class={`transfer-drawer ${drawerOpen ? 'open' : ''} ${
-              pendingTransfers > 0 ? 'has-activity' : transfers.errorCount > 0 ? 'has-error' : ''
-            }`}
-          >
-            <div class="transfer-drawer-header" onClick={() => setDrawerOpen((v) => !v)}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, minWidth: 0 }}>
-                <span>{t('app.tabs.transfers')}</span>
-                {renderTransferBadge()}
-                {runningSummary && <span class="transfer-drawer-summary">{runningSummary.label}</span>}
-                {!runningSummary && transfers.pausedCount > 0 && (
-                  <span class="transfer-drawer-summary">{t('app.drawer.paused', { count: transfers.pausedCount })}</span>
-                )}
-                {!runningSummary && !transfers.pausedCount && transfers.completedCount > 0 && (
-                  <span class="transfer-drawer-summary">{t('app.drawer.completed', { count: transfers.completedCount })}</span>
-                )}
-              </div>
-              <Icon name={drawerOpen ? 'chevron-down' : 'chevron-up'} size={14} />
-              {runningSummary && (
-                <div class="transfer-drawer-progress" style={{ width: `${runningSummary.pct}%` }} />
-              )}
+          {showTransferStrip && (
+            <TransferStrip
+              summary={transferSummary}
+              onDetails={() => setDrawerOpen(true)}
+              onShowErrors={showTransferErrors}
+              onPauseAll={() => void handleTransferAction('pauseAll')}
+              onResumeAll={() => void handleTransferAction('resumeAll')}
+              onClearDone={() => handleBulkAction('clearCompleted')}
+            />
+          )}
+          {drawerOpen && (
+            <div
+              class={`transfer-drawer ${transferSummary.errors > 0 ? 'has-error' : pendingRows > 0 ? 'has-activity' : ''}`}
+            >
+              {transferPanelEl(() => setDrawerOpen(false))}
             </div>
-            {drawerOpen && (
-              <div class="transfer-drawer-body">
-                <TransferPanel
-                  snapshot={transfers}
-                  onAction={(a, id) => void handleTransferAction(a, id)}
-                  onSetPriority={(id, p) => void handleSetPriority(id, p)}
-                  onReorder={(id, m) => void handleReorder(id, m)}
-                />
-              </div>
-            )}
-          </div>
+          )}
         </div>
       )}
 

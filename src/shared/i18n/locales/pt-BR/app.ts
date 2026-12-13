@@ -22,9 +22,6 @@ export default {
   'app.finder.needRemote': 'Conecte-se a um host remoto antes de arrastar arquivos do Finder.',
   'app.finder.queued_one': '{count} arquivo do Finder na fila',
   'app.finder.queued_other': '{count} arquivos do Finder na fila',
-  'app.finder.uploading': 'Enviando do Finder: {name}...',
-  'app.finder.uploaded_one': '{count} arquivo enviado do Finder para {dir}',
-  'app.finder.uploaded_other': '{count} arquivos enviados do Finder para {dir}',
   'app.finder.diffUnavailable': 'Arquivos que você arrasta de fora do Orca não podem ser comparados antes do envio.',
 
   'app.workspace.localSynced': 'Local sincronizado com {workspace}',
@@ -46,9 +43,6 @@ export default {
   'app.hosts.refreshed_one': '{count} host atualizado',
   'app.hosts.refreshed_other': '{count} hosts atualizados',
 
-  'app.transfers.runningOne': '{name} ({percent}%)',
-  'app.transfers.runningMany_one': '{count} transferindo ({percent}%)',
-  'app.transfers.runningMany_other': '{count} transferindo ({percent}%)',
 
   'app.extract.running': 'Descompactando {name}...',
   'app.extract.done': 'Extraído em {path}',
@@ -94,10 +88,6 @@ export default {
   'app.tabs.transfersShort': 'Transf.',
   'app.tabs.transferQueue': 'Fila de Transferências',
   'app.split.dragToResize': 'Arraste para redimensionar',
-  'app.drawer.paused_one': '{count} pausada',
-  'app.drawer.paused_other': '{count} pausadas',
-  'app.drawer.completed_one': '{count} concluída',
-  'app.drawer.completed_other': '{count} concluídas',
 
   'app.editor.saved': 'Salvo: {name}',
   'app.editor.reloaded': 'Arquivo recarregado',

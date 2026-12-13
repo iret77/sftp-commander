@@ -41,6 +41,8 @@ export function Icon({
     | 'save'
     | 'chevron-down'
     | 'chevron-up'
+    | 'chevron-right'
+    | 'more'
     | 'image'
     | 'terminal'
     | 'arrows-up-down'
@@ -327,6 +329,20 @@ export function Icon({
       return (
         <svg {...common}>
           <path d="m18 15-6-6-6 6" />
+        </svg>
+      )
+    case 'chevron-right':
+      return (
+        <svg {...common}>
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      )
+    case 'more':
+      return (
+        <svg {...common} fill={color || 'currentColor'} stroke="none">
+          <circle cx="5" cy="12" r="1.8" />
+          <circle cx="12" cy="12" r="1.8" />
+          <circle cx="19" cy="12" r="1.8" />
         </svg>
       )
     case 'image':
