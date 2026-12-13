@@ -38,7 +38,7 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
 - **Anpassungsfähiges Layout (Tabs ↔ Menü ↔ Geteilt):**
   - **Geteilte Ansicht (`>= 520px`, wie Electerm):** Fenster nebeneinander mit verschiebbarem Trenner, **synchrone Navigation (`🔗 Sync`)**, Ziehen und Ablegen zwischen den Fenstern, **direkt aus dem macOS-Finder ziehen** zum Hochladen, und eine einzeilige Übertragungsleiste mit Gesamtfortschritt, die sich zur vollständigen Liste aufklappen lässt (bei einem Fehler klappt sie von selbst auf).
   - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Zähler bzw. rotem Punkt; unter `310px` werden die Tabs zu einem kompakten Auswahlmenü.
-- **Sitzung bleibt erhalten:** merkt sich die Quellen beider Fenster, den lokalen und den Remote-Ordner pro Host, Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
+- **Sitzung bleibt erhalten:** merkt sich Host und Ordner jedes Fensters (zwei Fenster auf demselben Host behalten jeweils ihren eigenen), Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
 - **Größtmöglicher Schutz vor Überschreiben:** automatische Konflikterkennung bei Uploads, Downloads und Remote-zu-Remote-Übertragungen, wobei der **Zielserver deutlich hervorgehoben** wird (auch bei identischen Pfaden), **zeilenweiser visueller Diff**, und die Optionen **Vor dem Ersetzen ein `.bak`-Backup anlegen**, **Umbenennen und beide behalten** oder **Konflikte überspringen**.
 
 ![SFTP Commander Übertragungswarteschlange](./assets/screenshot.png)
@@ -48,6 +48,23 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
 - **Schnell-Editor + Vorschau für Markdown und Bilder:** bearbeite `.md`, `.txt`, `.srt`, `.json`, `.yml`, `.env` und Code direkt im Panel (`⌘S` / `⌘F`), wechsle bei Markdown zwischen **Bearbeiten ↔ Vorschau** und zeige Bilder (`.png`, `.jpg`, `.svg`, `.webp`, `.gif`) mit Zoom an, ohne sie herunterzuladen.
 - **Kontextmenü (Rechtsklick):** Upload/Download (normal oder mit Priorität), Bearbeiten, Bild anzeigen, `tail -f`, Komprimieren (`.zip` / `.tar.gz` auf dem Server oder lokal), Entpacken (`.zip`, `.tar.gz`, `.tgz`, `.tar`, `.tar.bz2`, `.tar.xz`, `.gz`, `.7z`, `.rar`; Komprimieren und Entpacken laufen ohne Zeitlimit und lassen sich abbrechen), neuer Ordner, neue Datei, Umbenennen, Pfad kopieren, `chmod` und Löschen mit Bestätigung.
 - **Sprachen:** Panel, Meldungen und Benachrichtigungen folgen der Sprache der Orca-Oberfläche — Deutsch, English, Español und Português (Brasil); jede andere Sprache fällt auf Englisch zurück. Namen von Befehlen und Einstellungen in Orcas Einstellungen bleiben englisch, weil Orca Plugin-Manifeste nicht übersetzt.
+
+## Steuerung durch Agenten (lokale CLI)
+
+Agenten auf dem Computer, auf dem Orca Desktop läuft, können mit `scripts/sftp-commander-ctl.mjs` eines oder beide Fenster auf einen Ordner setzen (reines Node.js ohne Abhängigkeiten; liegt im Plugin-Ordner):
+
+```bash
+node scripts/sftp-commander-ctl.mjs hosts --json        # exakte Host-IDs
+node scripts/sftp-commander-ctl.mjs get --json          # wo die Fenster stehen
+node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
+  --right-host "$HOST_ID" --right /var/www/app --open --json
+```
+
+- `--*-host` ist `local` oder eine exakte Host-ID aus `hosts`; ohne Angabe behält das Fenster seinen Host. Namen und Teil-IDs werden abgelehnt.
+- Jeder Ordner muss existieren und ein Ordner sein; er wird auf seinen echten Pfad aufgelöst. Wird das Ziel eines Fensters abgelehnt, bewegt sich keines der beiden, und kein Fenster weicht je auf einen Home-Ordner aus.
+- `--open` zeigt zusätzlich das Panel (`orca plugin open <publisher>.sftp-commander`; der Key wird in `orca plugin list` nachgeschlagen, oder `--plugin-key` angeben).
+- Die CLI spricht mit dem Plugin über einen privaten Unix-Socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, sonst `~/.config/sftp-commander/control.sock`; Ordner `0700`, Socket `0600`; `SFTP_COMMANDER_SOCKET` setzt einen anderen Pfad). Es gibt keinen TCP-Port.
+- Agenten auf einer entfernten Orca-Laufzeit ohne Fenster (`orca serve`) erreichen diesen Socket nicht: Dafür bräuchte Orca ein autorisiertes RPC-Relay für Plugins, das es noch nicht gibt. Die CLI meldet dann `no_control_socket`.
 
 ## Entwicklung und Prüfung
 

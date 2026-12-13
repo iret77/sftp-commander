@@ -75,6 +75,7 @@ async function stageCleanPluginDir() {
   await mkdir(resolve(stage, 'dist'), { recursive: true })
   await mkdir(resolve(stage, 'panel'), { recursive: true })
   await mkdir(resolve(stage, 'assets'), { recursive: true })
+  await mkdir(resolve(stage, 'scripts'), { recursive: true })
   await Promise.all([
     copyFile(resolve(root, 'orca-plugin.json'), resolve(stage, 'orca-plugin.json')),
     copyFile(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE')),
@@ -85,7 +86,8 @@ async function stageCleanPluginDir() {
     copyFile(resolve(root, 'dist/worker.mjs'), resolve(stage, 'dist/worker.mjs')),
     copyFile(resolve(root, 'panel/index.html'), resolve(stage, 'panel/index.html')),
     copyFile(resolve(root, 'panel/app.js'), resolve(stage, 'panel/app.js')),
-    copyFile(resolve(root, 'panel/styles.css'), resolve(stage, 'panel/styles.css'))
+    copyFile(resolve(root, 'panel/styles.css'), resolve(stage, 'panel/styles.css')),
+    copyFile(resolve(root, 'scripts/sftp-commander-ctl.mjs'), resolve(stage, 'scripts/sftp-commander-ctl.mjs'))
   ])
 }
 

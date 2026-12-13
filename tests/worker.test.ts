@@ -117,7 +117,16 @@ test('worker handles local FS, quick editor, compress/extract, bookmarks and com
     assert.equal(conflictCheck.conflicts[0].name, 'AGENTS.md')
     assert.equal(conflictCheck.conflicts[0].suggestedName, 'AGENTS (1).md')
 
-    // Session persistence across panel close/reopen
+    // Session persistence across panel close/reopen. Listing a folder does not persist it; the
+    // panel saves the pane once it shows the listing.
+    assert.equal((await worker.request('app.bootstrap')).session.lastLocalPath, null)
+    const savedPane = await worker.request('session.savePane', {
+      paneId: 'left',
+      endpoint: { kind: 'local' },
+      path: dir,
+      baseRevision: 0
+    })
+    assert.equal(savedPane.accepted, true)
     await worker.request('session.save', {
       lastHostId: 'orca-env:00000000-0000-4000-8000-000000000001',
       activeTab: 'remote',
@@ -130,6 +139,7 @@ test('worker handles local FS, quick editor, compress/extract, bookmarks and com
     assert.equal(boot2.session.layout, 'split')
     assert.equal(boot2.session.splitRatio, 45)
     assert.equal(boot2.session.lastLocalPath, dir)
+    assert.deepEqual(boot2.session.leftLocation, { endpoint: { kind: 'local' }, path: dir })
 
     // Recursive subfolder search
     const searchRes = await worker.request('fs.search', {

@@ -1,0 +1,85 @@
+import { t } from '../shared/i18n/index.ts'
+import { PANE_IDS } from '../shared/pane-session.ts'
+import type { PaneEndpoint, PaneId, ResolvedPaneTarget } from '../shared/types.ts'
+import { beginPaneNavigation, isCurrentNavigation, type PaneNavTokens } from './follow-navigation.ts'
+import { type PaneState, sameEndpoint, switchPaneEndpoint } from './pane-state.ts'
+
+/** A `panes.navigate` event: an agent moved panes under `revision`. */
+export interface AgentNavigationEvent {
+  revision: number
+  left?: ResolvedPaneTarget
+  right?: ResolvedPaneTarget
+}
+
+/**
+ * The latest `panes.navigate` revision this panel applied (from `app.bootstrap` or an event). The
+ * panel saves panes with it (`session.savePane`), so the worker can drop saves a panel makes
+ * before it has seen a newer navigation.
+ */
+export interface NavRevisionState {
+  applied: number
+}
+
+/** Takes `revision` when it is newer than every one applied so far; false for an older or repeated one. */
+export function acceptNavRevision(state: NavRevisionState, revision: number): boolean {
+  if (!Number.isSafeInteger(revision) || revision <= state.applied) return false
+  state.applied = revision
+  return true
+}
+
+export interface AgentNavigationDeps {
+  revision: NavRevisionState
+  navTokens: PaneNavTokens
+  getPane: (paneId: PaneId) => PaneState
+  patchPane: (paneId: PaneId, updater: (prev: PaneState) => PaneState) => PaneState
+  loadPaneDirectory: (
+    paneId: PaneId,
+    endpoint: PaneEndpoint,
+    targetPath?: string,
+    opts?: { quiet?: boolean }
+  ) => Promise<'ok' | 'failed' | 'stale'>
+  /** Connects to the host without navigating any pane; true once it is connected. */
+  connectHost: (hostId: string) => Promise<boolean>
+  isConnected: (hostId: string) => boolean
+  remoteHome: (hostId: string) => string
+  localHome: () => string
+  hostName: (hostId: string) => string
+  notify: (text: string, isError?: boolean) => void
+}
+
+/**
+ * Applies an agent's navigation: each pane it names moves to the endpoint and lists exactly the
+ * folder the worker validated, with no fallback to a home folder. An event older than one already
+ * applied is ignored. Each pane takes a new navigation token first, so a workspace jump, a connect
+ * or a listing still in flight there cannot overwrite it; a newer navigation in the pane wins.
+ */
+export async function runAgentNavigation(event: AgentNavigationEvent, d: AgentNavigationDeps): Promise<void> {
+  if (!acceptNavRevision(d.revision, event.revision)) return
+  await Promise.all(
+    PANE_IDS.map((paneId) => {
+      const target = event[paneId]
+      return target ? navigatePane(paneId, target, d) : undefined
+    })
+  )
+}
+
+async function navigatePane(paneId: PaneId, target: ResolvedPaneTarget, d: AgentNavigationDeps): Promise<void> {
+  const token = beginPaneNavigation(d.navTokens, paneId)
+  const ep = target.endpoint
+  if (ep.kind === 'remote' && !d.isConnected(ep.hostId)) {
+    // Connect first; the pane switches only afterwards, so the connect lists nothing into it.
+    const connected = await d.connectHost(ep.hostId)
+    if (!isCurrentNavigation(d.navTokens, paneId, token)) return
+    if (!connected || !d.isConnected(ep.hostId)) {
+      d.notify(t('app.agentNav.unreachable', { host: d.hostName(ep.hostId), path: target.path }), true)
+      return
+    }
+  }
+  if (!isCurrentNavigation(d.navTokens, paneId, token)) return
+  if (!sameEndpoint(d.getPane(paneId).endpoint, ep)) {
+    const home = ep.kind === 'local' ? d.localHome() : d.remoteHome(ep.hostId)
+    d.patchPane(paneId, (prev) => switchPaneEndpoint(prev, ep, home || '.'))
+  }
+  const result = await d.loadPaneDirectory(paneId, ep, target.path)
+  if (result === 'failed') d.notify(t('app.agentNav.folderFailed', { path: target.path }), true)
+}

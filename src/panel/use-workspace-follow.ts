@@ -23,14 +23,8 @@ export interface WorkspaceFollowDeps {
   hostsRef: MutableRef<HostProfile[]>
   hostStatesRef: MutableRef<Record<string, HostSftpState>>
   localHomeRef: MutableRef<string>
-}
-
-function saveEndpoint(paneId: PaneId, endpoint: PaneEndpoint | null): void {
-  const patch =
-    paneId === 'left'
-      ? { leftEndpoint: endpoint ?? { kind: 'local' as const } }
-      : { rightEndpoint: endpoint, ...(endpoint?.kind === 'remote' ? { lastHostId: endpoint.hostId } : {}) }
-  void orca.plugin.request('session.save', patch).catch(() => undefined)
+  /** Persists the pane's new endpoint (`session.savePane`, with the panel's navigation revision). */
+  saveEndpoint: (paneId: PaneId, endpoint: PaneEndpoint) => void
 }
 
 /**
@@ -62,7 +56,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
       remoteHome: (hostId) => d.hostStatesRef.current[hostId]?.remoteHome || '.',
       hosts: () => d.hostsRef.current,
       localHome: () => d.localHomeRef.current,
-      saveEndpoint,
+      saveEndpoint: d.saveEndpoint,
       notify: (text) => d.notify(text)
     })
   }, [])
