@@ -2,6 +2,9 @@
 
 ## 0.7.0
 
+### Added
+- **Agent-driven pane navigation (#21):** Orca agents on the same desktop host can now set the directory (and optionally host) of the left pane, right pane, or both via `panes.navigate` and the local CLI helper `scripts/sftp-commander-ctl.mjs` (`hosts`, `get`, `set`, `--open`) over a private user-only Unix domain socket (`0700`/`0600`, no TCP port). Targets are strictly pre-validated atomically (exact host ID, existing directory, canonical path, no silent fallback to home), persisted per pane with a monotonic revision so two panes on the same host keep independent folders and stale listings, bootstrap, or workspace-follow replays cannot overwrite newer navigations.
+
 ### Changed
 - **Calmer upload and transfer UI (#20):** split mode now shows a compact one-line bottom transfer strip by default (auto-expanding the drawer only on new errors without stealing focus), replaces error red on active transfers with blue (`--primary`), uses a single-row status-filtered drawer toolbar and compact two-line transfer rows with a keyboard-accessible `⋯` menu for priority and ordering, groups completed transfers under a collapsible summary row, moves the selection transfer action into a responsive pane footer, and surfaces live progress and cancellation for Finder chunked uploads.
 
