@@ -4,6 +4,7 @@ import {
   connectListingPath,
   createPaneNavTokens,
   type FollowJumpDeps,
+  goToWorkspace,
   runFollowJump
 } from '../src/panel/follow-navigation.ts'
 import { EMPTY_PANE, type PaneState, sameEndpoint, switchPaneEndpoint } from '../src/panel/pane-state.ts'
@@ -123,6 +124,8 @@ function harness(opts: {
     connectCalls,
     /** A workspace change arrives; resolves once the jump stops waiting or finishes. */
     jump: (target: WorkspaceFollowTarget) => runFollowJump(target, ++jumpSeq, deps),
+    /** The user clicks the "Go to workspace" button of `paneId`. */
+    goTo: (target: WorkspaceFollowTarget | null, paneId: PaneId) => goToWorkspace(target, paneId, deps),
     /** The user moves a pane by hand (a folder, a bookmark or another endpoint). */
     navigate: async (paneId: PaneId, endpoint: PaneEndpoint, path: string) => {
       panes[paneId] = switchPaneEndpoint(panes[paneId], endpoint, '.')
@@ -263,4 +266,59 @@ test('an unreachable host leaves the pane where it is and says so', async () => 
   assert.equal(h.panes.right.path, '/y')
   assert.deepEqual(h.listings, [])
   assert.equal(h.notices.length, 1)
+})
+
+// ---------------------------------------------------------------- Go to workspace (button)
+
+test('the workspace button moves its own pane to the workspace folder, also with Follow off', async () => {
+  const h = harness({ follow: { left: false, right: false }, panes: { right: { endpoint: X, path: '/srv/elsewhere' } }, connected: ['x'] })
+  await h.goTo(remoteTarget('x', '/srv/ws'), 'right')
+  assert.deepEqual(h.panes.right.endpoint, X)
+  assert.equal(h.panes.right.path, '/srv/ws')
+  assert.deepEqual(h.notices, [])
+})
+
+test('the workspace button switches the pane to the workspace\'s host, connecting it first', async () => {
+  const h = harness({ follow: { left: true, right: true }, panes: { left: { endpoint: LOCAL, path: '/Users/me' } }, connected: [] })
+  const go = h.goTo(remoteTarget('x', '/srv/ws'), 'left')
+  await h.settle()
+  assert.deepEqual(h.panes.left.endpoint, LOCAL, 'the pane stays while the host connects')
+  await h.release('x')
+  await go
+  assert.deepEqual(h.connectCalls, [['x']])
+  assert.deepEqual(h.panes.left.endpoint, X)
+  assert.equal(h.panes.left.path, '/srv/ws')
+})
+
+test('the workspace button opens a local workspace in a pane that shows a remote host', async () => {
+  const h = harness({ follow: { left: true, right: true }, panes: { right: { endpoint: Y, path: '/y' } }, connected: ['y'] })
+  await h.goTo(localTarget('/Users/me/orca/workspaces/app/Feature'), 'right')
+  assert.deepEqual(h.panes.right.endpoint, LOCAL)
+  assert.equal(h.panes.right.path, '/Users/me/orca/workspaces/app/Feature')
+})
+
+test('a manual navigation while the workspace host connects wins over the button', async () => {
+  const h = harness({ follow: { left: true, right: true }, panes: { right: { endpoint: Y, path: '/y' } }, connected: ['y'] })
+  const go = h.goTo(remoteTarget('x', '/srv/ws'), 'right')
+  await h.settle()
+  await h.navigate('right', Y, '/y/sub')
+  await h.release('x')
+  await go
+  assert.deepEqual(h.panes.right.endpoint, Y)
+  assert.equal(h.panes.right.path, '/y/sub')
+  assert.equal(h.listings.some((l) => l.path === '/srv/ws'), false)
+})
+
+test('the workspace button without a usable workspace leaves the pane and says why', async () => {
+  const h = harness({ follow: { left: true, right: true }, panes: { right: { endpoint: Y, path: '/y' } }, connected: ['y'] })
+  await h.goTo(null, 'right')
+  const unknownHost: WorkspaceFollowTarget = { ...remoteTarget('x', '/srv/ws'), kind: 'unknown', hostId: null, hostName: null }
+  await h.goTo(unknownHost, 'right')
+  const unlisted: WorkspaceFollowTarget = { ...unknownHost, path: '', orcaHostId: null }
+  await h.goTo(unlisted, 'right')
+  assert.deepEqual(h.panes.right.endpoint, Y)
+  assert.equal(h.panes.right.path, '/y')
+  assert.deepEqual(h.listings, [])
+  assert.equal(h.notices.length, 3)
+  assert.notEqual(h.notices[1], h.notices[2], 'an unknown host and an unlisted workspace get different notices')
 })

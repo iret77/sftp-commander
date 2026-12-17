@@ -8,7 +8,13 @@ import {
   sanitizeFollowFlags,
   type WorkspaceFollowTarget
 } from '../shared/workspace-follow.ts'
-import { type FollowJumpDeps, type PaneNavTokens, runFollowJump } from './follow-navigation.ts'
+import {
+  type FollowJumpDeps,
+  goToWorkspace,
+  type PaneNavTokens,
+  runFollowJump,
+  type WorkspaceMoveDeps
+} from './follow-navigation.ts'
 import type { PaneState } from './pane-state.ts'
 
 export interface WorkspaceFollowDeps {
@@ -41,13 +47,13 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   depsRef.current = deps
   const jumpSeq = useRef(0)
 
-  const jumpTo = useCallback(async (next: WorkspaceFollowTarget) => {
+  const targetRef = useRef<WorkspaceFollowTarget | null>(null)
+  targetRef.current = target
+
+  const moveDeps = useCallback((): WorkspaceMoveDeps => {
     const d = depsRef.current
-    const seq = ++jumpSeq.current
-    await runFollowJump(next, seq, {
-      follow: () => followRef.current,
+    return {
       navTokens: d.navTokens,
-      isLatestJump: (s) => s === jumpSeq.current,
       getPane: d.getPane,
       patchPane: d.patchPane,
       loadPaneDirectory: d.loadPaneDirectory,
@@ -58,8 +64,26 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
       localHome: () => d.localHomeRef.current,
       saveEndpoint: d.saveEndpoint,
       notify: (text) => d.notify(text)
-    })
+    }
   }, [])
+
+  const jumpTo = useCallback(
+    async (next: WorkspaceFollowTarget) => {
+      const seq = ++jumpSeq.current
+      await runFollowJump(next, seq, {
+        ...moveDeps(),
+        follow: () => followRef.current,
+        isLatestJump: (s) => s === jumpSeq.current
+      })
+    },
+    [moveDeps]
+  )
+
+  /** The "Go to workspace" button of `paneId`: that pane moves to the focused workspace now. */
+  const goTo = useCallback(
+    (paneId: PaneId) => goToWorkspace(targetRef.current, paneId, moveDeps()),
+    [moveDeps]
+  )
 
   useEffect(() => {
     const sub = orca.plugin.on('workspace.follow', (event) => {
@@ -85,5 +109,5 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
     void orca.plugin.request('session.save', { followWorkspace: next }).catch(() => undefined)
   }, [])
 
-  return { target, follow, setFollow }
+  return { target, follow, setFollow, goTo }
 }

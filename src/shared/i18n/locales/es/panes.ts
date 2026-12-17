@@ -165,6 +165,8 @@ export default {
   'panes.pane.showHidden': 'Mostrar archivos ocultos',
   'panes.pane.upTitle': 'Subir un nivel (..)',
   'panes.pane.homeTitle': 'Directorio de inicio (Home)',
+  'panes.pane.workspaceTitle': 'Ir al espacio de trabajo “{name}”',
+  'panes.pane.workspaceNone': 'Ningún espacio de trabajo enfocado',
   'panes.follow.checkbox': 'Seguir espacio de trabajo',
   'panes.follow.checkboxShort': 'Seguir',
   'panes.follow.checkboxTitle': 'Cambiar este panel al espacio de trabajo enfocado en Orca cada vez que otro reciba el foco',

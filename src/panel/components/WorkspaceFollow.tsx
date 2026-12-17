@@ -65,7 +65,10 @@ export function FollowStatusLine(props: { target: WorkspaceFollowTarget | null; 
   const pane = followPaneFor(target)
   let text: string
   if (target.kind === 'unknown') {
-    text = t('app.follow.status.unknownHost', { workspace: target.name })
+    // A host the plugin has no profile for, or a workspace Orca has not listed (yet)
+    text = target.orcaHostId
+      ? t('app.follow.status.unknownHost', { workspace: target.name })
+      : t('app.follow.status.unlisted', { workspace: target.name })
   } else if (pane && !props.follow[pane]) {
     text = t('app.follow.status.off', { workspace: target.name })
   } else if (target.kind === 'local') {

@@ -31,6 +31,7 @@ export default {
   'app.follow.status.remote': 'Folgt dem Workspace „{workspace}“ auf {host}',
   'app.follow.status.off': 'Workspace „{workspace}“: Folgen ist aus',
   'app.follow.status.unknownHost': 'Workspace „{workspace}“ liegt auf einem Host, den SFTP Commander nicht kennt',
+  'app.follow.status.unlisted': 'Orca hat den Ort von Workspace „{workspace}“ noch nicht gemeldet',
   'app.follow.unknownHost': '„{workspace}“ wird nicht gefolgt: Sein Host steht nicht in der Host-Liste',
   'app.follow.needsBinding': '„{workspace}“ wird nicht gefolgt: {host} braucht zuerst SSH-Angaben',
   'app.follow.unreachable': '„{workspace}“ wird nicht gefolgt: {host} ist nicht erreichbar',

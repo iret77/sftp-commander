@@ -163,6 +163,8 @@ export default {
   'panes.pane.showHidden': 'Show hidden files',
   'panes.pane.upTitle': 'Up one level (..)',
   'panes.pane.homeTitle': 'Home directory',
+  'panes.pane.workspaceTitle': 'Go to workspace “{name}”',
+  'panes.pane.workspaceNone': 'No workspace in focus',
   'panes.follow.checkbox': 'Follow workspace',
   'panes.follow.checkboxShort': 'Follow',
   'panes.follow.checkboxTitle': 'Switch this pane to Orca\'s focused workspace whenever another one gets the focus',

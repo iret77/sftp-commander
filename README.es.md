@@ -24,7 +24,7 @@ SFTP Bridge, el plugin del que este es continuación, no se actualiza desde el 1
 
 ## Funciones
 
-- **Sigue tu workspace de Orca:** al cambiar de workspace en Orca, el panel salta al host y la carpeta de ese workspace: uno local en el panel izquierdo, uno en un host SSH o servidor Orca remoto en el derecho. La casilla «Seguir espacio de trabajo» de cada panel lo desactiva.
+- **Sigue tu workspace de Orca:** al cambiar de workspace en Orca, el panel salta al host y la carpeta de ese workspace: uno local en el panel izquierdo, uno en un host SSH o servidor Orca remoto en el derecho. La casilla «Seguir espacio de trabajo» de cada panel lo desactiva. El botón de rama junto a Inicio abre en ese panel, en cualquier momento, la carpeta del workspace enfocado y cambia a su host si hace falta.
 - **Favoritos por host:** la estrella de la cabecera de cada panel muestra la carpeta del workspace activo, tus favoritos de ese host y tus sincronizaciones guardadas; «Añadir carpeta a favoritos» también está en el menú contextual.
 - **Sincronizar carpetas con vista previa:** «Sincronizar carpetas» compara las carpetas de ambos paneles por tamaño y fecha de modificación y muestra lo nuevo, lo cambiado y lo que solo está en el destino antes de transferir nada. Las transferencias usan la cola normal; borrar los archivos que solo están en el destino queda desactivado hasta que lo actives. Las sincronizaciones se pueden guardar y repetir desde los favoritos.
 - **Abrir terminal aquí:** abre un terminal en el workspace activo de Orca, por SSH directamente en la carpeta que estás viendo.
