@@ -74,7 +74,8 @@ import {
   commitPaneListing as commitListing,
   loadPaneDirectory as loadListing,
   type PaneListingDeps,
-  refreshPane as refreshListing
+  refreshPane as refreshListing,
+  restorePaneDirectory as restoreListing
 } from './pane-listing.ts'
 import {
   beginPaneListing,
@@ -428,6 +429,18 @@ function App() {
     [paneListingDeps]
   )
 
+  /**
+   * Opens a folder the pane showed before; when it is gone, the home folder instead, with a notice
+   * naming why (see `restorePaneDirectory` in pane-listing.ts).
+   */
+  const restorePaneDirectory = useCallback(
+    (paneId: PaneId, endpoint: PaneEndpoint, savedPath: string, homePath: string | undefined) =>
+      restoreListing(paneListingDeps, paneId, endpoint, savedPath, homePath, (reason, opened) =>
+        notify(t('app.pane.restoreFallback', { reason: reason.replace(/[.\s]+$/, ''), path: opened }), true)
+      ),
+    [notify, paneListingDeps]
+  )
+
   /** Why an action on the pane's listing is refused (see `paneActionTarget`). */
   const describeTargetRefusal = useCallback(
     (paneId: PaneId, entriesFrom?: PaneEndpoint | null): string => {
@@ -550,8 +563,11 @@ function App() {
           const attached = paneId === opts?.attachToPane
           patchPane(paneId, (prev) => (sameEndpoint(prev.endpoint, hostEp) ? { ...prev, homePath, error: null } : prev))
           const path = connectListingPath(paneId, getPane(paneId), hostEp, attached && opts ? opts : {})
-          if (path) {
-            await loadPaneDirectory(paneId, hostEp, path, { refresh: !attached })
+          if (path && attached) {
+            // A saved folder, bookmark or workspace folder that may be gone by now
+            await restorePaneDirectory(paneId, hostEp, path, homePath)
+          } else if (path) {
+            await loadPaneDirectory(paneId, hostEp, path, { refresh: true })
           } else {
             const token = nextListingToken()
             patchPane(paneId, (prev) => beginPaneListing(prev, hostEp, token))
@@ -592,7 +608,17 @@ function App() {
         }
       }
     },
-    [commitPaneListing, getPane, isEndpointConnected, loadPaneDirectory, nextListingToken, notify, patchPane, savePane]
+    [
+      commitPaneListing,
+      getPane,
+      isEndpointConnected,
+      loadPaneDirectory,
+      nextListingToken,
+      notify,
+      patchPane,
+      restorePaneDirectory,
+      savePane
+    ]
   )
 
   const disconnectHostById = useCallback(
@@ -789,14 +815,18 @@ function App() {
           const savedPath = panePathFor(savedSession, paneId, ep)
 
           if (ep.kind === 'local') {
-            await loadPaneDirectory(paneId, ep, savedPath || boot.workspaceHint.localPath || boot.localHome)
+            const startPath = boot.workspaceHint.localPath || boot.localHome
+            if (savedPath) await restorePaneDirectory(paneId, ep, savedPath, startPath)
+            else await loadPaneDirectory(paneId, ep, startPath)
             return
           }
 
           const live = boot.hostStates[ep.hostId]
           if (live?.state === 'connected') {
-            patchPane(paneId, { homePath: live.remoteHome || '.' })
-            await loadPaneDirectory(paneId, ep, savedPath || live.remoteHome || '.')
+            const home = live.remoteHome || '.'
+            patchPane(paneId, { homePath: home })
+            if (savedPath) await restorePaneDirectory(paneId, ep, savedPath, home)
+            else await loadPaneDirectory(paneId, ep, home)
           } else if (savedSession.wasConnected) {
             const prof = boot.hosts.find((h) => h.id === ep.hostId)
             if (prof && !prof.needsSshBinding) {
@@ -842,7 +872,7 @@ function App() {
       hubSub.dispose()
       navSub.dispose()
     }
-  }, [applyAgentNavigation, connectHostById, loadPaneDirectory, notify, patchPane, savePane])
+  }, [applyAgentNavigation, connectHostById, loadPaneDirectory, notify, patchPane, restorePaneDirectory, savePane])
 
   // Refresh connected panes automatically when transfers finish
   useEffect(() => {

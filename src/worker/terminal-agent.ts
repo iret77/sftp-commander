@@ -14,7 +14,7 @@ import type {
   HandoffStartInput,
   HandoffWorkspaceOption
 } from '../terminal-agent-protocol.ts'
-import { mapOrcaHostId } from '../shared/workspace-follow.ts'
+import { findFocusedWorkspace, mapOrcaHostId, type OrcaWorkspaceRow } from '../shared/workspace-follow.ts'
 import type { OpenSshTarget } from './ssh-sftp-client.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -157,20 +157,31 @@ export function remoteTerminalCommand(argv: string[], platform: NodeJS.Platform 
 interface FocusedWorkspace {
   id: string
   name: string
+  branch: string
 }
 
 async function focusedWorkspace(orca: OrcaWorkerApi): Promise<FocusedWorkspace> {
   const ctx = await orca.host.call('workspace.readContext', {}).catch(() => null)
   if (!ctx?.workspaceId) throw coded(t('handoff.error.noFocusedWorkspace'), 'unavailable')
-  return { id: ctx.workspaceId, name: ctx.displayName || ctx.branch || ctx.workspaceId }
+  return { id: ctx.workspaceId, name: ctx.displayName || ctx.branch || ctx.workspaceId, branch: ctx.branch }
 }
 
-type WorkspaceRow = { id: string; name: string; path: string; hostId: string | null }
-
-async function listWorkspaces(orca: OrcaWorkerApi): Promise<WorkspaceRow[] | null> {
+async function listWorkspaces(orca: OrcaWorkerApi): Promise<OrcaWorkspaceRow[] | null> {
   if (!orca.host.has('workspace.list')) return null
   const res = await orca.host.call('workspace.list', {}).catch(() => null)
   return res?.workspaces ?? null
+}
+
+/**
+ * The `workspace.list` row of a workspace id from the context or from the handoff dialog, which may
+ * name a workspace on a paired Orca server differently than `workspace.list` does.
+ */
+function workspaceRow(
+  rows: readonly OrcaWorkspaceRow[] | null,
+  workspace: { id: string; name?: string; branch?: string }
+): OrcaWorkspaceRow | null {
+  if (!rows) return null
+  return findFocusedWorkspace({ workspaceId: workspace.id, displayName: workspace.name ?? '', branch: workspace.branch ?? '' }, rows)
 }
 
 const isLocalHostId = (hostId: string | null): boolean => !hostId || hostId === 'local'
@@ -441,7 +452,7 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     requireHostMethod(orca, 'terminal.create')
     const workspace = await focusedWorkspace(orca)
     const rows = await listWorkspaces(orca)
-    const row = rows?.find((w) => w.id === workspace.id)
+    const row = workspaceRow(rows, workspace)
     // The command runs on the workspace's host: on this computer, or on the host Orca reaches it on.
     const workspaceHost = row ? await workspaceHostProfileId(row.hostId) : null
     let command: string
@@ -497,8 +508,11 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     const focusedId = ctx?.workspaceId ?? null
     const workspaces: HandoffWorkspaceOption[] = []
     const rows = await listWorkspaces(orca)
+    const focusedRow = focusedId
+      ? workspaceRow(rows, { id: focusedId, name: ctx?.displayName, branch: ctx?.branch })
+      : null
     if (focusedId) {
-      const row = rows?.find((w) => w.id === focusedId)
+      const row = focusedRow
       workspaces.push({
         id: focusedId,
         name: ctx?.displayName || row?.name || focusedId,
@@ -507,7 +521,7 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
       })
     }
     for (const row of rows ?? []) {
-      if (row.id === focusedId) continue
+      if (row.id === focusedId || row === focusedRow) continue
       workspaces.push({ id: row.id, name: row.name, focused: false, local: isLocalHostId(row.hostId) })
     }
 
@@ -601,7 +615,7 @@ async function runHandoff(
     } else {
       const rows = mode === 'copy' ? await listWorkspaces(orca) : null
       if (mode === 'copy') {
-        const target = rows?.find((w) => w.id === input.workspaceId)
+        const target = workspaceRow(rows, { id: input.workspaceId })
         // The agent of a workspace on another host cannot read a file on this computer.
         if (target && !isLocalHostId(target.hostId)) {
           throw coded(t('handoff.error.copyNeedsLocalWorkspace', { name: target.name }), 'invalid_params')

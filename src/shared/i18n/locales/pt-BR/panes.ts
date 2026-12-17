@@ -166,6 +166,7 @@ export default {
   'panes.pane.upTitle': 'Subir um nível (..)',
   'panes.pane.homeTitle': 'Diretório inicial (Home)',
   'panes.follow.checkbox': 'Seguir workspace',
+  'panes.follow.checkboxShort': 'Seguir',
   'panes.follow.checkboxTitle': 'Mudar este painel para o workspace em foco na Orca sempre que outro receber o foco',
   'panes.follow.chipTitle': 'Workspace em foco na Orca: {name}',
   'panes.follow.noWorkspaceHere': 'nenhum workspace aqui',

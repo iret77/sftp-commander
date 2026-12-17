@@ -56,6 +56,7 @@ export default {
   'app.pane.downloadToLocal': 'Download to local',
   'app.pane.bindSsh': 'Set up SSH binding for {host}',
   'app.pane.connectTo': 'Connect to {host}',
+  'app.pane.restoreFallback': '{reason}. Opened instead: {path}',
   'app.pane.bindSshHint':
     'Remote Orca server found via VPN ({endpoint}). Set up the SSH binding once to browse via SFTP.',
   'app.pane.endpointFallback': 'endpoint',

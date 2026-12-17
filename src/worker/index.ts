@@ -34,7 +34,7 @@ import {
 import { ArchiveJobs } from './archive-jobs.ts'
 import { registerFolderSync, shutdownFolderSync } from './folder-sync.ts'
 import { addBookmark, bookmarksOfHost, removeBookmark } from '../shared/bookmarks.ts'
-import { sanitizeFollowFlags } from '../shared/workspace-follow.ts'
+import { findFocusedWorkspace, sanitizeFollowFlags } from '../shared/workspace-follow.ts'
 import {
   applyNavigation,
   applyPaneSave,
@@ -600,10 +600,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.host.call('workspace.readContext', {}).catch(() => null),
         orca.host.call('workspace.list', {}).catch(() => null)
       ])
-      if (!ctx?.workspaceId || !wsList?.workspaces) {
+      if (!ctx || !wsList?.workspaces) {
         return { localPath: null, remotePath: null, hostId: null, workspaceName: ctx?.displayName || null }
       }
-      const ws = wsList.workspaces.find((w) => w.id === ctx.workspaceId)
+      const ws = findFocusedWorkspace(ctx, wsList.workspaces)
       if (!ws) {
         return { localPath: null, remotePath: null, hostId: null, workspaceName: ctx.displayName }
       }
@@ -992,13 +992,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   handle('fs.list', async ({ side, path, hostId }) => {
     // Listing never writes the session: the panel saves a pane once it shows the listing
     // (`session.savePane`), so a listing that arrives late cannot move a pane an agent moved since.
-    if (side === 'local') {
-      const res = await listLocalDir(path)
-      return { side: 'local' as const, path: res.path, entries: res.entries }
+    try {
+      if (side === 'local') {
+        const res = await listLocalDir(path)
+        return { side: 'local' as const, path: res.path, entries: res.entries }
+      }
+      const transport = await resolveActiveTransport(hostId)
+      const res = await transport.listDir(path || '.')
+      return { side: 'remote' as const, path: res.path, entries: res.entries }
+    } catch (err) {
+      // A missing folder in the user's words, not ssh2's bare "No such file" or Node's ENOENT text
+      if (path && isMissingPathError(err)) throw new Error(t('worker.error.folderMissing', { path }))
+      throw err
     }
-    const transport = await resolveActiveTransport(hostId)
-    const res = await transport.listDir(path || '.')
-    return { side: 'remote' as const, path: res.path, entries: res.entries }
   })
 
   handle('fs.mkdir', async ({ side, parentPath, name, hostId }) => {
@@ -1621,6 +1627,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   orca.log('SFTP Commander worker activated')
+}
+
+/** A path that does not exist: SFTP status 2 (SSH_FX_NO_SUCH_FILE, ssh2's `code`) or Node's ENOENT. */
+function isMissingPathError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code
+  return code === 2 || code === 'ENOENT'
 }
 
 /** Maps a task's result, keeping its cancel. */

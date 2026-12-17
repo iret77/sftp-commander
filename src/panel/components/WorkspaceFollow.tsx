@@ -23,17 +23,21 @@ export function PaneWorkspaceBar(props: {
           <span class="workspace-chip-name">{props.workspaceHere}</span>
         </span>
       ) : (
-        <span class="workspace-chip" title={t('panes.follow.noWorkspaceHereTitle')}>
-          {t('panes.follow.noWorkspaceHere')}
-        </span>
+        // A narrow header drops this notice first: the checkbox must keep its label.
+        !props.narrow && (
+          <span class="workspace-chip" title={t('panes.follow.noWorkspaceHereTitle')}>
+            {t('panes.follow.noWorkspaceHere')}
+          </span>
+        )
       )}
       <label class="follow-toggle" title={t('panes.follow.checkboxTitle')}>
         <input
           type="checkbox"
           checked={props.follow}
+          aria-label={t('panes.follow.checkbox')}
           onChange={(e) => props.onToggleFollow((e.target as HTMLInputElement).checked)}
         />
-        {!props.narrow && <span>{t('panes.follow.checkbox')}</span>}
+        <span>{t(props.narrow ? 'panes.follow.checkboxShort' : 'panes.follow.checkbox')}</span>
       </label>
       <div class="pane-workspace-bar-spacer" />
       {props.children}

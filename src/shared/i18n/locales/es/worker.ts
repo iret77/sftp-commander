@@ -57,6 +57,7 @@ export default {
   'worker.side.local': 'Local',
 
   'worker.error.hostNotFound': 'Host no encontrado: {hostId}',
+  'worker.error.folderMissing': 'La carpeta no existe: {path}',
   'worker.error.bookmarkPathMissing': 'Un favorito necesita la ruta de una carpeta.',
   'worker.error.bookmarkHostMissing': 'Un favorito remoto necesita su host.',
   'worker.error.needsSshBinding':
