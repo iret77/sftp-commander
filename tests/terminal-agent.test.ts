@@ -736,3 +736,61 @@ test('the excerpt fence grows with the backticks of a single over-long last line
   const longest = Math.max(0, ...(inside.match(/`+/g) ?? []).map((r) => r.length))
   assert.ok(fence.length > longest, `fence ${fence.length}, run ${longest}`)
 })
+
+// A workspace on a paired Orca server: the context names it by its plain worktree id
+// (`<projectId>::<path>`), while `workspace.list` gives the same workspace an `identity:…` id.
+const PAIRED_CONTEXT = { workspaceId: 'repo-1::/srv/ws', branch: 'main', displayName: 'Paired', terminals: [] }
+const PAIRED_ROW = {
+  id: 'identity:wt2:runtime:env-1:inst-1',
+  kind: 'worktree',
+  name: 'Paired',
+  path: '/srv/ws',
+  branch: 'main',
+  hostId: 'ssh:dev',
+  projectId: 'repo-1'
+}
+
+test('a paired-server workspace named by its plain worktree id still runs on its own host, not this computer', async () => {
+  const worker = await mount({
+    'workspace.readContext': PAIRED_CONTEXT,
+    'workspace.list': { workspaces: [PAIRED_ROW], truncated: false }
+  })
+  try {
+    await assert.rejects(
+      () => worker.request('terminal.openHere', { side: 'local', path: scratch, isDirectory: true }),
+      /runs on another host/
+    )
+    assert.equal(worker.host.callsOf('terminal.create').length, 0)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('agent handoff, paired-server workspace: listed once, and a local copy for it is refused', async () => {
+  const path = await tempFile('paired.log', 'line\n')
+  const worker = await mount({
+    'workspace.readContext': PAIRED_CONTEXT,
+    'workspace.list': { workspaces: [PAIRED_ROW], truncated: false }
+  })
+  try {
+    const info = await worker.request('agent.handoffInfo', { side: 'local', path })
+    assert.deepEqual(
+      info.workspaces.map((w) => ({ id: w.id, focused: w.focused, local: w.local })),
+      [{ id: 'repo-1::/srv/ws', focused: true, local: false }]
+    )
+    const { jobId } = await worker.request('agent.handoffStart', {
+      side: 'local',
+      path,
+      agent: 'claude',
+      workspaceId: 'repo-1::/srv/ws',
+      prompt: 'Analyse it.',
+      content: 'copy'
+    })
+    const state = await waitJob(worker, jobId)
+    assert.notEqual(state.status, 'done')
+    assert.match(state.message ?? '', /runs on another host/)
+    assert.equal(worker.host.callsOf('agent.launch').length, 0)
+  } finally {
+    await worker.deactivate()
+  }
+})

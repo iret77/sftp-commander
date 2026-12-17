@@ -164,6 +164,7 @@ export default {
   'panes.pane.upTitle': 'Up one level (..)',
   'panes.pane.homeTitle': 'Home directory',
   'panes.follow.checkbox': 'Follow workspace',
+  'panes.follow.checkboxShort': 'Follow',
   'panes.follow.checkboxTitle': 'Switch this pane to Orca\'s focused workspace whenever another one gets the focus',
   'panes.follow.chipTitle': 'Focused Orca workspace: {name}',
   'panes.follow.noWorkspaceHere': 'no workspace here',

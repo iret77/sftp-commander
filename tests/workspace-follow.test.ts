@@ -11,6 +11,7 @@ import {
   findFocusedWorkspace,
   mapOrcaHostId,
   type OrcaWorkspaceRow,
+  parseWorktreeId,
   type WorkspaceFollowTarget
 } from '../src/shared/workspace-follow.ts'
 import * as workerMod from '../dist/worker.mjs'
@@ -53,8 +54,20 @@ const ROWS: OrcaWorkspaceRow[] = [
   { id: 'ws-local', name: 'Umzug', path: '/home/me/orca/workspaces/app/Umzug', branch: 'umzug', hostId: 'local' },
   { id: 'ws-dev', name: 'Api', path: '/srv/www/api', branch: 'main', hostId: 'ssh:ssh-1' },
   { id: 'ws-staging', name: 'Stage', path: '/opt/stage', branch: 'stage', hostId: 'runtime:env-1' },
-  { id: 'ws-gone', name: 'Gone', path: '/srv/gone', branch: 'gone', hostId: 'ssh:no-such-target' }
+  { id: 'ws-gone', name: 'Gone', path: '/srv/gone', branch: 'gone', hostId: 'ssh:no-such-target' },
+  // A workspace on a paired Orca server, as `workspace.list` names it (see PAIRED_ID)
+  {
+    id: 'identity:wt2:runtime:env-1:inst-1',
+    name: 'Paired',
+    path: '/home/me/orca/workspaces/x/Paired',
+    branch: 'paired',
+    hostId: 'runtime:env-1',
+    projectId: 'repo-1'
+  }
 ]
+
+/** How the context names the paired-server workspace: its plain worktree id, `<projectId>::<path>`. */
+const PAIRED_ID = 'repo-1::/home/me/orca/workspaces/x/Paired'
 
 function context(workspaceId: string, terminals: { id: string }[] = []) {
   const row = ROWS.find((r) => r.id === workspaceId)!
@@ -108,6 +121,40 @@ test('findFocusedWorkspace matches by id, or by a unique name when Orca leaves t
   const twins = [...ROWS, { ...ROWS[1], id: 'ws-dev-2' }]
   assert.equal(findFocusedWorkspace({ branch: 'main', displayName: 'Api' }, twins), null)
   assert.equal(findFocusedWorkspace(null, ROWS), null)
+})
+
+test('findFocusedWorkspace finds a paired-server workspace whose context id differs from its list id', () => {
+  const ctx = { workspaceId: PAIRED_ID, branch: 'paired', displayName: 'Paired' }
+  assert.equal(findFocusedWorkspace(ctx, ROWS)?.id, 'identity:wt2:runtime:env-1:inst-1')
+  // The same folder on two hosts: the row of the context's project, else none.
+  const elsewhere = { ...ROWS[4], id: 'identity:wt2:ssh:ssh-1:inst-9', hostId: 'ssh:ssh-1', projectId: 'repo-9' }
+  assert.equal(findFocusedWorkspace(ctx, [...ROWS, elsewhere])?.id, 'identity:wt2:runtime:env-1:inst-1')
+  const twin = { ...elsewhere, projectId: 'repo-1' }
+  assert.equal(findFocusedWorkspace(ctx, [...ROWS, twin]), null)
+  // An id that is neither listed nor a worktree id finds nothing, even with a matching name.
+  assert.equal(findFocusedWorkspace({ workspaceId: 'identity:other', branch: 'paired', displayName: 'Paired' }, ROWS), null)
+  // A context branch given as a full ref still matches the row's short branch.
+  assert.equal(findFocusedWorkspace({ branch: 'refs/heads/stage', displayName: 'Stage' }, ROWS)?.id, 'ws-staging')
+  assert.equal(parseWorktreeId(PAIRED_ID)?.path, '/home/me/orca/workspaces/x/Paired')
+  assert.equal(parseWorktreeId('identity:wt2:local:x'), null)
+  assert.equal(parseWorktreeId('folder-1'), null)
+})
+
+test('the worker follows a paired-server workspace to its host instead of calling the host unknown', async () => {
+  const worker = await mountFollowWorker()
+  try {
+    await worker.emit('workspace.changed', {
+      context: { workspaceId: PAIRED_ID, branch: 'paired', displayName: 'Paired', terminals: [] }
+    })
+    const posts = followPosts(worker)
+    const last = posts[posts.length - 1]
+    assert.equal(last.jump, true)
+    assert.equal(last.target?.kind, 'remote')
+    assert.equal(last.target?.hostId, 'orca-env:env-1')
+    assert.equal(last.target?.path, '/home/me/orca/workspaces/x/Paired')
+  } finally {
+    await worker.deactivate()
+  }
 })
 
 test('the worker moves panes only when the focused workspace changes, mapped to its host and folder', async () => {

@@ -57,6 +57,7 @@ export default {
   'worker.side.local': 'Local',
 
   'worker.error.hostNotFound': 'Host não encontrado: {hostId}',
+  'worker.error.folderMissing': 'A pasta não existe: {path}',
   'worker.error.bookmarkPathMissing': 'Um favorito precisa do caminho de uma pasta.',
   'worker.error.bookmarkHostMissing': 'Um favorito remoto precisa do host dele.',
   'worker.error.needsSshBinding':

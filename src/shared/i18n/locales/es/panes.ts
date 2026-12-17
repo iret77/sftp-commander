@@ -166,6 +166,7 @@ export default {
   'panes.pane.upTitle': 'Subir un nivel (..)',
   'panes.pane.homeTitle': 'Directorio de inicio (Home)',
   'panes.follow.checkbox': 'Seguir espacio de trabajo',
+  'panes.follow.checkboxShort': 'Seguir',
   'panes.follow.checkboxTitle': 'Cambiar este panel al espacio de trabajo enfocado en Orca cada vez que otro reciba el foco',
   'panes.follow.chipTitle': 'Espacio de trabajo enfocado en Orca: {name}',
   'panes.follow.noWorkspaceHere': 'ningún espacio de trabajo aquí',

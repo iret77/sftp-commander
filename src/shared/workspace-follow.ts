@@ -14,6 +14,8 @@ export interface OrcaWorkspaceRow {
   path: string
   branch: string | null
   hostId: string | null
+  /** The workspace's project (repository) id; Orca names it since host API 1.7. */
+  projectId?: string | null
 }
 
 /** Which panes follow the focused workspace (left: local workspaces, right: remote ones). */
@@ -51,8 +53,27 @@ export function workspaceKey(context: FocusedWorkspaceContext): string | null {
 }
 
 /**
- * The `workspace.list` row of the focused workspace: by id, or, when Orca leaves the id out of the
- * context, the only row with the same name (and branch, when the context has one).
+ * The project id and folder in a plain worktree id (`<projectId>::<path>`). Null for any other form,
+ * such as the `identity:…` ids `workspace.list` gives worktrees or a folder workspace's id.
+ */
+export function parseWorktreeId(id: string): { projectId: string; path: string } | null {
+  if (id.startsWith('identity:')) return null
+  const sep = id.indexOf('::')
+  if (sep <= 0) return null
+  const path = id.slice(sep + 2)
+  return path ? { projectId: id.slice(0, sep), path } : null
+}
+
+const shortBranch = (branch: string | null | undefined): string => (branch ?? '').replace(/^refs\/heads\//, '')
+
+/**
+ * The `workspace.list` row of the focused workspace:
+ * 1. the row with the context's id;
+ * 2. for a plain worktree id (`<projectId>::<path>`), the row with that folder. Orca names a
+ *    workspace on a paired Orca server this way in the context, while `workspace.list` gives the same
+ *    workspace an `identity:…` id. Several rows with the folder (on different hosts): the one of
+ *    that project, else none;
+ * 3. without an id, the only row with the same name (and branch, when both name one).
  */
 export function findFocusedWorkspace(
   context: FocusedWorkspaceContext,
@@ -60,10 +81,18 @@ export function findFocusedWorkspace(
 ): OrcaWorkspaceRow | null {
   if (!context) return null
   if (context.workspaceId) {
-    return rows.find((row) => row.id === context.workspaceId) ?? null
+    const byId = rows.find((row) => row.id === context.workspaceId)
+    if (byId) return byId
+    const parsed = parseWorktreeId(context.workspaceId)
+    if (!parsed) return null
+    const byPath = rows.filter((row) => row.path === parsed.path)
+    if (byPath.length === 1) return byPath[0]
+    const byProject = byPath.filter((row) => row.projectId === parsed.projectId)
+    return byProject.length === 1 ? byProject[0] : null
   }
+  const branch = shortBranch(context.branch)
   const byName = rows.filter(
-    (row) => row.name === context.displayName && (!context.branch || !row.branch || row.branch === context.branch)
+    (row) => row.name === context.displayName && (!branch || !row.branch || shortBranch(row.branch) === branch)
   )
   return byName.length === 1 ? byName[0] : null
 }

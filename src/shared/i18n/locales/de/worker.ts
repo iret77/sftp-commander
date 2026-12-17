@@ -57,6 +57,7 @@ export default {
   'worker.side.local': 'Lokal',
 
   'worker.error.hostNotFound': 'Host nicht gefunden: {hostId}',
+  'worker.error.folderMissing': 'Ordner existiert nicht: {path}',
   'worker.error.bookmarkPathMissing': 'Ein Lesezeichen braucht einen Ordnerpfad.',
   'worker.error.bookmarkHostMissing': 'Ein Remote-Lesezeichen braucht seinen Host.',
   'worker.error.needsSshBinding':

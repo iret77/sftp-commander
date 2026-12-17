@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { type AgentNavigationDeps, runAgentNavigation } from '../src/panel/agent-navigation.ts'
 import { createPaneNavTokens } from '../src/panel/follow-navigation.ts'
-import { loadPaneDirectory, type PaneListingDeps, refreshPane } from '../src/panel/pane-listing.ts'
+import { loadPaneDirectory, type PaneListingDeps, refreshPane, restorePaneDirectory } from '../src/panel/pane-listing.ts'
 import { EMPTY_PANE, type PaneState } from '../src/panel/pane-state.ts'
 import type { FileEntry, PaneEndpoint, PaneId } from '../src/shared/types.ts'
 
@@ -169,4 +169,71 @@ test('only the user Refresh lists the home folder of a pane that shows no listin
   h.lists[0].answer(['h'])
   assert.equal(await recover, 'ok')
   assert.deepEqual(h.saves, [{ paneId: 'right', host: 'x', path: '/home/x', revision: 0 }])
+})
+
+/**
+ * Restoring a saved folder: `list` answers at once, failing for the folders in `gone`; `navigateDuring`
+ * starts another navigation of the pane while the saved folder is still being listed.
+ */
+function restoreHarness(gone: Record<string, string>, navigateDuring?: () => void) {
+  const panes: Record<PaneId, PaneState> = { left: { ...EMPTY_PANE }, right: { ...EMPTY_PANE, endpoint: X } }
+  const listed: Array<string | undefined> = []
+  const saves: string[] = []
+  const fallbacks: Array<{ reason: string; path: string }> = []
+  let listingToken = 0
+  const d: PaneListingDeps = {
+    navTokens: createPaneNavTokens(),
+    getPane: (paneId) => panes[paneId],
+    patchPane: (paneId, updater) => (panes[paneId] = updater(panes[paneId])),
+    nextListingToken: () => ++listingToken,
+    list: async (_endpoint, path) => {
+      listed.push(path)
+      if (listed.length === 1) navigateDuring?.()
+      const reason = path !== undefined ? gone[path] : undefined
+      if (reason) throw new Error(reason)
+      return { path: path ?? '/home/x', entries: [entry('f')] }
+    },
+    shown: (_paneId, _endpoint, path) => saves.push(path)
+  }
+  const restore = (saved: string, home: string | undefined) =>
+    restorePaneDirectory(d, 'right', X, saved, home, (reason, path) => fallbacks.push({ reason, path }))
+  return { d, panes, listed, saves, fallbacks, restore }
+}
+
+test('a saved folder that is gone opens the home folder instead, with the reason and no leftover error', async () => {
+  const h = restoreHarness({ '/srv/removed-worktree': 'Folder does not exist: /srv/removed-worktree' })
+  assert.equal(await h.restore('/srv/removed-worktree', '/home/x'), 'ok')
+  assert.deepEqual(h.listed, ['/srv/removed-worktree', '/home/x'])
+  assert.equal(h.panes.right.path, '/home/x')
+  assert.equal(h.panes.right.error, null)
+  assert.deepEqual(h.saves, ['/home/x'])
+  assert.deepEqual(h.fallbacks, [{ reason: 'Folder does not exist: /srv/removed-worktree', path: '/home/x' }])
+})
+
+test('a saved folder that still exists opens as it is, without a fallback or notice', async () => {
+  const h = restoreHarness({})
+  assert.equal(await h.restore('/srv/app', '/home/x'), 'ok')
+  assert.deepEqual(h.listed, ['/srv/app'])
+  assert.equal(h.panes.right.path, '/srv/app')
+  assert.deepEqual(h.fallbacks, [])
+})
+
+test('when the home folder fails too, the pane shows that error and no fallback notice', async () => {
+  const h = restoreHarness({ '/srv/gone': 'Folder does not exist: /srv/gone', '/home/x': 'Permission denied' })
+  assert.equal(await h.restore('/srv/gone', '/home/x'), 'failed')
+  assert.equal(h.panes.right.error, 'Permission denied')
+  assert.deepEqual(h.fallbacks, [])
+  assert.deepEqual(h.saves, [])
+})
+
+test('a navigation that starts while the saved folder is listed keeps the pane: no fallback to home', async () => {
+  let h: ReturnType<typeof restoreHarness>
+  h = restoreHarness({ '/srv/gone': 'Folder does not exist: /srv/gone' }, () => {
+    void loadPaneDirectory(h.d, 'right', X, '/srv/agent-target')
+  })
+  assert.equal(await h.restore('/srv/gone', '/home/x'), 'stale')
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  assert.ok(!h.listed.includes('/home/x'), `home must not be listed: ${h.listed.join(', ')}`)
+  assert.equal(h.panes.right.path, '/srv/agent-target')
+  assert.deepEqual(h.fallbacks, [])
 })

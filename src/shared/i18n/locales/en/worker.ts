@@ -62,6 +62,7 @@ export default {
 
   // Errors
   'worker.error.hostNotFound': 'Host not found: {hostId}',
+  'worker.error.folderMissing': 'Folder does not exist: {path}',
   'worker.error.bookmarkPathMissing': 'A bookmark needs a folder path.',
   'worker.error.bookmarkHostMissing': 'A remote bookmark needs its host.',
   'worker.error.needsSshBinding':

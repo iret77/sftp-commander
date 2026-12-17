@@ -43,7 +43,7 @@ export async function loadPaneDirectory(
   paneId: PaneId,
   endpoint: PaneEndpoint,
   targetPath?: string,
-  opts?: { quiet?: boolean; refresh?: boolean }
+  opts?: { quiet?: boolean; refresh?: boolean; onError?: (message: string) => void }
 ): Promise<'ok' | 'failed' | 'stale'> {
   const refresh = Boolean(opts?.refresh)
   const nav = refresh ? d.navTokens[paneId] : beginPaneNavigation(d.navTokens, paneId)
@@ -59,10 +59,43 @@ export async function loadPaneDirectory(
     }
     return commitPaneListing(d, paneId, endpoint, token, res, !refresh) ? 'ok' : 'stale'
   } catch (err) {
-    const message = opts?.quiet ? null : err instanceof Error ? err.message : String(err)
+    const reason = err instanceof Error ? err.message : String(err)
+    const message = opts?.quiet ? null : reason
     const prev = d.getPane(paneId)
-    return d.patchPane(paneId, (p) => failPaneListing(p, endpoint, token, message)) === prev ? 'stale' : 'failed'
+    if (d.patchPane(paneId, (p) => failPaneListing(p, endpoint, token, message)) === prev) return 'stale'
+    opts?.onError?.(reason)
+    return 'failed'
   }
+}
+
+/**
+ * Opens a folder the pane showed before (the saved folder at start, a bookmark, the workspace's
+ * folder on connect). When it cannot be listed any more (deleted, renamed, no access), the pane
+ * opens `fallbackPath` (the home folder) instead and `onFallback` gets why and where; a navigation
+ * that starts meanwhile keeps the pane. When the fallback fails too, the pane shows that error.
+ */
+export async function restorePaneDirectory(
+  d: PaneListingDeps,
+  paneId: PaneId,
+  endpoint: PaneEndpoint,
+  savedPath: string,
+  fallbackPath: string | undefined,
+  onFallback: (reason: string, openedPath: string) => void
+): Promise<'ok' | 'failed' | 'stale'> {
+  if (fallbackPath !== undefined && savedPath === fallbackPath) {
+    return loadPaneDirectory(d, paneId, endpoint, savedPath)
+  }
+  let reason = ''
+  const first = await loadPaneDirectory(d, paneId, endpoint, savedPath, {
+    quiet: true,
+    onError: (m) => {
+      reason = m
+    }
+  })
+  if (first !== 'failed') return first
+  const second = await loadPaneDirectory(d, paneId, endpoint, fallbackPath)
+  if (second === 'ok') onFallback(reason, d.getPane(paneId).path)
+  return second
 }
 
 /**

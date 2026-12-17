@@ -57,6 +57,7 @@ export default {
   'app.pane.downloadToLocal': 'Baixar para Local',
   'app.pane.bindSsh': 'Vincular SSH em {host}',
   'app.pane.connectTo': 'Conectar a {host}',
+  'app.pane.restoreFallback': '{reason}. Aberta no lugar: {path}',
   'app.pane.bindSshHint':
     'Servidor Orca Remoto encontrado via VPN ({endpoint}). Configure o vínculo SSH uma vez para navegar via SFTP.',
   'app.pane.endpointFallback': 'endpoint',
