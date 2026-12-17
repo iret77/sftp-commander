@@ -1978,6 +1978,10 @@ function App() {
           : 'upload'
 
     const workspaceHere = workspaceForPane(workspaceFollow.target, paneId, hostId ?? null, side === 'local')
+    const focusedWorkspace = workspaceFollow.target
+    const workspaceButton = focusedWorkspace
+      ? { title: t('panes.pane.workspaceTitle', { name: focusedWorkspace.name }), enabled: true }
+      : { title: t('panes.pane.workspaceNone'), enabled: false }
     const headerAccessory = (
       <PaneWorkspaceBar
         workspaceHere={workspaceHere?.name ?? null}
@@ -2016,6 +2020,8 @@ function App() {
         transferDirection={transferDir}
         path={pane.path}
         homePath={pane.homePath}
+        workspaceButton={workspaceButton}
+        onGoToWorkspace={() => void workspaceFollow.goTo(paneId)}
         entries={pane.entries}
         loading={pane.loading}
         error={pane.error}

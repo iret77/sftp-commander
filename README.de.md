@@ -24,7 +24,7 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
 
 ## Funktionen
 
-- **Folgt deinem Orca-Workspace:** Wechselst du in Orca den Workspace, springt das Panel auf dessen Host und Ordner: ein lokaler Workspace ins linke Fenster, ein Workspace auf einem SSH-Host oder Remote Orca Server ins rechte. Die Checkbox „Workspace folgen“ pro Fenster schaltet das ab.
+- **Folgt deinem Orca-Workspace:** Wechselst du in Orca den Workspace, springt das Panel auf dessen Host und Ordner: ein lokaler Workspace ins linke Fenster, ein Workspace auf einem SSH-Host oder Remote Orca Server ins rechte. Die Checkbox „Workspace folgen“ pro Fenster schaltet das ab. Der Branch-Button neben Home öffnet jederzeit den Ordner des fokussierten Workspace in diesem Fenster und wechselt dafür bei Bedarf auf dessen Host.
 - **Lesezeichen pro Host:** Der Stern im Kopf jedes Fensters zeigt den Ordner des aktiven Workspace, deine Lesezeichen für diesen Host und deine gemerkten Abgleiche; „Ordner merken“ steht auch im Kontextmenü.
 - **Ordner abgleichen mit Vorschau:** „Ordner abgleichen“ vergleicht die Ordner beider Fenster nach Größe und Änderungsdatum und zeigt, was neu, geändert oder nur auf dem Ziel ist, bevor etwas übertragen wird. Übertragen wird über die normale Warteschlange; Dateien, die nur auf dem Ziel liegen, werden erst gelöscht, wenn du das einschaltest. Abgleiche lassen sich merken und aus den Lesezeichen erneut starten.
 - **Terminal hier öffnen:** öffnet ein Terminal im aktiven Orca-Workspace, per SSH direkt im angezeigten Ordner.

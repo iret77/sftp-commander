@@ -81,58 +81,100 @@ export async function runFollowJump(next: WorkspaceFollowTarget, seq: number, d:
   }
   const paneId: PaneId = next.kind === 'local' ? 'left' : 'right'
   if (!d.follow()[paneId]) return
-
-  let ep: PaneEndpoint
-  if (next.kind === 'local') {
-    if (!next.path) return
-    ep = { kind: 'local' }
-  } else {
-    if (!next.hostId) return
-    const hostId = next.hostId
-    const profile = d.hosts().find((h) => h.id === hostId)
-    if (!profile) {
-      d.notify(t('app.follow.unknownHost', { workspace: next.name }))
-      return
-    }
-    if (profile.needsSshBinding) {
-      d.notify(t('app.follow.needsBinding', { workspace: next.name, host: profile.name }))
-      return
-    }
-    ep = { kind: 'remote', hostId }
-    const token = beginPaneNavigation(d.navTokens, paneId)
-    if (!d.isConnected(hostId)) {
-      const connected = await d.connectHost(hostId)
-      if (!d.isLatestJump(seq) || !isCurrentNavigation(d.navTokens, paneId, token)) return
-      if (!connected || !d.isConnected(hostId)) {
-        d.notify(t('app.follow.unreachable', { workspace: next.name, host: profile.name }))
-        return
-      }
-      if (!d.follow()[paneId]) return
-    }
-    await showFollowFolder(paneId, ep, next, seq, token, d.remoteHome(hostId), d)
-    return
-  }
-  const token = beginPaneNavigation(d.navTokens, paneId)
-  await showFollowFolder(paneId, ep, next, seq, token, d.localHome(), d)
+  await movePaneToWorkspace(next, paneId, d, {
+    current: () => d.isLatestJump(seq),
+    wanted: () => d.follow()[paneId]
+  })
 }
 
-async function showFollowFolder(
+/** What moving a pane to a workspace needs: the follow deps without the jump order and checkboxes. */
+export type WorkspaceMoveDeps = Omit<FollowJumpDeps, 'follow' | 'isLatestJump'>
+
+/**
+ * The user's "Go to workspace" button: moves `paneId` (whichever pane it is, Follow on or off) to
+ * the focused workspace's host and folder, connecting first when needed. A navigation in the pane
+ * that starts meanwhile wins. No workspace in focus, or one on a host the plugin does not know:
+ * a short notice, the pane stays.
+ */
+export async function goToWorkspace(
+  next: WorkspaceFollowTarget | null,
+  paneId: PaneId,
+  d: WorkspaceMoveDeps
+): Promise<void> {
+  if (!next) {
+    d.notify(t('panes.pane.workspaceNone'))
+    return
+  }
+  if (next.kind === 'unknown' && next.orcaHostId) {
+    d.notify(t('app.follow.status.unknownHost', { workspace: next.name }))
+    return
+  }
+  if (next.kind === 'unknown' || !next.path) {
+    // Orca has not listed the workspace (yet): its host and folder are not known
+    d.notify(t('app.follow.status.unlisted', { workspace: next.name }))
+    return
+  }
+  await movePaneToWorkspace(next, paneId, d, { current: () => true, wanted: () => true })
+}
+
+/**
+ * Moves `paneId` to the workspace's endpoint and folder. `current`: no newer request of the same
+ * kind replaced this one; `wanted`: the move is still asked for (Follow still on).
+ */
+async function movePaneToWorkspace(
+  next: WorkspaceFollowTarget,
+  paneId: PaneId,
+  d: WorkspaceMoveDeps,
+  still: { current: () => boolean; wanted: () => boolean }
+): Promise<void> {
+  if (next.kind === 'local') {
+    if (!next.path) return
+    const token = beginPaneNavigation(d.navTokens, paneId)
+    await showWorkspaceFolder(paneId, { kind: 'local' }, next, token, d.localHome(), still.current, d)
+    return
+  }
+  if (!next.hostId) return
+  const hostId = next.hostId
+  const profile = d.hosts().find((h) => h.id === hostId)
+  if (!profile) {
+    d.notify(t('app.follow.unknownHost', { workspace: next.name }))
+    return
+  }
+  if (profile.needsSshBinding) {
+    d.notify(t('app.follow.needsBinding', { workspace: next.name, host: profile.name }))
+    return
+  }
+  const ep: PaneEndpoint = { kind: 'remote', hostId }
+  const token = beginPaneNavigation(d.navTokens, paneId)
+  if (!d.isConnected(hostId)) {
+    const connected = await d.connectHost(hostId)
+    if (!still.current() || !isCurrentNavigation(d.navTokens, paneId, token)) return
+    if (!connected || !d.isConnected(hostId)) {
+      d.notify(t('app.follow.unreachable', { workspace: next.name, host: profile.name }))
+      return
+    }
+    if (!still.wanted()) return
+  }
+  await showWorkspaceFolder(paneId, ep, next, token, d.remoteHome(hostId), still.current, d)
+}
+
+async function showWorkspaceFolder(
   paneId: PaneId,
   ep: PaneEndpoint,
   next: WorkspaceFollowTarget,
-  seq: number,
   token: number,
   home: string,
-  d: FollowJumpDeps
+  current: () => boolean,
+  d: WorkspaceMoveDeps
 ): Promise<void> {
   // The last check before the listing starts: a newer jump or navigation owns the pane by now.
-  if (!d.isLatestJump(seq) || !isCurrentNavigation(d.navTokens, paneId, token)) return
+  if (!current() || !isCurrentNavigation(d.navTokens, paneId, token)) return
   if (!sameEndpoint(d.getPane(paneId).endpoint, ep)) {
     d.patchPane(paneId, (prev) => switchPaneEndpoint(prev, ep, home || '.'))
     d.saveEndpoint(paneId, ep)
   }
   const result = await d.loadPaneDirectory(paneId, ep, next.path, { quiet: true })
-  if (result === 'failed' && d.isLatestJump(seq)) {
+  if (result === 'failed' && current()) {
     d.notify(t('app.follow.folderMissing', { workspace: next.name }))
   }
 }

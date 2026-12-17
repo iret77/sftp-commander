@@ -165,6 +165,8 @@ export default {
   'panes.pane.showHidden': 'Versteckte Dateien anzeigen',
   'panes.pane.upTitle': 'Eine Ebene nach oben (..)',
   'panes.pane.homeTitle': 'Home-Verzeichnis',
+  'panes.pane.workspaceTitle': 'Zum Workspace „{name}“',
+  'panes.pane.workspaceNone': 'Kein Workspace im Fokus',
   'panes.follow.checkbox': 'Workspace folgen',
   'panes.follow.checkboxShort': 'Folgen',
   'panes.follow.checkboxTitle': 'Diesen Bereich zu Orcas fokussiertem Workspace wechseln, sobald ein anderer den Fokus bekommt',

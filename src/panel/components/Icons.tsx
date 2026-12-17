@@ -11,6 +11,7 @@ export function Icon({
     | 'symlink'
     | 'up'
     | 'home'
+    | 'git-branch'
     | 'eye'
     | 'eye-off'
     | 'star'
@@ -114,6 +115,15 @@ export function Icon({
       return (
         <svg {...common}>
           <path d="m3 10 9-7 9 7v11a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z" />
+        </svg>
+      )
+    case 'git-branch':
+      return (
+        <svg {...common}>
+          <line x1="6" y1="3" x2="6" y2="15" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
         </svg>
       )
     case 'eye':

@@ -32,6 +32,9 @@ export interface FilePaneProps {
   transferDirection?: TransferDirection | null
   path: string
   homePath: string
+  /** The "Go to workspace" button next to Home: its tooltip, and whether a workspace is in focus. */
+  workspaceButton: { title: string; enabled: boolean }
+  onGoToWorkspace: () => void
   entries: FileEntry[]
   loading: boolean
   error: string | null
@@ -522,6 +525,15 @@ export function FilePane(props: FilePaneProps) {
               onClick={() => props.onNavigate(props.homePath || '.')}
             >
               <Icon name="home" size={13} />
+            </button>
+            <button
+              class="icon-btn"
+              title={props.workspaceButton.title}
+              aria-label={props.workspaceButton.title}
+              disabled={!props.workspaceButton.enabled}
+              onClick={props.onGoToWorkspace}
+            >
+              <Icon name="git-branch" size={13} />
             </button>
           </div>
 

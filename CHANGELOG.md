@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.7.1
+## 0.8.0
+
+### Added
+- **Go to workspace button:** next to Home in every pane, a branch button opens the folder of Orca's focused workspace, whenever you like and whether Follow is on or off. A workspace on another host switches the pane to that host first, connecting it if needed; the tooltip names the workspace. Without a workspace in focus, or for one on a host the plugin does not know, the pane stays and a short notice says why.
 
 ### Fixed
+- **Follow status for a workspace Orca has not listed yet:** the status line says so instead of claiming the workspace lies on an unknown host.
 - **Follow workspace on a Remote Orca Server:** a workspace on a paired Orca server is found again. Orca names it in the focused-workspace context by its plain worktree id while `workspace.list` uses an `identity:` id, so the plugin wrongly reported "a host SFTP Commander does not know", never followed it, and showed "no workspace here" in its pane. The workspace is now matched by its folder (and project). The same lookup fixes "Open terminal here", which treated such a workspace as local, and the agent handoff, which listed it twice and did not refuse a local copy for it.
 - **Missing saved folder at start:** when the folder a pane showed last no longer exists (for example a removed worktree), the pane opens the home folder instead and a notice names the folder, rather than an empty pane with the bare error "No such file". This also applies to bookmarks and workspace folders opened on connect. A folder that does not exist is reported as "Folder does not exist: <path>" in every language.
 - **Follow checkbox in a narrow pane:** the checkbox keeps a short label ("Follow") instead of appearing as an unlabelled tick next to "no workspace here"; a narrow header drops the "no workspace here" notice first.
