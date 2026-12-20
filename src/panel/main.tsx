@@ -70,6 +70,7 @@ import { type AgentNavigationEvent, type NavRevisionState, runAgentNavigation } 
 import { panePathFor } from '../shared/pane-session.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
+import { copyText } from './clipboard.ts'
 import {
   commitPaneListing as commitListing,
   loadPaneDirectory as loadListing,
@@ -1896,7 +1897,7 @@ function App() {
       openPaneModal(paneId, (endpoint, path) => ({ kind: 'chmod', paneId, side: endpoint.kind, endpoint, path, entry }))
     },
     onCopyPath: (entry: FileEntry) => {
-      void navigator.clipboard?.writeText(entry.path).then(() => notify(t('app.copyPath.done')))
+      void copyText(entry.path).then((copied) => notify(t(copied ? 'app.copyPath.done' : 'app.copyPath.failed'), !copied))
     },
     onDelete: (paneId: PaneId, entries: FileEntry[]) => {
       openPaneModal(paneId, (endpoint, path) => ({ kind: 'delete', paneId, side: endpoint.kind, endpoint, path, entries }))
