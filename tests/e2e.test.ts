@@ -585,7 +585,7 @@ test('E2E: pipelined upload & download of >1MB binary over real SFTP v3 preserve
     const downloaded = await readFile(join(downloadDir, 'archive.zip'))
     assert.ok(downloaded.equals(srcBuf))
 
-    // F6 round trip, including an empty directory, through the actual worker and SFTP v3.
+    // Move round trip, including an empty directory, through the actual worker and SFTP v3.
     const tree = join(dir, 'tree')
     await mkdir(join(tree, 'empty'), { recursive: true })
     await writeFile(join(tree, 'item'), 'move me')

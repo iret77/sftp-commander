@@ -2044,19 +2044,19 @@ function App() {
           requestAnimationFrame(() => focusFiles(otherId))
         }}
         targetPath={getPane(otherId).path}
-        onCommand={(key, entries) => {
+        onCommand={(action, entries) => {
           if (overlay || !from) return
           const entry = entries[0]
-          if (key === 'F3') {
+          if (action === 'view') {
             if (entry.isImage) void openImagePreview(paneId, entry, from)
             else if (entry.isEditableText) void openEditorForEntry(paneId, entry, false, from, true)
             else setModal({ kind: 'details', host: title, entry })
-          } else if (key === 'F4') void openEditorForEntry(paneId, entry, false, from)
-          else if (key === 'F5' || key === 'F6') {
+          } else if (action === 'edit') void openEditorForEntry(paneId, entry, false, from)
+          else if (action === 'copy' || action === 'move') {
             const plan = planTransfer(paneId, from)
-            if (plan) setModal({ kind: 'transfer', plan, paneId, entries, move: key === 'F6' })
-          } else if (key === 'F7') setModal({ kind: 'mkdir', endpoint: from, paneId, side, path: pane.path })
-          else if (key === 'F8') setModal({ kind: 'delete', endpoint: from, paneId, side, path: pane.path, entries })
+            if (plan) setModal({ kind: 'transfer', plan, paneId, entries, move: action === 'move' })
+          } else if (action === 'mkdir') setModal({ kind: 'mkdir', endpoint: from, paneId, side, path: pane.path })
+          else if (action === 'delete') setModal({ kind: 'delete', endpoint: from, paneId, side, path: pane.path, entries })
         }}
         side={side}
         endpoint={ep}

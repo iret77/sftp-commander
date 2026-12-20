@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.2
+
+### Changed
+- File actions now use the clickable command bar or `/` followed by a letter. Function keys pass through to the host.
+
 ## 0.9.1
 
 ### Changed
@@ -8,7 +13,7 @@
 ## 0.9.0
 
 ### Added
-- Commander keyboard controls and a clickable action bar for preview, edit, copy, move, new folder and delete. Press `/` then the letter shown on the bar, or use F3–F8. The cursor and marked entries are independent. Type to filter, Tab between panes and navigate with breadcrumbs and folder history.
+- Commander keyboard controls and a clickable action bar for preview, edit, copy, move, new folder and delete. Press `/` then the letter shown on the bar. The cursor and marked entries are independent. Type to filter, Tab between panes and navigate with breadcrumbs and folder history.
 - Moves through the transfer queue verify file contents before removing originals. Moves require fresh targets and refuse symbolic links.
 
 ### Changed

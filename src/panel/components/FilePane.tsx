@@ -21,13 +21,15 @@ import { Icon } from './Icons.tsx'
 type SortField = 'name' | 'size' | 'mtime'
 type SortDir = 'asc' | 'desc'
 
+type PaneCommand = 'view' | 'edit' | 'copy' | 'move' | 'mkdir' | 'delete'
+
 export interface FilePaneProps {
   paneId: PaneId
   blocked: boolean
   active: boolean
   onActivate: () => void
   onSwitch: () => void
-  onCommand: (key: string, entries: FileEntry[]) => void
+  onCommand: (action: PaneCommand, entries: FileEntry[]) => void
   commandSlot: HTMLElement | null
   targetPath: string
   side: Side
@@ -363,16 +365,16 @@ export function FilePane(props: FilePaneProps) {
   // Slash cannot occur in a file name. It leaves plain letters available for filtering.
   const letters = getLocale() === 'de' ? 'ABKVNL' : getLocale() === 'en' ? 'VECMND' : 'VECMNX'
   const commands = [
-    ['F3', 'view', !!current],
-    ['F4', 'edit', !!current?.isEditableText && !current.isDirectory],
-    ['F5', 'copy', !!batch.length && props.canTransfer],
-    ['F6', 'move', !!batch.length && props.canTransfer && !batch.some(e => e.isSymlink)],
-    ['F7', 'mkdir', true],
-    ['F8', 'delete', !!batch.length]
+    ['view', !!current],
+    ['edit', !!current?.isEditableText && !current.isDirectory],
+    ['copy', !!batch.length && props.canTransfer],
+    ['move', !!batch.length && props.canTransfer && !batch.some(e => e.isSymlink)],
+    ['mkdir', true],
+    ['delete', !!batch.length]
   ] as const
-  const run = (key: string) => {
-    if (props.blocked || props.loading || recursive || !commands.some(([k, , enabled]) => k === key && enabled)) return
-    props.onCommand(key, key === 'F3' || key === 'F4' ? [current] : batch)
+  const run = ([action, enabled]: typeof commands[number]) => {
+    if (props.blocked || props.loading || recursive || !enabled) return
+    props.onCommand(action, action === 'view' || action === 'edit' ? [current] : batch)
   }
   useLayoutEffect(() => {
     if (list.current === document.activeElement) {
@@ -387,20 +389,16 @@ export function FilePane(props: FilePaneProps) {
       if (!e.repeat) setCommandMode(!commandMode)
       return
     }
-    if (commandMode) {
+    if (commandMode && (key === 'Escape' || key.length === 1)) {
+      e.preventDefault()
       setCommandMode(false)
-      if (key === 'Escape' || key.length === 1) {
-        e.preventDefault()
-        const i = letters.indexOf(key.toUpperCase())
-        if (!e.repeat && i >= 0) run(commands[i][0])
-        return
-      }
+      const i = letters.indexOf(key.toUpperCase())
+      if (!e.repeat && i >= 0) run(commands[i])
+      return
     }
     if (key === 'Tab' && !e.shiftKey) props.onSwitch()
     else if (e.shiftKey && key.length > 1) return
-    else if (commands.some(([k]) => k === key)) {
-      if (!e.repeat) run(key)
-    } else if (key === 'Escape') {
+    else if (key === 'Escape') {
       if (search) setSearch('')
       else props.onSelectChange(new Set())
     } else if (key === 'Backspace') {
@@ -423,6 +421,7 @@ export function FilePane(props: FilePaneProps) {
       setSearch(search + key)
       filter.current?.focus()
     } else return
+    setCommandMode(false)
     e.preventDefault()
   }
   const paneEvents = {
@@ -872,11 +871,12 @@ export function FilePane(props: FilePaneProps) {
 
       {props.active && props.commandSlot && !recursive && createPortal(
         <div class={commandMode ? 'command-bar listening' : 'command-bar'} role="toolbar" aria-label={props.title}>
-          {commands.map(([key, action, enabled], i) => {
+          {commands.map((command, i) => {
+            const [action, enabled] = command
             const label = t(`panes.command.${action}` as const)
-            return <button key={key} disabled={!enabled || props.loading}
-              title={'/' + letters[i] + ' · ' + key + ' ' + label + (key === 'F5' || key === 'F6' ? ' → ' + target : '')}
-              aria-keyshortcuts={key} onClick={() => run(key)}>
+            return <button key={action} disabled={!enabled || props.loading}
+              title={'/' + letters[i] + ' · ' + label + (action === 'copy' || action === 'move' ? ' → ' + target : '')}
+              onClick={() => run(command)}>
               <kbd>{commandMode ? '' : '/'}{letters[i]}</kbd><span><Icon name={icons[action]} size={13} />{label}</span>
             </button>
           })}

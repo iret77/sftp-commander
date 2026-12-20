@@ -26,9 +26,9 @@ O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 
 
 **Controles do Commander.** A partir de 520 px, dois painéis aparecem por padrão, salvo se você escolher abas. Na lista, ↑/↓ move o cursor, Espaço marca itens, Tab troca de painel e Backspace sobe uma pasta. Digite para filtrar e pressione ↓ para voltar à lista. Use os segmentos do caminho e o histórico para navegar.
 
-Sem as teclas de função, pressione `/` na lista e depois **V** (ver), **E** (editar), **C** (copiar), **M** (mover), **N** (nova pasta) ou **X** (excluir). Escape cancela. A barra mostra os atalhos do seu idioma.
+Pressione `/` na lista e depois **V** (ver), **E** (editar), **C** (copiar), **M** (mover), **N** (nova pasta) ou **X** (excluir). Escape cancela. A barra mostra os atalhos do seu idioma.
 
-**F3** exibe a prévia, **F4** edita texto, **F5** copia, **F6** move, **F7** cria uma pasta e **F8** exclui. Os comandos também têm botões. Copiar, mover e excluir se aplicam às marcas visíveis ou, sem marcas, ao cursor. O clique duplo nunca transfere arquivos. Para mover é preciso um destino livre e links simbólicos não são aceitos. Cada item é copiado e comparado byte a byte antes de excluir os originais. Em caso de interrupção, verifique ambas as pastas.
+Os comandos também têm botões. Copiar, mover e excluir se aplicam às marcas visíveis ou, sem marcas, ao cursor. O clique duplo nunca transfere arquivos. Para mover é preciso um destino livre e links simbólicos não são aceitos. Cada item é copiado e comparado byte a byte antes de excluir os originais. Em caso de interrupção, verifique ambas as pastas.
 
 - **Segue seu workspace do Orca:** ao trocar de workspace no Orca, o painel vai para o host e a pasta desse workspace: um workspace local no painel esquerdo, um em host SSH ou Servidor Orca Remoto no direito. A caixa «Seguir workspace» em cada painel desativa isso. O botão de branch ao lado de Início abre a qualquer momento, nesse painel, a pasta do workspace em foco e troca para o host dele se preciso.
 - **Favoritos por host:** a estrela no cabeçalho de cada painel mostra a pasta do workspace ativo, seus favoritos desse host e suas sincronizações salvas; «Favoritar pasta» também está no menu de contexto.
