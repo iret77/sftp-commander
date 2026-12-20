@@ -52,6 +52,7 @@ export default {
   'app.extractCheck.running': 'Checking the contents of {name}...',
   'app.extractCheck.cancelled': 'Extraction cancelled. Nothing was extracted.',
   'app.copyPath.done': 'Path copied',
+  'app.copyPath.failed': 'Could not copy the path to the clipboard',
 
   'app.pane.sendTo': 'Send to {target}',
   'app.pane.downloadToLocal': 'Download to local',

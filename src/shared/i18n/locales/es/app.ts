@@ -53,6 +53,7 @@ export default {
   'app.extractCheck.running': 'Comprobando el contenido de {name}...',
   'app.extractCheck.cancelled': 'Descompresión cancelada. No se ha extraído nada.',
   'app.copyPath.done': 'Ruta copiada',
+  'app.copyPath.failed': 'No se pudo copiar la ruta al portapapeles',
 
   'app.pane.sendTo': 'Enviar a {target}',
   'app.pane.downloadToLocal': 'Descargar a local',

@@ -53,6 +53,7 @@ export default {
   'app.extractCheck.running': 'Verificando o conteúdo de {name}...',
   'app.extractCheck.cancelled': 'Descompactação cancelada. Nada foi extraído.',
   'app.copyPath.done': 'Caminho copiado',
+  'app.copyPath.failed': 'Não foi possível copiar o caminho para a área de transferência',
 
   'app.pane.sendTo': 'Enviar para {target}',
   'app.pane.downloadToLocal': 'Baixar para Local',

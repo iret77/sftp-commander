@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+### Fixed
+- **Copy path:** "Copy path" in the context menu put nothing on the clipboard. Orca refuses the clipboard permission to plugin panels, so the browser Clipboard API always failed, and silently. The panel now copies inside the click itself, which needs no permission, and shows an error notice if copying still fails.
+
 ## 0.8.0
 
 ### Added

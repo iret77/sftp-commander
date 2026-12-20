@@ -53,6 +53,7 @@ export default {
   'app.extractCheck.running': 'Inhalt von {name} wird geprüft...',
   'app.extractCheck.cancelled': 'Entpacken abgebrochen. Es wurde nichts entpackt.',
   'app.copyPath.done': 'Pfad kopiert',
+  'app.copyPath.failed': 'Der Pfad konnte nicht in die Zwischenablage kopiert werden',
 
   'app.pane.sendTo': 'An {target} senden',
   'app.pane.downloadToLocal': 'Lokal herunterladen',
