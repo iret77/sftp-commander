@@ -426,7 +426,7 @@ test('TransferManager pipelines large files (>512 KB) to bypass high-RTT stop-an
   }
 })
 
-test('F6 verifies bytes before removing a source and never replaces an existing target', async () => {
+test('Move verifies bytes before removing a source and never replaces an existing target', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'commander-move-'))
   try {
     const remote = createMemoryTransport(0)

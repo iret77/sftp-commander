@@ -26,9 +26,9 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
 
 **Commander controls.** Split view is the default from 520 px unless you chose tabs. In a file list, use ↑/↓ to move the cursor, Space to mark entries, Tab to switch panes and Backspace to go up. Type to filter, then press ↓ to return to the list. Click path segments or use the history menu.
 
-Without function keys, press `/` in the file list and then **V** (view), **E** (edit), **C** (copy), **M** (move), **N** (new folder) or **D** (delete). Escape cancels. The bar shows the shortcuts for your language.
+Press `/` in the file list and then **V** (view), **E** (edit), **C** (copy), **M** (move), **N** (new folder) or **D** (delete). Escape cancels. The bar shows the shortcuts for your language.
 
-**F3** previews the current entry, **F4** edits text, **F5** copies, **F6** moves, **F7** creates a folder and **F8** deletes. The same commands are clickable. Copy, move and delete act on visible marks or, without marks, the cursor. Double-clicking a file never transfers it. Moves require a new destination and reject symlinks. Each item is copied and compared byte for byte before source cleanup. Moves are not atomic. After an interruption check both folders.
+The same commands are clickable. Copy, move and delete act on visible marks or, without marks, the cursor. Double-clicking a file never transfers it. Moves require a new destination and reject symlinks. Each item is copied and compared byte for byte before source cleanup. Moves are not atomic. After an interruption check both folders.
 
 - **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. A "Follow workspace" checkbox per pane turns it off. The branch button next to Home opens the focused workspace's folder in that pane at any time, switching to its host if needed.
 - **Bookmarks per host:** the star in each pane header lists the active workspace's folder, your bookmarks for that host and your saved folder syncs; "Bookmark folder" is also in the context menu.
