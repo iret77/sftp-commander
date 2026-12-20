@@ -2969,3 +2969,117 @@ textarea {
   height: 32px;
   padding: 0 14px;
 }
+
+/* Commander navigation */
+.tab-pane:not([hidden]) { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.file-pane { border-top: 2px solid transparent; }
+.file-pane[data-active="true"] { border-color: var(--primary); }
+.file-pane[data-active="true"] .pane-subbar { background: color-mix(in srgb, var(--primary) 9%, transparent); }
+.pane-endpoint-btn { text-transform: none; letter-spacing: normal; font-size: 12px; color: var(--fg); }
+.pane-endpoint-text { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.seg-tab > span:not(.status-dot, .tab-dot, .tab-badge) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-list:focus { outline: none; }
+.file-list:focus .file-row.cursor { outline: 1px solid var(--primary); outline-offset: -1px; }
+.file-pane[data-active="true"] .file-row.cursor { box-shadow: inset 3px 0 var(--primary); }
+.split-container .pane-subbar { min-height: 43px; }
+.pane-selection-actions { min-width: 0; max-width: 49%; }
+.pane-selection-actions .btn { min-width: 0; }
+.pane-selection-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 330px) {
+  .pane-selection-number { display: inline; }
+  .pane-selection-word { display: none; }
+}
+.file-name { font-size: 12.5px; }
+.file-size-cell, .file-mtime-cell, .icon-btn, .sort-col {
+  color: color-mix(in srgb, var(--fg) 33%, var(--muted-fg));
+}
+.path-trail, .crumbs, .path-trail button, .path-trail label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.path-trail, .crumbs { flex: 1; }
+.path-trail {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-height: 26px;
+}
+.crumbs { overflow: auto; scrollbar-width: none; }
+.path-trail button, .path-trail label {
+  position: relative;
+  padding: 0 5px;
+  height: 24px;
+  flex: none;
+  gap: 3px;
+  font: 11.5px var(--font-mono);
+  white-space: nowrap;
+  color: var(--muted-fg);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.path-trail .crumbs button:last-child { color: var(--fg); }
+.path-trail select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.path-trail label:focus-within { outline: 1px solid var(--primary); }
+.command-slot { flex: none; container-type: inline-size; }
+.command-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  padding: 4px;
+  gap: 2px;
+}
+.command-bar button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11.5px;
+  padding: 4px 1px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.command-bar kbd { color: color-mix(in srgb, var(--primary) 68%, var(--fg)); font: 600 11px var(--font-mono); }
+.command-bar button:disabled { opacity: .46; cursor: default; }
+.command-bar button:not(:disabled):hover, .path-trail button:hover, .path-trail label:hover { background: var(--accent); color: var(--fg); }
+.command-bar button:last-child:not(:disabled):hover { color: var(--danger); }
+@container (width < 560px) {
+  .command-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (width >= 790px) or (380px <= width < 560px) {
+  .command-bar button { flex-direction: row; gap: 6px; min-height: 28px; }
+}
+@container (width < 290px) {
+  .command-bar button { font-size: 10px; overflow-wrap: anywhere; }
+}
+.command-path, .command-files { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.command-files { overflow-y: auto; max-height: 27vh; flex-shrink: 0; font: 12px/1.6 var(--font-mono); }
+.modal-actions { flex-wrap: wrap; }
+.context-menu {
+  width: min(250px, 100vw - 12px);
+  min-width: 0;
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.command-bar button span { display: inline-flex; gap: 4px; align-items: center; }
+@container (width < 700px) {
+  .command-bar button svg { display: none; }
+}
+@container (790px <= width < 910px) {
+  .command-bar button svg { display: none; }
+}
+
+.command-bar.listening kbd {
+  background: var(--primary);
+  color: var(--primary-fg);
+  padding: 0 5px;
+  border-radius: 3px;
+}

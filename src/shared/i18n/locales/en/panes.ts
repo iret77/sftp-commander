@@ -1,5 +1,17 @@
 /** English source strings (namespace `panes.`). */
 export default {
+  'panes.command.view': 'View',
+  'panes.command.edit': 'Edit',
+  'panes.command.copy': 'Copy',
+  'panes.command.move': 'Move',
+  'panes.command.mkdir': 'New folder',
+  'panes.command.delete': 'Delete',
+  'panes.command.history': 'History',
+  'panes.command.target': 'Destination',
+  'panes.command.confirm': 'Move after verification? Existing targets will not be replaced. Only verified copies are removed from the source.',
+  'panes.command.unsafe': 'Cannot safely move {path}. Check both folders.',
+  'panes.command.source': 'Source',
+
   // Shared by several panes
   'panes.common.local': 'Local',
   'panes.common.remote': 'Remote',

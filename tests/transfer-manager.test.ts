@@ -42,9 +42,10 @@ function createMemoryTransport(
       return { path: '/', entries: [] }
     },
     async stat(p) {
+      if (p === '/remote') return { size: 0, mtimeMs: 1, mode: 0o40755, isDirectory: true, isSymlink: false }
       const buf = files.get(p)
       if (!buf) throw new Error(`ENOENT: ${p}`)
-      return { size: buf.length, mtimeMs: Date.now(), mode: 0o100644, isDirectory: false, isSymlink: false }
+      return { size: buf.length, mtimeMs: 1, mode: 0o100644, isDirectory: false, isSymlink: false }
     },
     async mkdir() {
       return ''
@@ -420,6 +421,48 @@ test('TransferManager pipelines large files (>512 KB) to bypass high-RTT stop-an
     assert.ok(elapsedMs < 260, `Expected pipelined upload to finish fast (<260ms), took ${elapsedMs}ms`)
     const uploaded = transport.files.get('/remote/large.zip')
     assert.ok(uploaded && uploaded.equals(payload))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('F6 verifies bytes before removing a source and never replaces an existing target', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'commander-move-'))
+  try {
+    const remote = createMemoryTransport(0)
+    const queue = new TransferManager({ getTransport: async () => remote, onSnapshot: () => {} }, 1)
+    const payload = Buffer.alloc(65537, 7)
+    for (const name of ['ok', 'exists', 'corrupt', 'cancel']) {
+      const sourcePath = join(dir, name)
+      await writeFile(sourcePath, payload)
+      if (name === 'exists') remote.files.set('/remote/exists', Buffer.from('keep'))
+      const publish = remote.renameNoOverwrite
+      remote.renameNoOverwrite = async (from, to) => {
+        await publish(from, to)
+        if (name === 'corrupt') remote.files.get(to)![65536] = 8
+      }
+      const release = remote.holdReadsFrom(0)
+      const { items } = queue.enqueue({
+        direction: 'upload', hostId: remote.hostId, hostName: remote.hostName,
+        items: [{ sourcePath, name, isDirectory: false, targetDir: '/remote', move: true }]
+      })
+      const id = items.find(row => row.name === name)!.id
+      if (name === 'cancel') {
+        await waitFor(() => remote.files.has('/remote/cancel'))
+        queue.cancel(id)
+      }
+      release()
+      await waitFor(() => queue.getSnapshot().items.some(i => i.id === id && ['completed', 'error', 'cancelled'].includes(i.status)))
+      remote.renameNoOverwrite = publish
+      if (name === 'ok') {
+        assert.equal(await stat(sourcePath).then(() => true, () => false), false)
+        assert.equal(remote.files.get('/remote/ok')!.equals(payload), true)
+      } else {
+        assert.equal((await readFile(sourcePath)).equals(payload), true)
+      }
+    }
+    assert.equal(remote.files.get('/remote/exists')!.toString(), 'keep')
+    assert.equal([...remote.files.keys()].some(path => path.endsWith('.part')), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

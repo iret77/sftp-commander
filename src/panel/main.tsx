@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import '../protocol.ts'
-import { formatModeOctal, posixBasename, posixDirname, posixJoin } from '../shared/file-utils.ts'
+import { formatBytes, formatTimestamp, formatModeOctal, posixBasename, posixDirname, posixJoin } from '../shared/file-utils.ts'
 import { deduplicateHostsForDisplay } from '../shared/host-display.ts'
 import { getLocale, setLocale, t } from '../shared/i18n/index.ts'
 import type {
@@ -106,7 +106,10 @@ interface ConflictModalState {
   rename: (customNames: Record<string, string>) => Promise<void>
   skip: () => Promise<void>
 }
-type AppModal = Exclude<ModalState, { kind: PaneModalKind | 'conflict' }> | PaneModal | ConflictModalState
+type AppModal =
+  | { kind: 'details'; host: string; entry: FileEntry }
+  | { kind: 'transfer'; paneId: PaneId; plan: TransferPlan; entries: FileEntry[]; move: boolean }
+  | Exclude<ModalState, { kind: PaneModalKind | 'conflict' }> | PaneModal | ConflictModalState
 
 /** The endpoint the context menu's entries were listed from (null: the pane had no listing). */
 type AppContextMenu = ContextMenuState & { from: PaneEndpoint | null }
@@ -131,7 +134,7 @@ const EMPTY_TRANSFERS: TransferSnapshot = {
 }
 
 const DEFAULT_SETTINGS: PluginUserSettings = {
-  defaultLayout: 'tabs',
+  defaultLayout: 'split',
   maxConcurrentTransfers: 2,
   showHiddenFiles: true,
   defaultArchiveFormat: 'zip',
@@ -192,7 +195,7 @@ function transferEndpoints(plan: TransferPlan) {
 }
 
 function App() {
-  const [layout, setLayout] = useState<LayoutMode>('tabs')
+  const [layout, setLayout] = useState<LayoutMode>('split')
   const [activeTab, setActiveTab] = useState<ActiveTab>('local')
   const [settings, setSettings] = useState<PluginUserSettings>(DEFAULT_SETTINGS)
   const [hosts, setHosts] = useState<HostProfile[]>([])
@@ -224,8 +227,10 @@ function App() {
   })
 
   // UI overlays & split sizing
+  const [activePane, setActivePane] = useState<PaneId>('left')
+  const [commandSlot, setCommandSlot] = useState<HTMLDivElement | null>(null)
   const [contextMenu, setContextMenu] = useState<AppContextMenu | null>(null)
-  const [editorState, setEditorState] = useState<{ paneId: PaneId; file: EditorFilePayload } | null>(null)
+  const [editorState, setEditorState] = useState<{ paneId: PaneId; preview?: boolean; file: EditorFilePayload } | null>(null)
   const [previewState, setPreviewState] = useState<{
     paneId: PaneId
     from: PaneEndpoint
@@ -877,11 +882,11 @@ function App() {
 
   // Refresh connected panes automatically when transfers finish
   useEffect(() => {
-    if (transfers.completedCount > 0 && transfers.activeCount === 0 && transfers.queuedCount === 0) {
+    if ((transfers.completedCount > 0 || transfers.errorCount > 0) && transfers.activeCount === 0 && transfers.queuedCount === 0) {
       void refreshPane('left')
       void refreshPane('right')
     }
-  }, [transfers.completedCount, transfers.activeCount, transfers.queuedCount, refreshPane])
+  }, [transfers.completedCount, transfers.errorCount, transfers.activeCount, transfers.queuedCount, refreshPane])
 
   // Close compact tab dropdown on outside click
   useEffect(() => {
@@ -1071,7 +1076,7 @@ function App() {
   }, [stopActiveTail])
 
   const openEditorForEntry = useCallback(
-    async (paneId: PaneId, entry: FileEntry, forceText: boolean, entriesFrom: PaneEndpoint | null) => {
+    async (paneId: PaneId, entry: FileEntry, forceText: boolean, entriesFrom: PaneEndpoint | null, preview = false) => {
       const endpoint = takeTarget(paneId, entriesFrom)
       if (!endpoint) return
       try {
@@ -1081,7 +1086,7 @@ function App() {
           hostId: endpoint.kind === 'remote' ? endpoint.hostId : undefined,
           forceText
         })
-        setEditorState({ paneId, file: payload })
+        setEditorState({ paneId, file: payload, preview })
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), true)
       }
@@ -1121,6 +1126,7 @@ function App() {
         priority?: TransferPriority
         renameMap?: Record<string, string>
         backupBeforeOverwrite?: boolean
+        move?: boolean
         fromFinder?: boolean
       } = {}
     ) => {
@@ -1134,6 +1140,7 @@ function App() {
             targetDir: plan.targetDir,
             isDirectory: e.isDirectory,
             name: e.name,
+            move: opts.move,
             targetName: opts.renameMap?.[e.path],
             backupBeforeOverwrite: Boolean(opts.backupBeforeOverwrite),
             size: e.size
@@ -1627,12 +1634,14 @@ function App() {
   // Responsive layout breakpoints
   const canSplit = viewportWidth >= 520
   const effectiveLayout: LayoutMode = layout === 'split' && canSplit ? 'split' : 'tabs'
-  const useCompactTabMenu = effectiveLayout === 'tabs' && viewportWidth < 310
-  const useShortTabLabel = effectiveLayout === 'tabs' && viewportWidth < 370
-  const leftPaneNarrow =
-    effectiveLayout === 'split' ? viewportWidth * (splitRatio / 100) < 350 : viewportWidth < 350
-  const rightPaneNarrow =
-    effectiveLayout === 'split' ? viewportWidth * ((100 - splitRatio) / 100) < 350 : viewportWidth < 350
+  const useCompactTabMenu = effectiveLayout === 'tabs' && viewportWidth < 370
+  const useShortTabLabel = effectiveLayout === 'tabs' && viewportWidth < 430
+  const minRatio = Math.min(50, Math.max(25, 24500 / viewportWidth))
+  const visibleRatio = Math.max(minRatio, Math.min(100 - minRatio, splitRatio))
+  // The toolbars must have the same height even with an asymmetric split.
+  const narrowPanes = effectiveLayout === 'split'
+    ? viewportWidth * Math.min(visibleRatio, 100 - visibleRatio) / 100 < 350
+    : viewportWidth < 350
 
   // Queue transfers and the panel's own uploads, as the strip and the transfer list show them
   const transferRows = useMemo(() => mergeTransferRows(transfers, panelUploads), [transfers, panelUploads])
@@ -1949,6 +1958,20 @@ function App() {
     [navigatePane, openEditorForEntry, openImagePreview, takeTarget]
   )
 
+  const focusedPane = effectiveLayout === 'split' ? activePane : activeTab === 'remote' ? 'right' : 'left'
+  const focusFiles = (id: PaneId) => {
+    const pane = document.querySelector<HTMLElement>(`[data-pane="${id}"]`)
+    const content = pane?.querySelector<HTMLElement>('[role=listbox]') ?? pane?.querySelector('button')
+    content?.focus({ preventScroll: true })
+  }
+  const overlay = !!(modal || editorState || previewState || tailSession || connectionsOpen || hubOpen || contextMenu || handoffTarget)
+  useLayoutEffect(() => {
+    if (!overlay && document.activeElement === document.body) focusFiles(focusedPane)
+  }, [overlay, focusedPane, effectiveLayout, activeTab])
+  useLayoutEffect(() => {
+    if (!modal) return
+    document.querySelector<HTMLElement>('.modal-card [data-initial-focus="true"], .modal-card [autofocus]')?.focus()
+  }, [modal])
   const buildPaneElement = (paneId: PaneId) => {
     const pane = paneId === 'left' ? leftPane : rightPane
     const otherId = otherPaneId(paneId)
@@ -1959,7 +1982,7 @@ function App() {
     const connected = paneId === 'left' ? leftConnected : rightConnected
     const transferDir = paneId === 'left' ? leftToRightDir : rightToLeftDir
     const canTransfer = paneId === 'left' ? canTransferLeftToRight : canTransferRightToLeft
-    const narrow = paneId === 'left' ? leftPaneNarrow : rightPaneNarrow
+    const narrow = narrowPanes
     const hostId = ep?.kind === 'remote' ? ep.hostId : undefined
     const profile = hostId ? hosts.find((h) => h.id === hostId) : undefined
     // The endpoint the shown entries were listed from; actions on them are checked against it
@@ -2011,6 +2034,30 @@ function App() {
     return (
       <FilePane
         paneId={paneId}
+        commandSlot={commandSlot}
+        active={focusedPane === paneId && (effectiveLayout === 'split' || activeTab !== 'transfers')}
+        blocked={overlay}
+        onActivate={() => setActivePane(paneId)}
+        onSwitch={() => {
+          setActivePane(otherId)
+          if (effectiveLayout === 'tabs') selectTab(otherId === 'left' ? 'local' : 'remote')
+          requestAnimationFrame(() => focusFiles(otherId))
+        }}
+        targetPath={getPane(otherId).path}
+        onCommand={(key, entries) => {
+          if (overlay || !from) return
+          const entry = entries[0]
+          if (key === 'F3') {
+            if (entry.isImage) void openImagePreview(paneId, entry, from)
+            else if (entry.isEditableText) void openEditorForEntry(paneId, entry, false, from, true)
+            else setModal({ kind: 'details', host: title, entry })
+          } else if (key === 'F4') void openEditorForEntry(paneId, entry, false, from)
+          else if (key === 'F5' || key === 'F6') {
+            const plan = planTransfer(paneId, from)
+            if (plan) setModal({ kind: 'transfer', plan, paneId, entries, move: key === 'F6' })
+          } else if (key === 'F7') setModal({ kind: 'mkdir', endpoint: from, paneId, side, path: pane.path })
+          else if (key === 'F8') setModal({ kind: 'delete', endpoint: from, paneId, side, path: pane.path, entries })
+        }}
         side={side}
         endpoint={ep}
         title={title}
@@ -2041,7 +2088,7 @@ function App() {
           if (entry.isDirectory) void navigatePane(paneId, entry.path, { kind: 'enter', name: entry.name })
           else if (entry.isImage) void openImagePreview(paneId, entry, from)
           else if (entry.isEditableText) void openEditorForEntry(paneId, entry, false, from)
-          else if (canTransfer) void enqueueTransfer(paneId, [entry], 'normal', from)
+          else setModal({ kind: 'details', host: title, entry })
         }}
         onContextMenu={(e, entries) =>
           setContextMenu({
@@ -2054,7 +2101,10 @@ function App() {
             from
           })
         }
-        onTransferSelected={(entries) => void enqueueTransfer(paneId, entries, 'normal', from)}
+        onTransferSelected={(entries) => {
+          const plan = planTransfer(paneId, from)
+          if (plan) setModal({ kind: 'transfer', plan, paneId, entries, move: false })
+        }}
         onDropFromOtherPane={(entries, draggedFrom) => void enqueueTransfer(otherId, entries, 'normal', draggedFrom)}
         onDropExternalFiles={
           side === 'remote' ? (files) => void uploadExternalFinderFiles(paneId, files, from) : undefined
@@ -2072,7 +2122,7 @@ function App() {
           )
         }
         onOpenSearchResult={(res) => void handleOpenSearchResult(paneId, res, from)}
-        canTransfer={canTransfer}
+        canTransfer={canTransfer && !!from && !!paneActionTarget(getPane(otherId)) && !getPane(otherId).loading}
         disconnectedAction={
           profile
             ? {
@@ -2120,7 +2170,7 @@ function App() {
   return (
     <div class="app">
       {/* Permanently Fixed Single-Row Top Header */}
-      <div class="header">
+      <div class="header" inert={!!modal || !!handoffTarget}>
         <div class="header-top">
           <div class="header-title-group">
             <span
@@ -2133,7 +2183,7 @@ function App() {
                     : t('app.header.status.none')
               }
             />
-            <span class="header-title">{viewportWidth < 290 ? 'SFTP' : 'SFTP Commander'}</span>
+            <span class="header-title">{viewportWidth < 340 ? 'SFTP' : 'SFTP Commander'}</span>
             {viewportWidth >= 430 && (
               <button
                 class={`header-conn-pill ${connectionsOpen ? 'active' : ''}`}
@@ -2199,16 +2249,18 @@ function App() {
             >
               <Icon name="crosshair" size={14} />
             </button>
-            <button
-              class={`icon-btn ${connectionsOpen ? 'icon-btn-accent' : ''}`}
-              title={t('app.header.connections')}
-              onClick={() => {
-                setHubOpen(false)
-                setConnectionsOpen((v) => !v)
-              }}
-            >
-              <Icon name="server" size={14} />
-            </button>
+            {viewportWidth < 430 && (
+              <button
+                class={`icon-btn ${connectionsOpen ? 'icon-btn-accent' : ''}`}
+                title={t('app.header.connections')}
+                onClick={() => {
+                  setHubOpen(false)
+                  setConnectionsOpen((v) => !v)
+                }}
+              >
+                <Icon name="server" size={14} />
+              </button>
+            )}
             <button
               class={`icon-btn ${hubOpen ? 'icon-btn-accent' : ''}`}
               title={t('app.header.quickHub')}
@@ -2216,29 +2268,28 @@ function App() {
             >
               <Icon name="zap" size={14} />
             </button>
-            <button
-              class={`icon-btn ${effectiveLayout === 'split' ? 'active' : ''}`}
-              disabled={!canSplit && layout === 'tabs'}
-              title={
-                !canSplit
-                  ? t('app.header.layoutTooNarrow')
-                  : effectiveLayout === 'tabs'
-                    ? t('app.header.layoutToSplit')
-                    : t('app.header.layoutToTabs')
-              }
-              onClick={() => {
-                setConnectionsOpen(false)
-                toggleLayout()
-              }}
-            >
-              <Icon name={effectiveLayout === 'tabs' ? 'split' : 'tabs'} size={14} />
-            </button>
+            {canSplit && (
+              <button
+                class={`icon-btn ${effectiveLayout === 'split' ? 'active' : ''}`}
+                title={
+                  effectiveLayout === 'tabs'
+                      ? t('app.header.layoutToSplit')
+                      : t('app.header.layoutToTabs')
+                }
+                onClick={() => {
+                  setConnectionsOpen(false)
+                  toggleLayout()
+                }}
+              >
+                <Icon name={effectiveLayout === 'tabs' ? 'split' : 'tabs'} size={14} />
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       {/* Main Content Area below fixed header (overlays live inside here so header never disappears!) */}
-      <div class="app-content">
+      <div class="app-content" inert={!!modal || !!handoffTarget}>
 
       {/* Mode 1: Tabbed Layout (auto-used when < 520px or user selected Tabs) */}
       {effectiveLayout === 'tabs' && (
@@ -2359,8 +2410,8 @@ function App() {
           )}
 
           <div class="workspace-body">
-            {activeTab === 'local' && leftPaneEl}
-            {activeTab === 'remote' && rightPaneEl}
+            <div class="tab-pane" hidden={activeTab !== 'local'}>{leftPaneEl}</div>
+            <div class="tab-pane" hidden={activeTab !== 'remote'}>{rightPaneEl}</div>
             {activeTab === 'transfers' && transferPanelEl()}
           </div>
         </>
@@ -2370,7 +2421,7 @@ function App() {
       {effectiveLayout === 'split' && (
         <div class="workspace-body">
           <div ref={splitContainerRef} class="split-container">
-            <div class="split-pane" style={{ width: `${splitRatio}%` }}>
+            <div class="split-pane" style={{ width: `${visibleRatio}%` }}>
               {leftPaneEl}
             </div>
             <div
@@ -2381,7 +2432,7 @@ function App() {
               }}
               title={t('app.split.dragToResize')}
             />
-            <div class="split-pane" style={{ width: `${100 - splitRatio}%` }}>
+            <div class="split-pane" style={{ width: `${100 - visibleRatio}%` }}>
               {rightPaneEl}
             </div>
           </div>
@@ -2406,6 +2457,8 @@ function App() {
         </div>
       )}
 
+      <div class="command-slot" ref={setCommandSlot} />
+
       {/* Full-Panel Connections Manager Overlay */}
       {connectionsOpen && (
         <ConnectionsManager
@@ -2425,6 +2478,7 @@ function App() {
       {/* Shared Full-Panel Overlays: QuickEditor, ImagePreview, LogTailViewer */}
       {editorState && (
         <QuickEditor
+          preview={editorState.preview}
           file={editorState.file}
           onSave={async (nextContent) => {
             const { file, paneId } = editorState
@@ -2448,7 +2502,7 @@ function App() {
               hostId: file.hostId,
               forceText: true
             })
-            setEditorState({ paneId, file: fresh })
+            setEditorState({ ...editorState, file: fresh })
             notify(t('app.editor.reloaded'))
           }}
           onClose={() => setEditorState(null)}
@@ -2692,9 +2746,44 @@ function App() {
         />
       )}
 
+      {modal?.kind === 'details' && (
+        <div class="modal-backdrop" onClick={() => setModal(null)} onKeyDown={e => { if (e.key === 'Escape') setModal(null) }}>
+          <div class="modal-card" role="dialog" onClick={e => e.stopPropagation()}>
+            <h3 class="command-path">{modal.host}</h3>
+            <div class="command-path">{modal.entry.path}</div>
+            <p>{!modal.entry.isDirectory && formatBytes(modal.entry.size)} {modal.entry.permissions} · {formatTimestamp(modal.entry.mtimeMs)}</p>
+            <button data-initial-focus class="btn" onClick={() => setModal(null)}>OK</button>
+          </div>
+        </div>
+      )}
+      {modal?.kind === 'transfer' && (
+        <div class="modal-backdrop" onClick={() => setModal(null)} onKeyDown={e => { if (e.key === 'Escape') setModal(null) }}>
+          <div class="modal-card" role="dialog" onClick={e => e.stopPropagation()}>
+            <h3>{t(modal.move ? 'panes.command.move' : 'panes.command.copy')}</h3>
+            <strong class="command-path">{t('panes.command.source')} · {getEndpointTitle(modal.plan.source)}</strong>
+            <div class="command-files">{modal.entries.map(e => <div key={e.path}>{e.path}</div>)}</div>
+            <strong class="command-path">{t('panes.command.target')} · {getEndpointTitle(modal.plan.target)}</strong>
+            <div class="command-path">{modal.plan.targetDir}</div>
+            {modal.move && <p class="modal-desc">{t('panes.command.confirm')}</p>}
+            <div class="modal-actions">
+              <button data-initial-focus={modal.move} class="btn" onClick={() => setModal(null)}>{t('dialogs.common.cancel')}</button>
+              <button data-initial-focus={!modal.move} class="btn primary" onClick={() => {
+                const { paneId, plan, entries, move } = modal
+                setModal(null)
+                if (!takeTarget(paneId, plan.source) || !takeTarget(otherPaneId(paneId), plan.target)) return
+                if (move) void enqueuePlan(plan, entries, { move })
+                else void runWithConflictCheck(plan, entries, (items, renameMap, backupBeforeOverwrite) =>
+                  enqueuePlan(plan, items, { renameMap, backupBeforeOverwrite }), conflict => diffForPlan(plan, conflict))
+              }}>{t(modal.move ? 'panes.command.move' : 'panes.command.copy')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {modal?.kind === 'delete' && (
         <ConfirmDeleteModal
           side={modal.side}
+          host={getEndpointTitle(modal.endpoint)}
           entries={modal.entries}
           onConfirm={async () => {
             const endpoint = requireTarget(modal.paneId, modal.endpoint)

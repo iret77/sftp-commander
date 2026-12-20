@@ -312,6 +312,7 @@ declare module 'orca' {
         targetHostId?: string
         direction: TransferDirection
         items: {
+          move?: boolean
           sourcePath: string
           targetDir: string
           isDirectory: boolean

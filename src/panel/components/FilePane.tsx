@@ -1,8 +1,9 @@
+import { createPortal } from 'preact/compat'
 import type { ComponentChildren } from 'preact'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { formatBytes, formatTimestamp, posixDirname } from '../../shared/file-utils.ts'
 import { deduplicateHostsForDisplay } from '../../shared/host-display.ts'
-import { t } from '../../shared/i18n/index.ts'
+import { getLocale, t } from '../../shared/i18n/index.ts'
 import type {
   FileEntry,
   HostConnectionState,
@@ -22,6 +23,13 @@ type SortDir = 'asc' | 'desc'
 
 export interface FilePaneProps {
   paneId: PaneId
+  blocked: boolean
+  active: boolean
+  onActivate: () => void
+  onSwitch: () => void
+  onCommand: (key: string, entries: FileEntry[]) => void
+  commandSlot: HTMLElement | null
+  targetPath: string
   side: Side
   endpoint: PaneEndpoint | null
   title: string
@@ -88,6 +96,14 @@ export function FilePane(props: FilePaneProps) {
   const [dragOver, setDragOver] = useState(false)
   const [dragHint, setDragHint] = useState<string | null>(null)
   const [endpointMenuOpen, setEndpointMenuOpen] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  const pathInput = useRef<HTMLInputElement>(null)
+  const filter = useRef<HTMLInputElement>(null)
+  const crumbs = useRef<HTMLDivElement>(null)
+  const [editingPath, setEditingPath] = useState(false)
+  const [commandMode, setCommandMode] = useState(false)
+  const [cursor, setCursor] = useState('')
+  const [history, setHistory] = useState<string[]>([])
   const lastClickedIdx = useRef<number>(-1)
   const endpointMenuRef = useRef<HTMLDivElement>(null)
 
@@ -105,6 +121,26 @@ export function FilePane(props: FilePaneProps) {
     setRecursiveTruncated(false)
     lastClickedIdx.current = -1
   }, [endpointKey])
+
+  useLayoutEffect(() => {
+    setHistory([])
+    setEditingPath(false)
+  }, [endpointKey])
+  useLayoutEffect(() => {
+    setSearch('')
+    setCursor('')
+    setCommandMode(false)
+    lastClickedIdx.current = -1
+  }, [endpointKey, props.path])
+  useLayoutEffect(() => {
+    if (props.path && props.endpoint && !props.loading && !props.error) {
+      setHistory(paths => [props.path, ...paths.filter(p => p !== props.path)].slice(0, 20))
+    }
+  }, [endpointKey, props.path, props.loading, props.error])
+  useLayoutEffect(() => {
+    if (editingPath) pathInput.current?.focus()
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth
+  }, [props.path, editingPath])
 
   // Close endpoint selector menu on outside click / Escape
   useEffect(() => {
@@ -212,7 +248,10 @@ export function FilePane(props: FilePaneProps) {
   }
 
   const handleRowClick = (e: MouseEvent, entry: FileEntry, idx: number) => {
+    setCursor(entry.path)
+    list.current?.focus({ preventScroll: true })
     const next = new Set(props.selectedPaths)
+    setCommandMode(false)
     if (e.shiftKey && lastClickedIdx.current >= 0) {
       const start = Math.min(lastClickedIdx.current, idx)
       const end = Math.max(lastClickedIdx.current, idx)
@@ -238,6 +277,7 @@ export function FilePane(props: FilePaneProps) {
   const handleRowContextMenu = (e: MouseEvent, entry: FileEntry) => {
     e.preventDefault()
     e.stopPropagation()
+    setCursor(entry.path)
     let entriesToAct: FileEntry[]
     if (props.selectedPaths.has(entry.path)) {
       entriesToAct = getSelectedEntries()
@@ -314,6 +354,83 @@ export function FilePane(props: FilePaneProps) {
 
   const parentPath = posixDirname(props.path || '/')
   const selectedEntries = getSelectedEntries()
+  const index = Math.max(0, filteredEntries.findIndex(e => e.path === cursor))
+  const current = filteredEntries[index]
+  const batch = selectedEntries.length ? selectedEntries : current ? [current] : []
+  const target = [props.otherPaneTitle, props.targetPath].filter(Boolean).join(' · ')
+  const recursive = recursiveMode && search.trim().length >= 2
+  const icons = { view: 'eye', edit: 'edit', copy: 'copy', move: 'arrows-up-down', mkdir: 'folder', delete: 'trash' } as const
+  // Slash cannot occur in a file name. It leaves plain letters available for filtering.
+  const letters = getLocale() === 'de' ? 'ABKVNL' : getLocale() === 'en' ? 'VECMND' : 'VECMNX'
+  const commands = [
+    ['F3', 'view', !!current],
+    ['F4', 'edit', !!current?.isEditableText && !current.isDirectory],
+    ['F5', 'copy', !!batch.length && props.canTransfer],
+    ['F6', 'move', !!batch.length && props.canTransfer && !batch.some(e => e.isSymlink)],
+    ['F7', 'mkdir', true],
+    ['F8', 'delete', !!batch.length]
+  ] as const
+  const run = (key: string) => {
+    if (props.blocked || props.loading || recursive || !commands.some(([k, , enabled]) => k === key && enabled)) return
+    props.onCommand(key, key === 'F3' || key === 'F4' ? [current] : batch)
+  }
+  useLayoutEffect(() => {
+    if (list.current === document.activeElement) {
+      list.current?.querySelector('.cursor')?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [current?.path, index, search])
+  const onListKey = (e: KeyboardEvent) => {
+    if (props.blocked || document.querySelector('.modal-backdrop') || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented) return
+    const key = e.key
+    if (key === '/') {
+      e.preventDefault()
+      if (!e.repeat) setCommandMode(!commandMode)
+      return
+    }
+    if (commandMode) {
+      setCommandMode(false)
+      if (key === 'Escape' || key.length === 1) {
+        e.preventDefault()
+        const i = letters.indexOf(key.toUpperCase())
+        if (!e.repeat && i >= 0) run(commands[i][0])
+        return
+      }
+    }
+    if (key === 'Tab' && !e.shiftKey) props.onSwitch()
+    else if (e.shiftKey && key.length > 1) return
+    else if (commands.some(([k]) => k === key)) {
+      if (!e.repeat) run(key)
+    } else if (key === 'Escape') {
+      if (search) setSearch('')
+      else props.onSelectChange(new Set())
+    } else if (key === 'Backspace') {
+      if (search) setSearch(search.slice(0, -1))
+      else if (props.path !== '/') props.onNavigate(parentPath, { kind: 'up' })
+    } else if (key === 'Enter' && current && !props.loading) props.onOpenEntry(current)
+    else if (key === ' ' || key === 'Insert') {
+      if (current && !e.repeat) {
+        const next = new Set(props.selectedPaths)
+        if (!next.delete(current.path)) next.add(current.path)
+        props.onSelectChange(next)
+        setCursor(filteredEntries[index + 1]?.path ?? current.path)
+      }
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+      const next = key === 'Home' ? 0 : key === 'End' ? filteredEntries.length - 1
+        : index + (key === 'ArrowDown' ? 1 : -1)
+      setCursor(filteredEntries[next]?.path ?? current?.path ?? '')
+    } else if (key.length === 1) {
+      setRecursiveMode(false)
+      setSearch(search + key)
+      filter.current?.focus()
+    } else return
+    e.preventDefault()
+  }
+  const paneEvents = {
+    'data-pane': props.paneId,
+    'data-active': props.active,
+    onFocusIn: props.onActivate,
+    onPointerDown: props.onActivate
+  }
   const entryIcon = (entry: FileEntry) => {
     if (entry.isDirectory) return 'folder'
     if (entry.isSymlink) return 'symlink'
@@ -350,7 +467,7 @@ export function FilePane(props: FilePaneProps) {
               {isLocal
                 ? t('panes.common.local')
                 : currentHostId
-                  ? t('panes.pane.remoteWithName', { name: props.title })
+                  ? props.title
                   : t('panes.pane.remoteSelect')}
             </span>
             <span class="pane-endpoint-chevron">
@@ -458,7 +575,7 @@ export function FilePane(props: FilePaneProps) {
   if (props.side === 'remote' && !props.connected) {
     const isConnecting = currentRemoteState === 'connecting'
     return (
-      <div class={`file-pane ${props.narrow ? 'narrow' : ''}`}>
+      <div {...paneEvents} class={`file-pane ${props.narrow ? 'narrow' : ''}`}>
         {renderEndpointSubbar()}
         <div class="empty-state">
           <Icon name={isConnecting ? 'refresh' : 'plug'} size={26} />
@@ -493,6 +610,7 @@ export function FilePane(props: FilePaneProps) {
 
   return (
     <div
+      {...paneEvents}
       class={`file-pane ${props.narrow ? 'narrow' : ''} ${dragOver ? 'drag-over' : ''}`}
       onDragOver={handleDragOver}
       onDragLeave={() => setDragOver(false)}
@@ -544,18 +662,45 @@ export function FilePane(props: FilePaneProps) {
           )}
         </div>
 
-        <input
+        {editingPath ? <input
+          ref={pathInput}
+          onFocus={e => e.currentTarget.select()}
+          onBlur={() => setEditingPath(false)}
           class="path-input"
           value={pathDraft}
           title={props.path || t('panes.pane.pathTitle')}
           onInput={(e) => setPathDraft((e.target as HTMLInputElement).value)}
           onKeyDown={(e) => {
+            if (e.key === 'Escape') { setEditingPath(false); list.current?.focus() }
             if (e.key === 'Enter') {
+              setEditingPath(false)
               const next = pathDraft.trim()
               if (next) props.onNavigate(next)
+              list.current?.focus()
             }
           }}
-        />
+        /> : (
+          <div class="path-trail">
+            <div class="crumbs" ref={crumbs} title={props.path}>
+              {props.path.split('/').map((part, i, parts) => {
+                const path = parts.slice(0, i + 1).join('/') || '/'
+                return <button key={i} title={path} onClick={() => props.onNavigate(path)}>
+                  {i > 1 && <Icon name="chevron-right" size={11} />}{part || '/'}
+                </button>
+              })}
+            </div>
+            <button title={t('panes.pane.pathTitle')} onClick={() => { setPathDraft(props.path); setEditingPath(true) }}>
+              <Icon name="edit" size={12} />
+            </button>
+            <label title={t('panes.command.history')}>
+              <Icon name="chevron-down" size={13} />
+              <select aria-label={t('panes.command.history')} value={props.path}
+                onChange={e => props.onNavigate(e.currentTarget.value)}>
+                {history.map(path => <option key={path} value={path}>{path}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
 
         {!props.narrow && (
           <button class="icon-btn" title={t('panes.pane.refreshTitle')} onClick={props.onRefresh}>
@@ -570,6 +715,13 @@ export function FilePane(props: FilePaneProps) {
             <Icon name="search" size={12} />
           </span>
           <input
+            ref={filter}
+            onKeyDown={e => {
+              if (e.key === 'Escape') { setSearch(''); setRecursiveMode(false) }
+              else if (recursive || !['Enter', 'ArrowDown'].includes(e.key)) return
+              e.preventDefault()
+              list.current?.focus()
+            }}
             class="search-input"
             placeholder={
               recursiveMode
@@ -659,7 +811,9 @@ export function FilePane(props: FilePaneProps) {
             </button>
           </div>
 
-          <div class="file-list">
+          <div class="file-list" ref={list} tabIndex={0} role="listbox" aria-label={props.title}
+            aria-multiselectable="true" aria-activedescendant={current ? props.paneId + index : undefined}
+            onBlur={() => setCommandMode(false)} onKeyDown={onListKey}>
             {props.path && props.path !== '/' && !search && (
               <div
                 class="file-row"
@@ -692,7 +846,10 @@ export function FilePane(props: FilePaneProps) {
               return (
                 <div
                   key={entry.path}
-                  class={`file-row ${isSelected ? 'selected' : ''} ${entry.isHidden ? 'hidden-file' : ''}`}
+                  id={props.paneId + idx}
+                  role="option"
+                  aria-selected={isSelected}
+                  class={`file-row ${idx === index ? 'cursor' : ''} ${isSelected ? 'selected' : ''} ${entry.isHidden ? 'hidden-file' : ''}`}
                   draggable
                   onClick={(e) => handleRowClick(e, entry, idx)}
                   onDblClick={() => props.onOpenEntry(entry)}
@@ -713,11 +870,23 @@ export function FilePane(props: FilePaneProps) {
         </>
       )}
 
+      {props.active && props.commandSlot && !recursive && createPortal(
+        <div class={commandMode ? 'command-bar listening' : 'command-bar'} role="toolbar" aria-label={props.title}>
+          {commands.map(([key, action, enabled], i) => {
+            const label = t(`panes.command.${action}` as const)
+            return <button key={key} disabled={!enabled || props.loading}
+              title={'/' + letters[i] + ' · ' + key + ' ' + label + (key === 'F5' || key === 'F6' ? ' → ' + target : '')}
+              aria-keyshortcuts={key} onClick={() => run(key)}>
+              <kbd>{commandMode ? '' : '/'}{letters[i]}</kbd><span><Icon name={icons[action]} size={13} />{label}</span>
+            </button>
+          })}
+        </div>, props.commandSlot)}
       {props.connected && selectedEntries.length > 0 && props.canTransfer ? (
         <SelectionBar
           entries={selectedEntries}
           direction={props.transferDirection ?? 'upload'}
-          targetTitle={props.otherPaneTitle || t('panes.common.remote')}
+          targetTitle={target}
+          targetName={props.otherPaneTitle}
           onTransfer={() => props.onTransferSelected(selectedEntries)}
           onClear={() => props.onSelectChange(new Set())}
         />
@@ -745,6 +914,7 @@ export function FilePane(props: FilePaneProps) {
 function SelectionBar(props: {
   entries: FileEntry[]
   direction: TransferDirection
+  targetName?: string
   targetTitle: string
   onTransfer: () => void
   onClear: () => void
@@ -768,7 +938,7 @@ function SelectionBar(props: {
       <span class="pane-selection-actions">
         <button class="btn primary xs" onClick={props.onTransfer} title={title} aria-label={title}>
           <Icon name={icon} size={11} />
-          <span class="pane-selection-label">{label}</span>
+          <span class="pane-selection-label">{props.targetName || label}</span>
         </button>
         <button
           class="icon-btn sm"

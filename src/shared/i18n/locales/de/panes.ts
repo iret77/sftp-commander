@@ -1,6 +1,18 @@
 import type en from '../en/panes.ts'
 
 export default {
+  'panes.command.view': 'Ansehen',
+  'panes.command.edit': 'Bearbeiten',
+  'panes.command.copy': 'Kopieren',
+  'panes.command.move': 'Verschieben',
+  'panes.command.mkdir': 'Neuer Ordner',
+  'panes.command.delete': 'Löschen',
+  'panes.command.history': 'Verlauf',
+  'panes.command.target': 'Ziel',
+  'panes.command.confirm': 'Die Originale werden erst gelöscht, wenn die Kopien bytegenau übereinstimmen. Bestehende Dateien und Ordner werden nicht ersetzt.',
+  'panes.command.unsafe': '{path} lässt sich nicht sicher verschieben. Prüfe beide Ordner.',
+  'panes.command.source': 'Quelle',
+
   // Shared by several panes
   'panes.common.local': 'Lokal',
   'panes.common.remote': 'Remote',

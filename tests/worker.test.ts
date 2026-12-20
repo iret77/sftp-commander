@@ -22,7 +22,7 @@ test('worker handles local FS, quick editor, compress/extract, bookmarks and com
     // The panel sends Orca's UI language; worker messages must follow it.
     const boot = await worker.request('app.bootstrap', { locale: 'de-DE' })
     assert.ok(typeof boot.localHome === 'string' && boot.localHome.length > 0)
-    assert.equal(boot.settings.defaultLayout, 'tabs')
+    assert.equal(boot.settings.defaultLayout, 'split')
 
     // Create folder & file locally
     await worker.request('fs.mkdir', { side: 'local', parentPath: dir, name: 'docs' })

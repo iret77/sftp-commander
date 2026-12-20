@@ -585,6 +585,31 @@ test('E2E: pipelined upload & download of >1MB binary over real SFTP v3 preserve
     const downloaded = await readFile(join(downloadDir, 'archive.zip'))
     assert.ok(downloaded.equals(srcBuf))
 
+    // F6 round trip, including an empty directory, through the actual worker and SFTP v3.
+    const tree = join(dir, 'tree')
+    await mkdir(join(tree, 'empty'), { recursive: true })
+    await writeFile(join(tree, 'item'), 'move me')
+    const move = async (direction: 'upload' | 'download', sourcePath: string, targetDir: string) => {
+      await worker.request('transfers.enqueue', {
+        hostId: saved.host.id, direction,
+        items: [{ sourcePath, targetDir, isDirectory: true, name: 'tree', move: true }]
+      })
+      await waitUntil(async () => {
+        const snap = (await worker.request('transfers.list')).snapshot
+        const row = snap.items.find(i => i.sourcePath === sourcePath)
+        if (row?.error) throw new Error(row.error)
+        return row?.status === 'completed'
+      })
+    }
+    await move('upload', tree, '/root')
+    assert.ok(!(await readdir(dir)).includes('tree'))
+    assert.equal(srv.files.get('/root/tree/item')?.data.toString(), 'move me')
+    assert.ok(srv.dirs.has('/root/tree/empty'))
+    await move('download', '/root/tree', dir)
+    assert.equal(await readFile(join(tree, 'item'), 'utf8'), 'move me')
+    assert.deepEqual(await readdir(join(tree, 'empty')), [])
+    assert.ok(!srv.files.has('/root/tree/item') && !srv.dirs.has('/root/tree'))
+
     await worker.request('connection.disconnect', {})
     assert.equal(worker.refusals.length, 0)
     await worker.deactivate()
