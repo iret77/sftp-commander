@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+
+### Changed
+- The new add-on icon shows two folders and arrows for transfers in both directions.
+
 ## 0.9.0
 
 ### Added
