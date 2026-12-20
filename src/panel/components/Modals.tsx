@@ -300,7 +300,7 @@ export function PromptModal({
 
   return (
     <div class="modal-backdrop" onClick={onClose}>
-      <form class="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
+      <form class="modal-card" onKeyDown={e => { if (!busy && e.key === 'Escape') onClose() }} onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <h3>{title}</h3>
         {description && <p class="modal-desc">{description}</p>}
         <div class="field">
@@ -308,7 +308,7 @@ export function PromptModal({
           <input
             value={value}
             placeholder={placeholder}
-            autoFocus
+            data-initial-focus
             onInput={(e) => setValue((e.target as HTMLInputElement).value)}
           />
         </div>
@@ -621,11 +621,13 @@ export function ExtractConflictModal({
 
 export function ConfirmDeleteModal({
   side,
+  host,
   entries,
   onConfirm,
   onClose
 }: {
   side: Side
+  host: string
   entries: FileEntry[]
   onConfirm: () => Promise<void>
   onClose: () => void
@@ -647,9 +649,11 @@ export function ConfirmDeleteModal({
   }
 
   return (
-    <div class="modal-backdrop" onClick={onClose}>
+    <div class="modal-backdrop" onKeyDown={e => { if (!busy && e.key === 'Escape') onClose() }} onClick={busy ? undefined : onClose}>
       <div class="modal-card" onClick={(e) => e.stopPropagation()}>
         <h3>{t('dialogs.delete.title', { side: side === 'remote' ? t('dialogs.common.remote') : t('dialogs.common.local') })}</h3>
+        <strong class="command-path">{host}</strong>
+        <div class="command-files">{entries.map(e => <div key={e.path}>{e.path}</div>)}</div>
         <p class="modal-desc">
           {entries.length === 1
             ? entries[0].isDirectory
@@ -659,7 +663,7 @@ export function ConfirmDeleteModal({
         </p>
         {error && <div style={{ color: 'var(--danger)', fontSize: '11.5px' }}>{error}</div>}
         <div class="modal-actions">
-          <button class="btn ghost" onClick={onClose}>
+          <button class="btn ghost" data-initial-focus disabled={busy} onClick={onClose}>
             {t('dialogs.common.cancel')}
           </button>
           <button class="btn danger" disabled={busy} onClick={() => void handleConfirm()}>

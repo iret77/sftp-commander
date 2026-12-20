@@ -24,6 +24,12 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
 
 ## Funktionen
 
+**Commander-Bedienung.** Ab 520 px sind beide Fenster sichtbar, sofern du keine Tabs gewählt hast. In der Dateiliste bewegst du den Cursor mit ↑/↓, markierst mit der Leertaste, wechselst mit Tab das Fenster und gehst mit der Rücktaste einen Ordner höher. Tippen filtert, ↓ führt zurück in die Liste. Über die Pfadsegmente und den Verlauf wechselst du den Ordner.
+
+Ohne F-Tasten drückst du in der Dateiliste erst `/`, dann **A** (Ansehen), **B** (Bearbeiten), **K** (Kopieren), **V** (Verschieben), **N** (Neuer Ordner) oder **L** (Löschen). Escape bricht ab. Die Leiste zeigt die Kürzel deiner Sprache.
+
+**F3** zeigt die Vorschau, **F4** bearbeitet Text, **F5** kopiert, **F6** verschiebt, **F7** erstellt einen Ordner und **F8** löscht. Alle Befehle sind anklickbar. Kopieren, Verschieben und Löschen gelten für die sichtbaren Markierungen, sonst für den Eintrag am Cursor. Ein Doppelklick überträgt keine Datei. Verschieben setzt ein freies Ziel voraus und lehnt symbolische Links ab. Jeder Eintrag wird kopiert und bytegenau verglichen, bevor die Originale entfernt werden. Bei einem Abbruch können Dateien in beiden Ordnern liegen.
+
 - **Folgt deinem Orca-Workspace:** Wechselst du in Orca den Workspace, springt das Panel auf dessen Host und Ordner: ein lokaler Workspace ins linke Fenster, ein Workspace auf einem SSH-Host oder Remote Orca Server ins rechte. Die Checkbox „Workspace folgen“ pro Fenster schaltet das ab. Der Branch-Button neben Home öffnet jederzeit den Ordner des fokussierten Workspace in diesem Fenster und wechselt dafür bei Bedarf auf dessen Host.
 - **Lesezeichen pro Host:** Der Stern im Kopf jedes Fensters zeigt den Ordner des aktiven Workspace, deine Lesezeichen für diesen Host und deine gemerkten Abgleiche; „Ordner merken“ steht auch im Kontextmenü.
 - **Ordner abgleichen mit Vorschau:** „Ordner abgleichen“ vergleicht die Ordner beider Fenster nach Größe und Änderungsdatum und zeigt, was neu, geändert oder nur auf dem Ziel ist, bevor etwas übertragen wird. Übertragen wird über die normale Warteschlange; Dateien, die nur auf dem Ziel liegen, werden erst gelöscht, wenn du das einschaltest. Abgleiche lassen sich merken und aus den Lesezeichen erneut starten.
@@ -37,7 +43,7 @@ SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 
   - Eigene **Verwaltung für SFTP-Verbindungen und Hosts (`🖥️`)** und **Schnellzugriff (`⚡` / Statusleiste)** mit fest angehefteter Kopfleiste, Live-Status (🟢 verbunden · 🟡 verbindet neu · 🔴 getrennt) und `Links`/`Rechts`-Anzeige der benutzten Hosts.
 - **Anpassungsfähiges Layout (Tabs ↔ Menü ↔ Geteilt):**
   - **Geteilte Ansicht (`>= 520px`, wie Electerm):** Fenster nebeneinander mit verschiebbarem Trenner, **synchrone Navigation (`🔗 Sync`)**, Ziehen und Ablegen zwischen den Fenstern, **direkt aus dem macOS-Finder ziehen** zum Hochladen, und eine einzeilige Übertragungsleiste mit Gesamtfortschritt, die sich zur vollständigen Liste aufklappen lässt (bei einem Fehler klappt sie von selbst auf).
-  - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Status-Zähler; unter `310px` werden die Tabs zu einem kompakten Auswahlmenü.
+  - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Status-Zähler; unter `370px` werden die Tabs zu einem kompakten Auswahlmenü.
 - **Sitzung bleibt erhalten:** merkt sich Host und Ordner jedes Fensters (zwei Fenster auf demselben Host behalten jeweils ihren eigenen), Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
 - **Größtmöglicher Schutz vor Überschreiben:** automatische Konflikterkennung bei Uploads, Downloads und Remote-zu-Remote-Übertragungen, wobei der **Zielserver deutlich hervorgehoben** wird (auch bei identischen Pfaden), **zeilenweiser visueller Diff**, und die Optionen **Vor dem Ersetzen ein `.bak`-Backup anlegen**, **Umbenennen und beide behalten** oder **Konflikte überspringen**.
 

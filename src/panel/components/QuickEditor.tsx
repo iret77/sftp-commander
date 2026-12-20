@@ -14,10 +14,12 @@ import { MarkdownPreview } from './MarkdownPreview.tsx'
 
 export function QuickEditor({
   file,
+  preview,
   onSave,
   onReload,
   onClose
 }: {
+  preview?: boolean
   file: EditorFilePayload
   onSave: (content: string) => Promise<void>
   onReload: () => Promise<void>
@@ -26,13 +28,15 @@ export function QuickEditor({
   const [buffer, setBuffer] = useState(() => loadEditorBuffer(file))
   const [saving, setSaving] = useState(false)
   const [wrap, setWrap] = useState(false)
-  const [mdMode, setMdMode] = useState<'edit' | 'preview'>('edit')
+  const [mdMode, setMdMode] = useState<'edit' | 'preview'>(preview ? 'preview' : 'edit')
   const [showFind, setShowFind] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { (textareaRef.current ?? overlayRef.current)?.focus() }, [])
   const gutterRef = useRef<HTMLDivElement>(null)
   const isMd = useMemo(() => isMarkdownFile(file.name), [file.name])
 
@@ -45,7 +49,7 @@ export function QuickEditor({
 
   const content = buffer.content
   const setContent = (next: string) => setBuffer((b) => editEditorBuffer(b, next))
-  const readOnly = file.readonly === true
+  const readOnly = preview || file.readonly === true
   const dirty = isEditorBufferDirty(buffer)
   const lineCount = useMemo(() => Math.max(1, content.split('\n').length), [content])
 
@@ -119,7 +123,7 @@ export function QuickEditor({
   }
 
   return (
-    <div class="editor-overlay" onKeyDown={onKeyDown}>
+    <div tabIndex={-1} ref={overlayRef} class="editor-overlay" onKeyDown={onKeyDown}>
       <div class="editor-header">
         <div class="editor-title-wrap">
           <div class="editor-title">
@@ -135,7 +139,7 @@ export function QuickEditor({
         </div>
 
         <div class="header-actions">
-          {isMd && (
+          {isMd && !preview && (
             <button
               class={`btn xs ${mdMode === 'preview' ? 'primary' : ''}`}
               onClick={() => setMdMode((m) => (m === 'edit' ? 'preview' : 'edit'))}
@@ -161,14 +165,14 @@ export function QuickEditor({
           <button class="icon-btn" title={t('panes.editor.reloadTitle')} onClick={() => void onReload()}>
             <Icon name="refresh" size={14} />
           </button>
-          <button
+          {!preview && <button
             class="btn primary xs"
             disabled={saving || !dirty || readOnly}
             onClick={() => void handleSave()}
             title={t('panes.editor.saveTitle')}
           >
             <Icon name="save" size={12} /> {saving ? t('panes.editor.saving') : t('panes.editor.save')}
-          </button>
+          </button>}
           <button class="icon-btn" title={t('panes.editor.closeTitle')} onClick={handleClose}>
             <Icon name="close" size={14} />
           </button>
@@ -257,7 +261,7 @@ export function QuickEditor({
           {file.lineEnding && file.lineEnding !== 'lf' ? ` · ${file.lineEnding.toUpperCase()}` : ''}
         </span>
         <span>
-          {readOnly ? t('panes.editor.readOnlyNotUtf8') : dirty ? t('panes.editor.modified') : t('panes.editor.saved')}
+          {preview ? t('panes.command.view') : readOnly ? t('panes.editor.readOnlyNotUtf8') : dirty ? t('panes.editor.modified') : t('panes.editor.saved')}
         </span>
       </div>
     </div>

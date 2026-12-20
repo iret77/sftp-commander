@@ -9,7 +9,8 @@ import type {
   TransferPriority,
   TransferSnapshot
 } from '../shared/types.ts'
-import { backupLocalBeforeOverwrite } from './local-fs.ts'
+import { createMoveFolders, finishMove, planMove, type MovePlan } from './verified-move.ts'
+import { backupLocalBeforeOverwrite, renameLocalNoOverwrite } from './local-fs.ts'
 import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -28,6 +29,7 @@ export interface EnqueueTransferParams {
 }
 
 export interface EnqueueTransferItemInput {
+  move?: boolean
   sourcePath: string
   targetDir: string
   isDirectory: boolean
@@ -60,6 +62,7 @@ interface FileTask {
 }
 
 interface InternalTransfer {
+  movePlan?: MovePlan
   item: TransferItem
   /** Folder the user chose as destination; nothing of this transfer may be written outside it. */
   targetRoot: string
@@ -351,6 +354,7 @@ export class TransferManager {
           : join(input.targetDir, finalName)
 
       const item: TransferItem = {
+        move: input.move,
         id,
         hostId: targetHostId || sourceHostId || params.hostId,
         hostName:
@@ -612,14 +616,25 @@ export class TransferManager {
           : null
 
       if (!entry.files) {
-        entry.files = await this.expandFileTasks(entry.item, sourceTransport, entry.targetRoot, entry.planned)
+        if (entry.item.move) {
+          entry.movePlan = await planMove(entry.item, sourceTransport, targetTransport, () => !!entry.abortReason)
+          entry.files = entry.movePlan.files.map(file => ({
+            ...file,
+            tempTargetPath: file.targetPath + '.' + entry.item.id + PART_SUFFIX,
+            bytesDone: 0,
+            completed: false
+          }))
+        } else {
+          entry.files = await this.expandFileTasks(entry.item, sourceTransport, entry.targetRoot, entry.planned)
+        }
         entry.item.filesTotal = entry.files.length
         entry.item.totalBytes = entry.files.reduce((acc, f) => acc + f.size, 0)
       }
       this.syncProgressFromFiles(entry)
       this.scheduleEmit(false)
 
-      if (entry.files.length === 0 && entry.item.isDirectory) {
+      if (entry.movePlan) await createMoveFolders(entry.movePlan, targetTransport, () => !!entry.abortReason)
+      if (!entry.movePlan && entry.files.length === 0 && entry.item.isDirectory) {
         if (entry.item.targetSide === 'remote' && targetTransport) {
           await targetTransport.mkdirRecursive(entry.item.targetPath)
         } else {
@@ -653,6 +668,10 @@ export class TransferManager {
         }
       }
 
+      if (!entry.abortReason && entry.movePlan) {
+        await finishMove(entry.movePlan, sourceTransport, targetTransport, () => !!entry.abortReason)
+      }
+
       // pause()/cancel() already show their status; a resume in the meantime set it to 'queued',
       // which must stay so the transfer restarts once this run has exited.
       if (entry.abortReason === 'pause') {
@@ -683,6 +702,7 @@ export class TransferManager {
         if (entry.item.status === 'running') entry.item.status = 'cancelled'
         await this.cleanupPartFiles(entry)
       } else {
+        if (entry.movePlan) await this.cleanupPartFiles(entry)
         entry.item.status = 'error'
         entry.item.error = err instanceof Error ? err.message : String(err)
         this.batchFailed++
@@ -952,10 +972,11 @@ export class TransferManager {
     }
 
     if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite) {
+      if (entry.backupBeforeOverwrite && !entry.item.move) {
         await this.backupExistingRemote(task.targetPath, transport)
       }
-      await transport.renameOverwrite(task.tempTargetPath, task.targetPath)
+      if (entry.item.move) await transport.renameNoOverwrite(task.tempTargetPath, task.targetPath)
+      else await transport.renameOverwrite(task.tempTargetPath, task.targetPath)
     }
   }
 
@@ -1005,10 +1026,11 @@ export class TransferManager {
     }
 
     if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite) {
+      if (entry.backupBeforeOverwrite && !entry.item.move) {
         await this.backupExistingLocal(task.targetPath)
       }
-      await rename(task.tempTargetPath, task.targetPath)
+      if (entry.item.move) await renameLocalNoOverwrite(task.tempTargetPath, task.targetPath)
+      else await rename(task.tempTargetPath, task.targetPath)
     }
   }
 
@@ -1053,10 +1075,11 @@ export class TransferManager {
     }
 
     if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite) {
+      if (entry.backupBeforeOverwrite && !entry.item.move) {
         await this.backupExistingRemote(task.targetPath, targetTransport)
       }
-      await targetTransport.renameOverwrite(task.tempTargetPath, task.targetPath)
+      if (entry.item.move) await targetTransport.renameNoOverwrite(task.tempTargetPath, task.targetPath)
+      else await targetTransport.renameOverwrite(task.tempTargetPath, task.targetPath)
     }
   }
 

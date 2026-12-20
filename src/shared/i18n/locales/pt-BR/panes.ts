@@ -1,6 +1,18 @@
 import type en from '../en/panes.ts'
 
 export default {
+  'panes.command.view': 'Ver',
+  'panes.command.edit': 'Editar',
+  'panes.command.copy': 'Copiar',
+  'panes.command.move': 'Mover',
+  'panes.command.mkdir': 'Nova pasta',
+  'panes.command.delete': 'Excluir',
+  'panes.command.history': 'Histórico',
+  'panes.command.target': 'Destino',
+  'panes.command.confirm': 'Mover após verificar? Os destinos existentes serão preservados. Somente cópias verificadas serão removidas da origem.',
+  'panes.command.unsafe': 'Não é possível mover {path} com segurança. Verifique as duas pastas.',
+  'panes.command.source': 'Origem',
+
   // Shared by several panes
   'panes.common.local': 'Local',
   'panes.common.remote': 'Remoto',

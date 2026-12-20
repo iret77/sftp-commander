@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0
+
+### Added
+- Commander keyboard controls and a clickable action bar for preview, edit, copy, move, new folder and delete. Press `/` then the letter shown on the bar, or use F3–F8. The cursor and marked entries are independent. Type to filter, Tab between panes and navigate with breadcrumbs and folder history.
+- Moves through the transfer queue verify file contents before removing originals. Moves require fresh targets and refuse symbolic links.
+
+### Changed
+- New sessions start with two panes from 520 px. Saved layouts still take precedence. The active pane, host names and destination are easier to identify. Below 370 px a compact selector replaces tabs.
+- Double-click opens a file or shows its details. Copy and move commands show the source and destination, and delete confirmation lists the host and full paths.
+
+### Fixed
+- Context menus fit the available panel size and scroll when necessary.
+
 ## 0.8.1
 
 ### Fixed

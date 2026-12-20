@@ -24,6 +24,12 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
 
 ## Features
 
+**Commander controls.** Split view is the default from 520 px unless you chose tabs. In a file list, use ↑/↓ to move the cursor, Space to mark entries, Tab to switch panes and Backspace to go up. Type to filter, then press ↓ to return to the list. Click path segments or use the history menu.
+
+Without function keys, press `/` in the file list and then **V** (view), **E** (edit), **C** (copy), **M** (move), **N** (new folder) or **D** (delete). Escape cancels. The bar shows the shortcuts for your language.
+
+**F3** previews the current entry, **F4** edits text, **F5** copies, **F6** moves, **F7** creates a folder and **F8** deletes. The same commands are clickable. Copy, move and delete act on visible marks or, without marks, the cursor. Double-clicking a file never transfers it. Moves require a new destination and reject symlinks. Each item is copied and compared byte for byte before source cleanup. Moves are not atomic. After an interruption check both folders.
+
 - **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. A "Follow workspace" checkbox per pane turns it off. The branch button next to Home opens the focused workspace's folder in that pane at any time, switching to its host if needed.
 - **Bookmarks per host:** the star in each pane header lists the active workspace's folder, your bookmarks for that host and your saved folder syncs; "Bookmark folder" is also in the context menu.
 - **Folder sync with preview:** "Sync folders" compares the two panes' folders by size and modification time and shows what is new, changed or only on the target before anything moves. Transfers run through the normal queue; deleting files that exist only on the target is off until you turn it on. Syncs can be saved and rerun from the bookmarks.
@@ -37,7 +43,7 @@ SFTP Bridge, the plugin this one continues, has not been updated since 1 Decembe
   - Dedicated **SFTP Connections & Hosts manager (`🖥️`)** and **Quick Hub (`⚡` / status bar)** with an always-pinned top bar, live status (🟢 connected · 🟡 reconnecting · 🔴 disconnected) and `Left`/`Right` indicators for the hosts in use.
 - **Smart responsive layout (Tabs ↔ Menu ↔ Split):**
   - **Split mode (`>= 520px`, Electerm style):** side-by-side panes with a resizable divider, **synchronized navigation (`🔗 Sync`)**, drag and drop between panes, **drag straight from the macOS Finder** to upload, and a one-line transfer strip with overall progress that opens into the full list (it opens by itself when a transfer fails).
-  - **Tabs mode (`< 520px` or manual):** `Local` | `Remote` | `Transfers` with a dynamic status badge; below `310px` the tabs turn into a compact dropdown menu.
+  - **Tabs mode (`< 520px` or manual):** `Local` | `Remote` | `Transfers` with a dynamic status badge; below `370px` the tabs turn into a compact dropdown menu.
 - **Full session persistence:** remembers each pane's host and folder (two panes on the same host keep their own), layout, divider and `Sync` state when you leave and return to the panel.
 - **Maximum overwrite safety:** automatic conflict detection for uploads, downloads and remote-to-remote transfers with the **destination server explicitly highlighted** (even when the paths are identical), **line-by-line visual diff**, and the options **Create a `.bak` backup before replacing**, **Rename and keep both** or **Skip conflicting files**.
 

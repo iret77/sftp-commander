@@ -265,7 +265,7 @@ function TransferRowView(props: {
           {directionSymbol(row.direction)}
         </span>
         <span class="tx-row-name" title={row.name}>
-          {row.name}
+          {row.move && t('panes.command.move') + ' · '}{row.name}
         </span>
         {badge && <span class="tx-row-subtag">{badge}</span>}
         {(row.status === 'queued' || row.status === 'paused' || row.status === 'cancelled') && (

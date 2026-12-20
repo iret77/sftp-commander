@@ -24,6 +24,12 @@ O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 
 
 ## Recursos
 
+**Controles do Commander.** A partir de 520 px, dois painéis aparecem por padrão, salvo se você escolher abas. Na lista, ↑/↓ move o cursor, Espaço marca itens, Tab troca de painel e Backspace sobe uma pasta. Digite para filtrar e pressione ↓ para voltar à lista. Use os segmentos do caminho e o histórico para navegar.
+
+Sem as teclas de função, pressione `/` na lista e depois **V** (ver), **E** (editar), **C** (copiar), **M** (mover), **N** (nova pasta) ou **X** (excluir). Escape cancela. A barra mostra os atalhos do seu idioma.
+
+**F3** exibe a prévia, **F4** edita texto, **F5** copia, **F6** move, **F7** cria uma pasta e **F8** exclui. Os comandos também têm botões. Copiar, mover e excluir se aplicam às marcas visíveis ou, sem marcas, ao cursor. O clique duplo nunca transfere arquivos. Para mover é preciso um destino livre e links simbólicos não são aceitos. Cada item é copiado e comparado byte a byte antes de excluir os originais. Em caso de interrupção, verifique ambas as pastas.
+
 - **Segue seu workspace do Orca:** ao trocar de workspace no Orca, o painel vai para o host e a pasta desse workspace: um workspace local no painel esquerdo, um em host SSH ou Servidor Orca Remoto no direito. A caixa «Seguir workspace» em cada painel desativa isso. O botão de branch ao lado de Início abre a qualquer momento, nesse painel, a pasta do workspace em foco e troca para o host dele se preciso.
 - **Favoritos por host:** a estrela no cabeçalho de cada painel mostra a pasta do workspace ativo, seus favoritos desse host e suas sincronizações salvas; «Favoritar pasta» também está no menu de contexto.
 - **Sincronizar pastas com prévia:** «Sincronizar pastas» compara as pastas dos dois painéis por tamanho e data de modificação e mostra o que é novo, alterado ou existe só no destino antes de transferir qualquer coisa. As transferências usam a fila normal; apagar arquivos que existem só no destino fica desligado até você ativar. Sincronizações podem ser salvas e repetidas pelos favoritos.
@@ -37,7 +43,7 @@ O SFTP Bridge, plugin do qual este é a continuação, não é atualizado desde 
   - Gerenciador dedicado de **Conexões e Hosts SFTP (`🖥️`)** e **Central Rápida (`⚡` / Status Bar)** com barra superior sempre fixa, status real ao vivo (🟢 conectado · 🟡 reconectando · 🔴 desconectado) e indicadores `Esq`/`Dir` dos hosts em uso.
 - **Responsividade inteligente (Abas ↔ Menu ↔ Dividido):**
   - **Modo Dividido (`>= 520px`, estilo Electerm):** painéis lado a lado com divisor redimensionável, **Navegação Sincronizada (`🔗 Sync`)**, drag-and-drop entre painéis, **arrastar direto do Finder do macOS** para upload e uma barra de transferências de uma linha com o progresso total, que se expande na lista completa (abre sozinha quando uma transferência falha).
-  - **Modo Abas (`< 520px` ou manual):** `Local` | `Remoto` | `Transferências` com badge de status dinâmico; abaixo de `310px` as abas viram um menu dropdown compacto.
+  - **Modo Abas (`< 520px` ou manual):** `Local` | `Remoto` | `Transferências` com badge de status dinâmico; abaixo de `370px` as abas viram um menu dropdown compacto.
 - **Persistência completa de sessão:** lembra o host e a pasta de cada painel (dois painéis no mesmo host mantêm cada um a sua pasta), layout, divisor e estado do `Sync` ao sair e voltar ao painel.
 - **Segurança máxima contra sobrescrita:** detecção automática de conflitos em uploads, downloads e transferências remoto-a-remoto com **destaque explícito do servidor de destino** (mesmo quando os caminhos são idênticos), **Diff visual linha a linha**, opção **Criar backup `.bak` antes de substituir**, **Renomear e manter ambos** ou **Pular conflitantes**.
 

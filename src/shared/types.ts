@@ -276,6 +276,7 @@ export type TransferStatus =
 export type TransferPriority = 'high' | 'normal' | 'low'
 
 export interface TransferItem {
+  move?: boolean
   id: string
   hostId: string
   hostName: string

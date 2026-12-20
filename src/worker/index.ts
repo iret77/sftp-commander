@@ -88,7 +88,7 @@ const DEFAULT_SESSION: PersistedSessionState = {
 }
 
 const DEFAULT_SETTINGS: PluginUserSettings = {
-  defaultLayout: 'tabs',
+  defaultLayout: 'split',
   maxConcurrentTransfers: 2,
   showHiddenFiles: true,
   defaultArchiveFormat: 'zip',
@@ -277,7 +277,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       const raw = await orca.settings.get()
       currentSettings = {
-        defaultLayout: raw.defaultLayout === 'split' ? 'split' : 'tabs',
+        defaultLayout: raw.defaultLayout === 'tabs' ? 'tabs' : 'split',
         maxConcurrentTransfers:
           typeof raw.maxConcurrentTransfers === 'number' ? raw.maxConcurrentTransfers : 2,
         showHiddenFiles: typeof raw.showHiddenFiles === 'boolean' ? raw.showHiddenFiles : true,
