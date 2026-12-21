@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.3
+
+### Fixed
+- Updated the marketplace cover and screenshot to show the current icon, command bar and transfer queue.
+
 ## 0.9.2
 
 ### Changed
