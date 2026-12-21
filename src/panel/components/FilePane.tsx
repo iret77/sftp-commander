@@ -86,6 +86,64 @@ function dotClass(state: HostConnectionState): string {
   return 'disconnected'
 }
 
+/** Keep the current folder visible and move whole leading segments into the overflow menu. */
+function PathCrumbs({ path, onNavigate }: Pick<FilePaneProps, 'path' | 'onNavigate'>) {
+  const bar = useRef<HTMLDivElement>(null)
+  const [hidden, setHidden] = useState(0)
+  const parts = useMemo(() => {
+    const names = path.split('/').filter(Boolean)
+    if (path.startsWith('/')) names.unshift('')
+    return names.map((name, i) => ({
+      label: !name ? '/' : i === names.length - 1 ? name : name + '/',
+      target: names.slice(0, i + 1).join('/') || '/'
+    }))
+  }, [path])
+
+  useLayoutEffect(() => {
+    const node = bar.current!
+    const menu = node.querySelector('label')!
+    const segments = Array.from(node.querySelectorAll('button span'))
+    const fit = () => {
+      // Measure the full text even when a segment is hidden or the final name is clipped.
+      const widths = segments.map(segment => segment.getBoundingClientRect().width)
+      let width = widths.reduce((sum, w) => sum + w, 0)
+      let count = 0
+      if (width > node.clientWidth) {
+        width += menu.getBoundingClientRect().width
+        while (width > node.clientWidth && count < widths.length - 1) width -= widths[count++]
+      }
+      setHidden(count)
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(node)
+    for (const segment of segments) observer.observe(segment)
+    return () => observer.disconnect()
+  }, [parts])
+
+  return (
+    <div class="crumbs" ref={bar} title={path}>
+      <label class={hidden ? '' : 'offscreen-crumb'}>
+        …/
+        <select aria-label={path} value="" onChange={e => {
+          const target = e.currentTarget.value
+          e.currentTarget.value = ''
+          if (target) onNavigate(target)
+        }}>
+          <option value="" hidden />
+          {parts.slice(0, hidden).map(({ target }) => <option key={target} value={target}>{target}</option>)}
+        </select>
+      </label>
+      {parts.map(({ target, label }, i) => (
+        <button key={target} class={i < hidden ? 'offscreen-crumb' : ''} title={target}
+          onClick={() => onNavigate(target)}>
+          <span>{label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function FilePane(props: FilePaneProps) {
   const [pathDraft, setPathDraft] = useState(props.path)
   const [search, setSearch] = useState('')
@@ -101,7 +159,6 @@ export function FilePane(props: FilePaneProps) {
   const list = useRef<HTMLDivElement>(null)
   const pathInput = useRef<HTMLInputElement>(null)
   const filter = useRef<HTMLInputElement>(null)
-  const crumbs = useRef<HTMLDivElement>(null)
   const [editingPath, setEditingPath] = useState(false)
   const [commandMode, setCommandMode] = useState(false)
   const [cursor, setCursor] = useState('')
@@ -141,7 +198,6 @@ export function FilePane(props: FilePaneProps) {
   }, [endpointKey, props.path, props.loading, props.error])
   useLayoutEffect(() => {
     if (editingPath) pathInput.current?.focus()
-    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth
   }, [props.path, editingPath])
 
   // Close endpoint selector menu on outside click / Escape
@@ -680,14 +736,7 @@ export function FilePane(props: FilePaneProps) {
           }}
         /> : (
           <div class="path-trail">
-            <div class="crumbs" ref={crumbs} title={props.path}>
-              {props.path.split('/').map((part, i, parts) => {
-                const path = parts.slice(0, i + 1).join('/') || '/'
-                return <button key={i} title={path} onClick={() => props.onNavigate(path)}>
-                  {i > 1 && <Icon name="chevron-right" size={11} />}{part || '/'}
-                </button>
-              })}
-            </div>
+            <PathCrumbs path={props.path} onNavigate={props.onNavigate} />
             <button title={t('panes.pane.pathTitle')} onClick={() => { setPathDraft(props.path); setEditingPath(true) }}>
               <Icon name="edit" size={12} />
             </button>
