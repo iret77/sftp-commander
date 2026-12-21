@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.4
+
+### Fixed
+- Folder paths use the UI font and compact slash separators. When space runs out, the leading folders stay accessible in the ellipsis menu.
+
 ## 0.9.3
 
 ### Fixed

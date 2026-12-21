@@ -985,6 +985,7 @@ textarea {
 }
 
 .path-input {
+  min-height: 26px;
   flex: 1;
   min-width: 0;
   width: 100%;
@@ -994,8 +995,8 @@ textarea {
   border: 1px solid var(--input-border);
   background: var(--card);
   color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
   outline: none;
 }
 .path-input:focus {
@@ -3005,21 +3006,25 @@ textarea {
   border-radius: var(--radius);
   min-height: 26px;
 }
-.crumbs { overflow: auto; scrollbar-width: none; }
+.crumbs { position: relative; overflow: hidden; }
+.path-trail .crumbs button { padding: 0; color: var(--fg); }
+.path-trail .crumbs button span { flex: none; white-space: pre; }
+.path-trail .crumbs button:first-of-type span { padding-left: 5px; }
+.path-trail .crumbs button:last-child { flex-shrink: 1; overflow-x: auto; scrollbar-width: none; font-weight: 600; }
+.path-trail .crumbs .offscreen-crumb { position: absolute; visibility: hidden; }
+.crumbs button:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .path-trail button, .path-trail label {
   position: relative;
   padding: 0 5px;
   height: 24px;
   flex: none;
-  gap: 3px;
-  font: 11.5px var(--font-mono);
+  font: 11.5px var(--font-sans);
   white-space: nowrap;
   color: var(--muted-fg);
   border: none;
   background: transparent;
   cursor: pointer;
 }
-.path-trail .crumbs button:last-child { color: var(--fg); }
 .path-trail select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .path-trail label:focus-within { outline: 1px solid var(--primary); }
 .command-slot { flex: none; container-type: inline-size; }
