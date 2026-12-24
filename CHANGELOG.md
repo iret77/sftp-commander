@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0
+## 1.1.1
 
 ### Added
 - "Hand to an agent" offers agent links when they are off on the host that agent runs on; one click turns them on there.
