@@ -49,6 +49,8 @@ declare module 'orca' {
         bookmarks: BookmarkEntry[]
         workspaceHint: WorkspaceHint
         session: PersistedSessionState
+        /** A navigation with marks made just before this panel opened (it opened the panel). */
+        pendingMarks: { left?: ResolvedPaneTarget; right?: ResolvedPaneTarget } | null
       }
     }
     /**
@@ -79,6 +81,11 @@ declare module 'orca' {
     'panes.navigate': {
       input: { left?: PaneNavigateTarget; right?: PaneNavigateTarget; openPanel?: boolean }
       output: PanesNavigateResult
+    }
+    /** The text of an opened `.sftpcmd` file (see agent-link.ts); also shows the panel. */
+    'agentLink.open': {
+      input: { text: string }
+      output: { summary: string; panel: boolean }
     }
     /** The panes as persisted: endpoint, folder and the revision that last moved each. */
     'panes.get': {
@@ -425,6 +432,12 @@ declare module 'orca' {
     'tail.closed': { tailId: string; reason?: string }
     'quickHub.toggle': { open?: boolean }
     /** An agent moved panes (`panes.navigate`); a panel that applied a newer revision ignores it. */
-    'panes.navigate': { revision: number; left?: ResolvedPaneTarget; right?: ResolvedPaneTarget }
+    'panes.navigate': {
+      revision: number
+      left?: ResolvedPaneTarget
+      right?: ResolvedPaneTarget
+      /** The pane to bring up in the tabs layout: set when the user opened a link. */
+      show?: 'left' | 'right'
+    }
   }
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { t } from '../shared/i18n/index.ts'
 import type { HostProfile, SaveHostInput } from '../shared/types.ts'
+import { type OrcaWorkspaceRow, parseWorktreeId } from '../shared/workspace-follow.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -133,7 +134,7 @@ function parseOrcaStatus(item?: OrcaHostListItem): 'connected' | 'connecting' | 
   return 'disconnected'
 }
 
-async function runOrcaCliJson<T>(args: string[]): Promise<T | null> {
+export async function runOrcaCliJson<T>(args: string[]): Promise<T | null> {
   const candidates = [
     process.env.ORCA_CLI_COMMAND,
     '/Applications/Orca.app/Contents/Resources/bin/orca',
@@ -153,6 +154,39 @@ async function runOrcaCliJson<T>(args: string[]): Promise<T | null> {
     }
   }
   return null
+}
+
+/**
+ * The workspace with this plain worktree id on one of the paired Orca servers. The project id in it
+ * is unique to its server; should two servers still list the same id, none is taken.
+ */
+export async function findPairedWorkspace(
+  workspaceId: string,
+  hosts: readonly HostProfile[],
+  run: typeof runOrcaCliJson = runOrcaCliJson
+): Promise<OrcaWorkspaceRow | null> {
+  if (!parseWorktreeId(workspaceId)) return null
+  type Shown = { worktree?: { id: string; path: string; displayName?: string; branch?: string } }
+  const found = await Promise.all(
+    hosts.map(async (host): Promise<OrcaWorkspaceRow | null> => {
+      const environmentId = host.kind === 'orca-env' ? host.orcaEnvironmentId : undefined
+      if (!environmentId) return null
+      const shown = await run<Shown>([
+        'worktree', 'show', '--worktree', `id:${workspaceId}`, '--environment', environmentId
+      ])
+      const row = shown?.worktree
+      if (row?.id !== workspaceId) return null
+      return {
+        id: row.id,
+        name: row.displayName ?? '',
+        path: row.path,
+        branch: row.branch || null,
+        hostId: `runtime:${environmentId}`
+      }
+    })
+  )
+  const rows = found.filter((row) => row !== null)
+  return rows.length === 1 ? rows[0] : null
 }
 
 export async function readLocalSshConfig(): Promise<ParsedSshConfigHost[]> {

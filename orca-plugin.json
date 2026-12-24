@@ -39,6 +39,16 @@
         "ui": "html"
       }
     ],
+    "customEditors": [
+      {
+        "id": "open-in-sftp",
+        "title": "SFTP Commander",
+        "extensions": [
+          ".sftpcmd"
+        ],
+        "entry": "editor/index.html"
+      }
+    ],
     "statusBarItems": [
       {
         "id": "sftp-status",

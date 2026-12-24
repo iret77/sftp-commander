@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { endpointHost, paneEndpoint, PANE_IDS } from '../shared/pane-session.ts'
 import type {
@@ -58,7 +58,8 @@ export interface ValidatedNavigation {
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 const ALLOWED_KEYS = new Set(['left', 'right', 'openPanel'])
-const TARGET_KEYS = new Set(['host', 'path'])
+const TARGET_KEYS = new Set(['host', 'path', 'select'])
+const MAX_SELECT = 200
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -69,7 +70,43 @@ function errorCode(err: unknown): string | undefined {
   return typeof code === 'string' || typeof code === 'number' ? String(code) : undefined
 }
 
-function parseTarget(paneId: PaneId, raw: unknown): { host?: string; path: string } {
+type ParsedTarget = { host?: string; path: string; select?: string[] }
+
+function parseSelect(paneId: PaneId, raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined
+  const valid =
+    Array.isArray(raw) &&
+    raw.length <= MAX_SELECT &&
+    raw.every(
+      (n) => typeof n === 'string' && n !== '' && n !== '.' && n !== '..' && !n.includes('/') && !CONTROL_CHARS.test(n)
+    )
+  if (!valid) {
+    throw new PaneNavigationError('invalid_input', `select must list at most ${MAX_SELECT} entry names of the folder`, {
+      pane: paneId
+    })
+  }
+  return [...new Set(raw as string[])]
+}
+
+/** Every name must be in the folder: a mark that is silently missing would mislead the user. */
+async function requireEntries(
+  paneId: PaneId,
+  folder: string,
+  names: string[] | undefined,
+  exists: (path: string) => Promise<unknown>
+): Promise<void> {
+  if (!names?.length) return
+  const base = folder.endsWith('/') ? folder : `${folder}/`
+  const missing: string[] = []
+  for (const name of names) {
+    await exists(base + name).catch(() => missing.push(name))
+  }
+  if (missing.length) {
+    throw new PaneNavigationError('not_found', `not in ${folder}: ${missing.join(', ')}`, { pane: paneId })
+  }
+}
+
+function parseTarget(paneId: PaneId, raw: unknown): ParsedTarget {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PaneNavigationError('invalid_input', 'expected an object { host?, path }', { pane: paneId })
   }
@@ -88,13 +125,13 @@ function parseTarget(paneId: PaneId, raw: unknown): { host?: string; path: strin
   if (CONTROL_CHARS.test(value.path)) {
     throw new PaneNavigationError('invalid_path', 'path contains control characters', { pane: paneId })
   }
-  return { host: value.host as string | undefined, path: value.path }
+  return { host: value.host as string | undefined, path: value.path, select: parseSelect(paneId, value.select) }
 }
 
 /** Checks the request's shape; nothing is looked up yet. */
 export function parseNavigateInput(raw: unknown): {
-  left?: { host?: string; path: string }
-  right?: { host?: string; path: string }
+  left?: ParsedTarget
+  right?: ParsedTarget
   openPanel: boolean
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -217,6 +254,7 @@ export async function validateNavigation(raw: unknown, deps: PaneNavigationDeps)
     let path: string
     if (endpoint.kind === 'local') {
       path = await resolveLocalFolder(paneId, target.path)
+      await requireEntries(paneId, path, target.select, (p) => lstat(p))
     } else {
       const profile = await findHost(endpoint.hostId)
       if (!profile) {
@@ -243,9 +281,10 @@ export async function validateNavigation(raw: unknown, deps: PaneNavigationDeps)
         })
       }
       path = await resolveRemoteFolder(paneId, transport, target.path)
+      await requireEntries(paneId, path, target.select, (p) => transport.stat(p))
       profiles.set(profile.id, profile)
     }
-    targets[paneId] = { host: endpointHost(endpoint), endpoint, path }
+    targets[paneId] = { host: endpointHost(endpoint), endpoint, path, ...(target.select ? { select: target.select } : {}) }
   }
   return { targets, profiles, openPanel: input.openPanel }
 }

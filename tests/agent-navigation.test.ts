@@ -3,6 +3,7 @@ import {
   acceptNavRevision,
   type AgentNavigationDeps,
   type AgentNavigationEvent,
+  markEntries,
   runAgentNavigation
 } from '../src/panel/agent-navigation.ts'
 import { beginPaneNavigation, createPaneNavTokens, type FollowJumpDeps, runFollowJump } from '../src/panel/follow-navigation.ts'
@@ -30,6 +31,7 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
   const connected = new Set(opts.connected ?? [])
   const listings: Listing[] = []
   const notices: string[] = []
+  const shown: PaneId[] = []
   const pending = new Map<string, { promise: Promise<void>; release: () => void }>()
 
   const loadPaneDirectory: AgentNavigationDeps['loadPaneDirectory'] = async (paneId, endpoint, targetPath) => {
@@ -68,7 +70,8 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
     ...common,
     revision,
     hostName: (hostId) => `host ${hostId}`,
-    notify: (text) => notices.push(text)
+    notify: (text) => notices.push(text),
+    showPane: (paneId) => shown.push(paneId)
   }
   let jumpSeq = 0
   const followDeps: FollowJumpDeps = {
@@ -84,6 +87,7 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
     panes,
     listings,
     notices,
+    shown,
     revision,
     navigate: (event: AgentNavigationEvent) => runAgentNavigation(event, navDeps),
     followRemote: (path: string) =>
@@ -176,4 +180,23 @@ test('a panel that bootstrapped at revision 4 ignores a replay of revision 4 and
   assert.deepEqual(h.listings, [])
   await h.navigate({ revision: 5, left: local('/new') })
   assert.deepEqual(h.listings, [{ paneId: 'left', hostId: null, path: '/new' }])
+})
+
+test('only a navigation the user asked for brings its pane up', async () => {
+  const h = harness()
+  await h.navigate({ revision: 1, left: local('/quiet') })
+  assert.deepEqual(h.shown, [])
+  await h.navigate({ revision: 2, left: local('/asked'), show: 'left' })
+  await h.navigate({ revision: 1, left: local('/late'), show: 'left' })
+  assert.deepEqual(h.shown, ['left'])
+})
+
+test('named entries are marked only while the pane still shows their folder', () => {
+  const entry = (name: string, isHidden = false) => ({ name, path: `/d/${name}`, isHidden }) as PaneState['entries'][number]
+  const pane: PaneState = { ...EMPTY_PANE, endpoint: LOCAL, listedEndpoint: LOCAL, path: '/d', entries: [entry('a'), entry('b'), entry('.c', true)], showHidden: false }
+  const marked = markEntries(pane, { ...local('/d'), select: ['a', '.c'] })
+  assert.deepEqual([...marked.selected], ['/d/a', '/d/.c'])
+  assert.equal(marked.showHidden, true)
+  assert.equal(markEntries(pane, { ...local('/other'), select: ['a'] }), pane)
+  assert.equal(markEntries(pane, { ...onX('/d'), select: ['a'] }), pane)
 })

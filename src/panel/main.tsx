@@ -66,7 +66,7 @@ import {
   isCurrentNavigation
 } from './follow-navigation.ts'
 import { useWorkspaceFollow } from './use-workspace-follow.ts'
-import { type AgentNavigationEvent, type NavRevisionState, runAgentNavigation } from './agent-navigation.ts'
+import { type AgentNavigationEvent, markEntries, type NavRevisionState, runAgentNavigation } from './agent-navigation.ts'
 import { panePathFor } from '../shared/pane-session.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
@@ -697,7 +697,11 @@ function App() {
         remoteHome: (hostId) => hostStatesRef.current[hostId]?.remoteHome || '.',
         localHome: () => localHomeRef.current,
         hostName: (hostId) => hostsRef.current.find((h) => h.id === hostId)?.name || hostId,
-        notify
+        notify,
+        showPane: (paneId) => {
+          setActivePane(paneId)
+          setActiveTab(paneId === 'left' ? 'local' : 'remote')
+        }
       }),
     [connectHostById, getPane, loadPaneDirectory, notify, patchPane]
   )
@@ -857,6 +861,10 @@ function App() {
         pendingNav = null
         if (pending) void applyAgentNavigation(pending)
         await inits
+        for (const paneId of ['left', 'right'] as const) {
+          const marks = boot.pendingMarks?.[paneId]
+          if (marks) patchPane(paneId, (prev) => markEntries(prev, marks))
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), true)
       } finally {

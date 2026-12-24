@@ -21,6 +21,7 @@ import type {
   PanesNavigateResult,
   PersistedSessionState,
   PluginUserSettings,
+  ResolvedPaneTarget,
   Side,
   TransferConflict,
   TransferSnapshot,
@@ -29,6 +30,8 @@ import type {
 import {
   buildStoredBindingFromInput,
   discoverAllHosts,
+  findPairedWorkspace,
+  runOrcaCliJson,
   type StoredHostBinding
 } from './host-discovery.ts'
 import { ArchiveJobs } from './archive-jobs.ts'
@@ -44,6 +47,7 @@ import {
 } from '../shared/pane-session.ts'
 import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
 import { validateNavigation } from './pane-navigation.ts'
+import { parseAgentLink } from './agent-link.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
@@ -666,6 +670,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const workspaceFollower = new WorkspaceFollower({
     host: orca.host,
     getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
+    findOnPairedServers: findPairedWorkspace,
     post: (payload) => post('workspace.follow', payload)
   })
 
@@ -720,7 +725,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       transfers,
       bookmarks,
       workspaceHint,
-      session
+      session,
+      pendingMarks: takePendingMarks()
     }
   })
 
@@ -770,18 +776,21 @@ export default function activate(orca: OrcaWorkerApi): void {
    * Agent navigation: validate everything (see pane-navigation.ts), then move the panes' persisted
    * state in one step under a new revision and tell the open panels.
    */
-  async function navigatePanes(input: unknown): Promise<PanesNavigateResult> {
+  async function navigatePanes(input: unknown, reveal = false): Promise<PanesNavigateResult> {
     const validated = await validateNavigation(input, {
       session: loadSession,
       hosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
       connect: (hostId) => getOrConnectTransport(hostId, false)
     })
     for (const profile of validated.profiles.values()) await markNavigatedHostConnected(profile)
+    const { left, right } = validated.targets
+    // In the tabs layout only one pane is visible: the user's own click brings the moved one up.
+    const show = reveal && !(left && right) ? (left ? 'left' : 'right') : undefined
     let revision = 0
     await updateSession((cur) => {
       const result = applyNavigation(cur, validated.targets)
       revision = result.revision
-      return result.session
+      return show ? { ...result.session, activeTab: show === 'left' ? 'local' : 'remote' } : result.session
     })
     if (validated.profiles.size) {
       refreshLegacyConnectionStatus()
@@ -789,8 +798,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       post('connection.updated', connectionStatus)
     }
     updateStatusBar(transferManager.getSnapshot())
-    const event = { revision, left: validated.targets.left, right: validated.targets.right }
-    post('panes.navigate', event)
+    const event = { revision, left, right }
+    post('panes.navigate', show ? { ...event, show } : event)
     return { ok: true, ...event }
   }
 
@@ -802,6 +811,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     const session = await loadSession()
     return { revision: session.navRevision ?? 0, left: reportPane(session, 'left'), right: reportPane(session, 'right') }
   }
+
+  // A panel that is closed misses the event; the one `agentLink.open` opens picks the marks up here.
+  let recentMarks: { at: number; left?: ResolvedPaneTarget; right?: ResolvedPaneTarget } | null = null
+  function takePendingMarks(): { left?: ResolvedPaneTarget; right?: ResolvedPaneTarget } | null {
+    const marks = recentMarks
+    recentMarks = null
+    return marks && Date.now() - marks.at < 15_000 ? { left: marks.left, right: marks.right } : null
+  }
+
+  async function showPanel(): Promise<boolean> {
+    const list = await runOrcaCliJson<unknown>(['plugin', 'list'])
+    const key = /"pluginKey":"([^"]+\.sftp-commander)"/.exec(JSON.stringify(list ?? {}))?.[1]
+    return key ? (await runOrcaCliJson(['plugin', 'open', key])) !== null : false
+  }
+
+  handle('agentLink.open', async ({ text }) => {
+    const request = parseAgentLink(text, await workspaceFollower.readCurrent())
+    const result = await navigatePanes(request, true)
+    recentMarks = { at: Date.now(), left: result.left, right: result.right }
+    const summary = [result.left, result.right]
+      .filter((p) => p !== undefined)
+      .map((p) => `${p.host === 'local' ? 'Local' : (cachedHosts.find((h) => h.id === p.host)?.name ?? p.host)}: ${p.path}${p.select?.length ? ` (${p.select.length} marked)` : ''}`)
+      .join(' · ')
+    return { summary, panel: await showPanel() }
+  })
 
   handle('panes.navigate', (input) => navigatePanes(input))
   handle('panes.get', () => reportPanes())

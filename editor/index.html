@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SFTP Commander</title>
+    <style>
+      body { margin: 0; padding: 32px; font: 14px/1.5 system-ui, sans-serif; color: var(--orca-foreground, inherit); }
+      #status { overflow-wrap: anywhere; }
+      #status[data-state='error'] { color: var(--orca-destructive, #c33); }
+      button { margin-top: 16px; padding: 6px 12px; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <div id="status" role="status" data-state="busy"></div>
+    <button id="again" type="button"></button>
+    <script type="module" src="./editor.js"></script>
+  </body>
+</html>
