@@ -6,6 +6,7 @@ export default {
   'link.busy': 'Abrindo no SFTP Commander …',
   'link.openPanel': 'Abra o painel do SFTP Commander para ver.',
   'link.alreadyShown': 'Esta pasta já foi aberta, então os painéis ficam como estão.',
+  'link.held': 'Esta aba tem uma nova pasta do agente. Abra-a com o botão.',
   'link.localHost': 'Este computador',
   'link.marked_one': '{count} item marcado',
   'link.marked_other': '{count} itens marcados',
@@ -17,5 +18,6 @@ export default {
   'link.error.noFolder': 'A pasta não existe em {host}: {path}',
   'link.error.notAFolder': 'Não é uma pasta em {host}: {path}',
   'link.error.denied': 'Sem acesso a esta pasta em {host}: {path}',
-  'link.error.missingEntries': 'Não encontrado em {path}: {names}'
+  'link.error.missingEntries': 'Não encontrado em {path}: {names}',
+  'link.error.superseded': 'Os painéis ficam como estão: um pedido posterior já os moveu.'
 } satisfies Record<keyof typeof en, string>

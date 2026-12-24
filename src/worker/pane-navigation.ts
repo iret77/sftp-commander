@@ -25,6 +25,7 @@ export type PaneNavigationErrorReason =
   | 'not_found'
   | 'not_a_directory'
   | 'access_denied'
+  | 'superseded'
 
 export class PaneNavigationError extends Error {
   /** Orca's host error code, so a panel's `plugin.request` gets it as `invalid_params`. */

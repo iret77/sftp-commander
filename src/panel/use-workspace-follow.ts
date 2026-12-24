@@ -46,6 +46,15 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   const depsRef = useRef(deps)
   depsRef.current = deps
   const jumpSeq = useRef(0)
+  /** The saved settings. Until they are here nothing may act on, or save, the defaults. */
+  const savedFlags = useRef<Promise<void> | null>(null)
+  savedFlags.current ??= orca.plugin
+    .request('workspace.follow.flags')
+    .then((raw) => {
+      followRef.current = sanitizeFollowFlags(raw)
+      setFollowState(followRef.current)
+    })
+    .catch(() => undefined)
 
   const targetRef = useRef<WorkspaceFollowTarget | null>(null)
   targetRef.current = target
@@ -70,6 +79,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   const jumpTo = useCallback(
     async (next: WorkspaceFollowTarget) => {
       const seq = ++jumpSeq.current
+      await savedFlags.current
       await runFollowJump(next, seq, {
         ...moveDeps(),
         follow: () => followRef.current,
@@ -94,15 +104,13 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
       .request('workspace.follow.current')
       .then((res) => {
         setTarget((prev) => prev ?? res.target)
-        const flags = sanitizeFollowFlags(res.follow)
-        followRef.current = flags
-        setFollowState(flags)
       })
       .catch(() => undefined)
     return () => sub.dispose()
   }, [jumpTo])
 
-  const setFollow = useCallback((paneId: PaneId, on: boolean) => {
+  const setFollow = useCallback(async (paneId: PaneId, on: boolean) => {
+    await savedFlags.current
     const next = { ...followRef.current, [paneId]: on }
     followRef.current = next
     setFollowState(next)

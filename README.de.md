@@ -85,7 +85,7 @@ npx skills add iret77/sftp-commander -g
 Die Anleitung ist eine einzige Datei, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md) (englisch); du kannst sie auch in die Anweisungen kopieren, die deine Agenten ohnehin lesen.
 
 - Der Link zeigt auf eine kleine `.sftpcmd`-Datei auf dem Host des Agenten, die Orca in einem Tab mit SFTP Commander öffnet. Orca lässt kein Plugin einen Tab schließen; deshalb verwenden Agenten pro Chat immer dieselbe Datei: Es bleibt bei einem Tab, und ältere Links in diesem Chat zeigen den neuesten Ordner.
-- Jeder Link öffnet seinen Ordner einmal von selbst. Kehrst du zum Tab zurück oder klickst denselben Link noch einmal an, bleiben die Fenster, wo sie sind; „In SFTP Commander zeigen“ im Tab öffnet den Ordner erneut.
+- Ein neuer Link öffnet seinen Ordner einmal, wenn du ihn anklickst oder seinen Tab auswählst. Danach, und wenn du nur zum Workspace zurückkehrst oder Orca mit dem offenen Tab startest, bleiben die Fenster, wo sie sind; „In SFTP Commander zeigen“ im Tab öffnet den Ordner.
 - `sftpcommander://`-Links ignoriert Orca im Chat, deshalb braucht es eine Datei.
 
 ## Entwicklung und Prüfung

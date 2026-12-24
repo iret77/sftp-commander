@@ -131,6 +131,9 @@ test('findFocusedWorkspace finds a paired-server workspace whose context id diff
   assert.equal(findFocusedWorkspace(ctx, [...ROWS, elsewhere])?.id, 'identity:wt2:runtime:env-1:inst-1')
   const twin = { ...elsewhere, projectId: 'repo-1' }
   assert.equal(findFocusedWorkspace(ctx, [...ROWS, twin]), null)
+  // The same folder in another project is another workspace; an Orca that names no project still finds it.
+  assert.equal(findFocusedWorkspace(ctx, [elsewhere]), null)
+  assert.equal(findFocusedWorkspace(ctx, [{ ...elsewhere, projectId: undefined }])?.hostId, 'ssh:ssh-1')
   // An id that is neither listed nor a worktree id finds nothing, even with a matching name.
   assert.equal(findFocusedWorkspace({ workspaceId: 'identity:other', branch: 'paired', displayName: 'Paired' }, ROWS), null)
   // A context branch given as a full ref still matches the row's short branch.
@@ -212,17 +215,16 @@ test('the worker moves panes only when the focused workspace changes, mapped to 
   }
 })
 
-test('workspace.follow.current reports the focused workspace and the persisted follow flags', async () => {
+test('workspace.follow.current reports the focused workspace, workspace.follow.flags the persisted flags', async () => {
   const worker = await mountFollowWorker(context('ws-dev').context)
   try {
     const first = await worker.request('workspace.follow.current')
     assert.equal(first.target?.kind, 'remote')
     assert.equal(first.target?.hostId, 'orca-ssh:ssh-1')
-    assert.deepEqual(first.follow, { left: true, right: true }, 'both panes follow by default')
+    assert.deepEqual(await worker.request('workspace.follow.flags'), { left: true, right: true }, 'both panes follow by default')
 
     await worker.request('session.save', { followWorkspace: { left: false, right: true } })
-    const second = await worker.request('workspace.follow.current')
-    assert.deepEqual(second.follow, { left: false, right: true })
+    assert.deepEqual(await worker.request('workspace.follow.flags'), { left: false, right: true })
     const stored = worker.host.data().storage['sftp.session.v1'] as { followWorkspace?: unknown }
     assert.deepEqual(stored.followWorkspace, { left: false, right: true })
 
@@ -252,7 +254,7 @@ test('the follow flags survive a restart of the worker', async () => {
   try {
     const res = await worker.request('workspace.follow.current')
     assert.equal(res.target, null)
-    assert.deepEqual(res.follow, { left: true, right: false })
+    assert.deepEqual(await worker.request('workspace.follow.flags'), { left: true, right: false })
   } finally {
     await worker.deactivate()
   }

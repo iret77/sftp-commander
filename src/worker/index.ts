@@ -18,6 +18,7 @@ import type {
   ConnectionStatus,
   HostProfile,
   HostSftpState,
+  PaneId,
   PanesNavigateResult,
   PersistedSessionState,
   PluginUserSettings,
@@ -41,13 +42,14 @@ import { findFocusedWorkspace, sanitizeFollowFlags } from '../shared/workspace-f
 import {
   applyNavigation,
   applyPaneSave,
+  PANE_IDS,
   reportPane,
   sanitizeEndpoint,
   sanitizePaneFields
 } from '../shared/pane-session.ts'
 import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
-import { validateNavigation } from './pane-navigation.ts'
-import { linkErrorText, linkHash, parseAgentLink, rememberLink } from './agent-link.ts'
+import { PaneNavigationError, validateNavigation } from './pane-navigation.ts'
+import { linkErrorText, linkHash, loadedWithoutClick, parseAgentLink, rememberLink } from './agent-link.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
@@ -681,9 +683,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handle('workspace.follow.current', async () => {
-    const [target, session] = await Promise.all([workspaceFollower.readCurrent(), loadSession()])
-    return { target, follow: sanitizeFollowFlags(session.followWorkspace) }
+    return { target: await workspaceFollower.readCurrent() }
   })
+  handle('workspace.follow.flags', async () => sanitizeFollowFlags((await loadSession()).followWorkspace))
 
   // Folder sync: compare, preview, apply through the queue, saved pairs (see folder-sync.ts)
   registerFolderSync({
@@ -773,16 +775,26 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /**
    * Agent navigation: validate everything (see pane-navigation.ts), then move the panes' persisted
-   * state in one step under a new revision and tell the open panels.
+   * state in one step under a new revision and tell the open panels. Checking a target can take long
+   * (a connect), so requests may finish out of order: a pane keeps the target asked for last.
    */
-  async function navigatePanes(input: unknown, reveal = false): Promise<PanesNavigateResult> {
+  let navigationsAsked = 0
+  const appliedNavigation: Record<PaneId, number> = { left: 0, right: 0 }
+  async function navigatePanes(input: unknown, reveal = false, signal?: AbortSignal): Promise<PanesNavigateResult> {
+    const asked = ++navigationsAsked
     const validated = await validateNavigation(input, {
       session: loadSession,
       hosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
       connect: (hostId) => getOrConnectTransport(hostId, false)
     })
     for (const profile of validated.profiles.values()) await markNavigatedHostConnected(profile)
+    signal?.throwIfAborted()
     const { left, right } = validated.targets
+    const moved = PANE_IDS.filter((pane) => validated.targets[pane])
+    if (moved.some((pane) => appliedNavigation[pane] > asked)) {
+      throw new PaneNavigationError('superseded', 'a later request moved the pane meanwhile')
+    }
+    for (const pane of moved) appliedNavigation[pane] = asked
     // In the tabs layout only one pane is visible: the user's own click brings the moved one up.
     const show = reveal && !(left && right) ? (left ? 'left' : 'right') : undefined
     let revision = 0
@@ -825,7 +837,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return key ? (await runOrcaCliJson(['plugin', 'open', key])) !== null : false
   }
 
-  handle('agentLink.open', async ({ text, auto, locale }) => {
+  const workerStartedAt = Date.now()
+  handle('agentLink.open', async ({ text, auto, locale }, context) => {
     if (locale) {
       localeFromPanel = true
       setLocale(locale)
@@ -836,7 +849,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (auto && Array.isArray(remembered) && remembered.includes(hash)) {
         return { status: 'alreadyShown' as const, lines: [], panel: false }
       }
-      const result = await navigatePanes(parseAgentLink(text, await workspaceFollower.readCurrent()), true)
+      if (auto && loadedWithoutClick(Date.now(), workerStartedAt, workspaceFollower.focusChangedAt)) {
+        return { status: 'held' as const, lines: [], panel: false }
+      }
+      const result = await navigatePanes(parseAgentLink(text, await workspaceFollower.readCurrent()), true, context?.signal)
       recentMarks = { at: Date.now(), left: result.left, right: result.right }
       await orca.storage.set(STORAGE_LINKS_KEY, rememberLink(remembered, hash)).catch(() => undefined)
       const lines = [result.left, result.right]

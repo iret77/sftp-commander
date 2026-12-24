@@ -30,6 +30,8 @@ const RETRY_DELAYS_MS = [1000, 3000, 8000]
  * replays the current context to a new subscriber; neither moves a pane.
  */
 export class WorkspaceFollower {
+  /** When the focused workspace last changed; 0 before the first change. */
+  focusChangedAt = 0
   private lastKey: string | null | undefined = undefined
   private current: WorkspaceFollowTarget | null = null
   private seq = 0
@@ -50,6 +52,7 @@ export class WorkspaceFollower {
     // while its place is still unknown: Orca may not have listed it yet.
     if (!baseline && key === this.lastKey && this.current?.kind !== 'unknown') return
     const sameWorkspace = !baseline && key === this.lastKey
+    if (!baseline && !sameWorkspace) this.focusChangedAt = Date.now()
     this.lastKey = key
     const seq = ++this.seq
     const run = (async () => {

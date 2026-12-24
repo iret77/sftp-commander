@@ -48,6 +48,7 @@ async function show(text: string, auto: boolean): Promise<void> {
   try {
     const result = await orca.plugin.request('agentLink.open', { text, auto, locale }, { timeoutMs: 60_000 })
     if (result.status === 'alreadyShown') setStatus('ok', [t('link.alreadyShown')])
+    else if (result.status === 'held') setStatus('ok', [t('link.held')])
     else setStatus('ok', result.panel ? result.lines : [...result.lines, t('link.openPanel')])
   } catch (err) {
     setStatus('error', [err instanceof Error ? err.message : String(err)])
@@ -58,7 +59,7 @@ async function show(text: string, auto: boolean): Promise<void> {
   if (waiting !== null) {
     const next = waiting
     waiting = null
-    if (next !== text) void show(next, false)
+    if (next !== text) void show(next, true)
   }
 }
 
@@ -66,9 +67,8 @@ orca.document?.onDidChange((doc) => {
   const text = doc.content.kind === 'text' ? doc.content.text : ''
   // Orca may send the same document again; only a new text is a new request.
   if (text === current) return
-  const justLoaded = current === null
   current = text
-  void show(text, justLoaded)
+  void show(text, true)
 })
 showButton.addEventListener('click', () => {
   if (current !== null) void show(current, false)

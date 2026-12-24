@@ -6,6 +6,7 @@ export default {
   'link.busy': 'Wird in SFTP Commander geöffnet …',
   'link.openPanel': 'Öffne das Panel von SFTP Commander, um es zu sehen.',
   'link.alreadyShown': 'Dieser Ordner wurde schon geöffnet, deshalb bleiben die Bereiche, wie sie sind.',
+  'link.held': 'In diesem Tab wartet ein neuer Ordner vom Agenten. Öffne ihn mit dem Button.',
   'link.localHost': 'Dieser Computer',
   'link.marked_one': '{count} Eintrag markiert',
   'link.marked_other': '{count} Einträge markiert',
@@ -17,5 +18,6 @@ export default {
   'link.error.noFolder': 'Ordner nicht gefunden auf {host}: {path}',
   'link.error.notAFolder': 'Kein Ordner auf {host}: {path}',
   'link.error.denied': 'Kein Zugriff auf diesen Ordner auf {host}: {path}',
-  'link.error.missingEntries': 'Nicht gefunden in {path}: {names}'
+  'link.error.missingEntries': 'Nicht gefunden in {path}: {names}',
+  'link.error.superseded': 'Die Bereiche bleiben, wie sie sind: Eine spätere Anfrage hat sie schon bewegt.'
 } satisfies Record<keyof typeof en, string>

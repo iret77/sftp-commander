@@ -1,12 +1,25 @@
 import './helpers/isolated-home.ts'
+import { connect, createServer, type AddressInfo } from 'node:net'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
 import type { WorkspaceFollowTarget } from '../src/shared/workspace-follow.ts'
-import { parseAgentLink, rememberLink } from '../src/worker/agent-link.ts'
-import { newWorker } from './helpers/worker.ts'
+import { loadedWithoutClick, parseAgentLink, rememberLink } from '../src/worker/agent-link.ts'
+import { startExecSshServer } from './helpers/exec-ssh-server.ts'
+import { newWorker, type Worker } from './helpers/worker.ts'
+
+/** A worker that started long ago: right after a start, a loaded view does not count as a click. */
+async function runningWorker(): Promise<Worker> {
+  const now = Date.now
+  Date.now = () => now() - 60_000
+  try {
+    return await newWorker()
+  } finally {
+    Date.now = now
+  }
+}
 
 const on = (kind: WorkspaceFollowTarget['kind'], hostId: string | null): WorkspaceFollowTarget =>
   ({ key: 'k', name: 'w', kind, path: '/w', hostId, hostName: null, orcaHostId: null })
@@ -34,7 +47,7 @@ test('a file that is not a link of this version is refused', () => {
 
 test('opening a link moves and brings up its pane, marks the files, and moves nothing when one is missing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sftp-commander-link-'))
-  const worker = await newWorker()
+  const worker = await runningWorker()
   try {
     await writeFile(join(root, 'a.log'), '')
     const text = (select: string[]) => link({ right: { host: 'local', path: root, select } })
@@ -60,7 +73,7 @@ test('opening a link moves and brings up its pane, marks the files, and moves no
 
 test('a link opens by itself once; after that its button, or a link with a new id, opens the same folder', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sftp-commander-link-'))
-  const worker = await newWorker()
+  const worker = await runningWorker()
   try {
     const link1 = (id: string) => link({ id, left: { host: 'local', path: root } })
     const text = link1('1')
@@ -86,4 +99,69 @@ test('the remembered links stay bounded and unreadable storage starts afresh', (
   assert.equal(known.at(-1), 'h209')
   assert.deepEqual(rememberLink(['a', 'b'], 'a'), ['b', 'a'])
   assert.deepEqual(rememberLink('broken', 'a'), ['a'])
+})
+
+test('a new text waits for the button when Orca just started or the user returned to the workspace', async () => {
+  assert.equal(loadedWithoutClick(100_000, 95_000, 0), true)
+  assert.equal(loadedWithoutClick(100_000, 0, 98_000), true)
+  assert.equal(loadedWithoutClick(100_000, 0, 90_000), false)
+
+  const root = await mkdtemp(join(tmpdir(), 'sftp-commander-link-'))
+  const worker = await runningWorker()
+  try {
+    const context = (id: string) => ({ context: { workspaceId: id, branch: 'main', displayName: id, terminals: [] } })
+    await worker.emit('workspace.changed', context('a'))
+    await worker.emit('workspace.changed', context('b'))
+    const text = link({ id: '1', left: { host: 'local', path: root } })
+    const open = (auto: boolean) => worker.request('agentLink.open', { text, auto, locale: 'en' })
+    assert.equal((await open(true)).status, 'held')
+    assert.equal((await worker.request('panes.get')).revision, 0)
+    assert.equal((await open(false)).status, 'shown')
+  } finally {
+    await worker.deactivate()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a link that connects slowly does not undo a newer one', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-commander-link-'))
+  const srv = await startExecSshServer({ setsid: true })
+  let reached: () => void = () => undefined
+  const connecting = new Promise<void>((resolve) => (reached = resolve))
+  let release: () => void = () => undefined
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const slow = createServer((client) => {
+    client.on('error', () => undefined)
+    reached()
+    void released.then(() => {
+      const upstream = connect(srv.port, '127.0.0.1')
+      upstream.on('error', () => client.destroy())
+      client.on('close', () => upstream.destroy())
+      client.pipe(upstream).pipe(client)
+    })
+  })
+  await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve))
+  const worker = await runningWorker()
+  try {
+    const { host } = await worker.request('hosts.save', {
+      name: 'Slow', hostname: '127.0.0.1', port: (slow.address() as AddressInfo).port,
+      username: 'tester', authMethod: 'password', password: srv.password
+    })
+    const open = (hostId: string, id: string) =>
+      worker.request('agentLink.open', { text: link({ id, right: { host: hostId, path: root } }), auto: true, locale: 'en' })
+    const older = open(host.id, 'older').then(() => 'moved', (err: Error) => err.message)
+    await connecting
+    assert.equal((await open('local', 'newer')).status, 'shown')
+    release()
+    assert.match(await older, /a later request moved them/)
+    const panes = await worker.request('panes.get')
+    assert.equal(panes.revision, 1)
+    assert.equal(panes.right.host, 'local')
+  } finally {
+    release()
+    await worker.deactivate()
+    slow.close()
+    await srv.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })

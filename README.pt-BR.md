@@ -85,7 +85,7 @@ npx skills add iret77/sftp-commander -g
 O guia é um único arquivo, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md) (em inglês); você também pode colá-lo nas instruções que seus agentes já leem.
 
 - O link aponta para um pequeno arquivo `.sftpcmd` no host do agente, que o Orca abre em uma aba com o SFTP Commander. O Orca não permite que um plugin feche abas, então os agentes reutilizam um arquivo por chat: há uma só aba, e links mais antigos desse chat mostram a pasta mais recente.
-- Cada link abre sua pasta sozinho uma vez. Se você voltar à aba ou clicar de novo no mesmo link, os painéis ficam onde estão; «Mostrar no SFTP Commander» na aba abre a pasta de novo.
+- Um link novo abre sua pasta uma vez, quando você clica nele ou seleciona sua aba. Depois disso, e quando você só volta ao workspace ou inicia o Orca com a aba aberta, os painéis ficam onde estão; «Mostrar no SFTP Commander» na aba abre a pasta.
 - O Orca ignora links `sftpcommander://` no chat; por isso é preciso um arquivo.
 
 ## Desenvolvimento e Validação

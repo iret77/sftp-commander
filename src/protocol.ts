@@ -84,10 +84,10 @@ declare module 'orca' {
     }
     /** The text of an opened `.sftpcmd` file (see agent-link.ts); also shows the panel. */
     'agentLink.open': {
-      /** `auto`: the view just loaded, which may not be a click (see `rememberLink`); `locale`: Orca's UI language. */
+      /** `auto`: not asked for with the view's button, so maybe not a click (see agent-link.ts); `locale`: Orca's UI language. */
       input: { text: string; auto: boolean; locale: string | null }
-      /** `alreadyShown`: nothing moved, this text was shown before. `lines`: what each pane shows. */
-      output: { status: 'shown' | 'alreadyShown'; lines: string[]; panel: boolean }
+      /** `alreadyShown`: nothing moved, this text was shown before; `held`: nothing moved, the view loaded because the user returned to its workspace. `lines`: what each pane shows. */
+      output: { status: 'shown' | 'alreadyShown' | 'held'; lines: string[]; panel: boolean }
     }
     /** The panes as persisted: endpoint, folder and the revision that last moved each. */
     'panes.get': {
@@ -416,9 +416,11 @@ declare module 'orca' {
     }
 
     // Follow workspace
-    /** The focused Orca workspace and which panes follow it; `workspace.follow` reports changes. */
+    /** Which panes follow the focused workspace; answers at once, without asking Orca. */
+    'workspace.follow.flags': { output: FollowWorkspaceFlags }
+    /** The focused Orca workspace; `workspace.follow` reports changes. */
     'workspace.follow.current': {
-      output: { target: WorkspaceFollowTarget | null; follow: FollowWorkspaceFlags }
+      output: { target: WorkspaceFollowTarget | null }
     }
   }
 

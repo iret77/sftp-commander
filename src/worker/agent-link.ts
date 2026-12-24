@@ -58,6 +58,15 @@ export function rememberLink(raw: unknown, hash: string): string[] {
   return [...known, hash].slice(-REMEMBERED_LINKS)
 }
 
+/**
+ * Whether a view loaded because Orca started or the user returned to its workspace, rather than by a
+ * click: Orca then loads the views of the open tabs again, and an agent may have rewritten the file
+ * meanwhile. Such a text waits for the view's button.
+ */
+export function loadedWithoutClick(now: number, workerStartedAt: number, focusChangedAt: number): boolean {
+  return now - workerStartedAt < 10_000 || now - focusChangedAt < 5_000
+}
+
 /** Why a link was refused, in the user's language. Mistakes in the file itself keep the detail for its author. */
 export function linkErrorText(err: unknown): string {
   if (!(err instanceof PaneNavigationError)) return err instanceof Error ? err.message : String(err)
@@ -73,6 +82,8 @@ export function linkErrorText(err: unknown): string {
       return names ? t('link.error.missingEntries', { path, names: names.join(', ') }) : t('link.error.noFolder', { host, path })
     case 'not_a_directory':
       return t('link.error.notAFolder', { host, path })
+    case 'superseded':
+      return t('link.error.superseded')
     case 'access_denied':
       return t('link.error.denied', { host, path })
     default:

@@ -69,10 +69,10 @@ const shortBranch = (branch: string | null | undefined): string => (branch ?? ''
 /**
  * The `workspace.list` row of the focused workspace:
  * 1. the row with the context's id;
- * 2. for a plain worktree id (`<projectId>::<path>`), the row with that folder. Orca names a
- *    workspace on a paired Orca server this way in the context, while `workspace.list` gives the same
- *    workspace an `identity:…` id. Several rows with the folder (on different hosts): the one of
- *    that project, else none;
+ * 2. for a plain worktree id (`<projectId>::<path>`), the only row with that folder and project. Orca
+ *    names a workspace on a paired Orca server this way in the context, while `workspace.list` gives
+ *    the same workspace an `identity:…` id. The same folder in another project is another workspace,
+ *    often on another host. Older Orca builds name no project: then the folder must be unique;
  * 3. without an id, the only row with the same name (and branch, when both name one).
  */
 export function findFocusedWorkspace(
@@ -86,9 +86,9 @@ export function findFocusedWorkspace(
     const parsed = parseWorktreeId(context.workspaceId)
     if (!parsed) return null
     const byPath = rows.filter((row) => row.path === parsed.path)
-    if (byPath.length === 1) return byPath[0]
     const byProject = byPath.filter((row) => row.projectId === parsed.projectId)
-    return byProject.length === 1 ? byProject[0] : null
+    if (byProject.length) return byProject.length === 1 ? byProject[0] : null
+    return byPath.length === 1 && !byPath[0].projectId ? byPath[0] : null
   }
   const branch = shortBranch(context.branch)
   const byName = rows.filter(

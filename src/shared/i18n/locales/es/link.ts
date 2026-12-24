@@ -6,6 +6,7 @@ export default {
   'link.busy': 'Abriendo en SFTP Commander …',
   'link.openPanel': 'Abre el panel de SFTP Commander para verlo.',
   'link.alreadyShown': 'Esta carpeta ya se abrió, así que los paneles se quedan como están.',
+  'link.held': 'Esta pestaña tiene una nueva carpeta del agente. Ábrela con el botón.',
   'link.localHost': 'Este equipo',
   'link.marked_one': '{count} elemento marcado',
   'link.marked_other': '{count} elementos marcados',
@@ -17,5 +18,6 @@ export default {
   'link.error.noFolder': 'No existe la carpeta en {host}: {path}',
   'link.error.notAFolder': 'No es una carpeta en {host}: {path}',
   'link.error.denied': 'Sin acceso a esta carpeta en {host}: {path}',
-  'link.error.missingEntries': 'No se encontró en {path}: {names}'
+  'link.error.missingEntries': 'No se encontró en {path}: {names}',
+  'link.error.superseded': 'Los paneles se quedan como están: una solicitud posterior ya los movió.'
 } satisfies Record<keyof typeof en, string>
