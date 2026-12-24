@@ -57,6 +57,7 @@ import { TransferStrip } from './components/TransferStrip.tsx'
 import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
 import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
+import { AgentLinkHint, AgentLinkSetupDialog } from './components/AgentLinkSetup.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, WorkspaceButton, workspaceForPane } from './components/WorkspaceFollow.tsx'
 import {
   beginPaneNavigation,
@@ -208,6 +209,8 @@ function App() {
   const [transfers, setTransfers] = useState<TransferSnapshot>(EMPTY_TRANSFERS)
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([])
   const [localHome, setLocalHome] = useState('')
+  /** The guide for agents was set up in this session. */
+  const [guideInstalled, setGuideInstalled] = useState(false)
 
   // Dual symmetric panes — defaults to Local (left) × Remote (right)
   const [leftPane, setLeftPane] = useState<PaneState>({
@@ -2473,6 +2476,7 @@ function App() {
           onAssignToPane={selectPaneEndpoint}
           onEditHost={(profile) => setModal({ kind: 'host', initial: profile })}
           onRefreshHosts={refreshHostsList}
+          onSetUpAgentLinks={() => setModal({ kind: 'agentGuide' })}
         />
       )}
 
@@ -2643,6 +2647,15 @@ function App() {
               }
             })
           }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.kind === 'agentGuide' && (
+        <AgentLinkSetupDialog
+          hosts={displayHosts.filter((h) => hostStates[h.id]?.state === 'connected')}
+          run={(action, hostId) => requestWorker(`agentGuide.${action}`, { hostId })}
+          onInstalled={() => setGuideInstalled(true)}
           onClose={() => setModal(null)}
         />
       )}
@@ -2820,6 +2833,11 @@ function App() {
         right={rightSyncFolder}
         hostName={(hostId) => hosts.find((h) => h.id === hostId)?.name || hostId}
         notify={notify}
+      />
+      <AgentLinkHint
+        show={connectedHostCount > 0 && !connectionsOpen}
+        installed={guideInstalled}
+        onSetUp={() => setModal({ kind: 'agentGuide' })}
       />
       <FollowStatusLine target={workspaceFollow.target} follow={workspaceFollow.follow} />
 

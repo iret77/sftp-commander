@@ -50,6 +50,8 @@ import {
 import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
 import { PaneNavigationError, validateNavigation } from './pane-navigation.ts'
 import { linkErrorText, linkHash, parseAgentLink, rememberLink } from './agent-link.ts'
+import { AgentGuide, type GuideFs, localGuideFs, remoteGuideFs } from './agent-guide.ts'
+import guideText from '../../skills/sftp-commander-link/SKILL.md'
 import { LinkViews } from './link-views.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
@@ -84,6 +86,8 @@ const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
 const STORAGE_BOOKMARKS_KEY = 'sftp.bookmarks.v1'
 const STORAGE_SESSION_KEY = 'sftp.session.v1'
 const STORAGE_LINKS_KEY = 'sftp.agentLinks.v1'
+/** Where the user set the guide for agents up: host id (or `local`) to the hash of the text written there. */
+const STORAGE_GUIDE_KEY = 'sftp.agentGuide.v1'
 const STORAGE_LOCALE_KEY = 'sftp.locale.v1'
 const SECRET_PREFIX = 'host-secret:'
 const FOCUS_SETTLE_MS = 600
@@ -515,6 +519,37 @@ export default function activate(orca: OrcaWorkerApi): void {
       .catch(() => undefined)
   }
 
+  const agentGuide = new AgentGuide(guideText)
+  let guideRecordWrite: Promise<unknown> = Promise.resolve()
+
+  async function loadGuideRecord(): Promise<Record<string, string>> {
+    const stored = await orca.storage.get(STORAGE_GUIDE_KEY)
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, string>) : {}
+  }
+
+  /** Remembers the text written to a host, or with null that the guide was removed there. */
+  function recordGuide(id: string, hash: string | null): Promise<void> {
+    const write = guideRecordWrite.then(async () => {
+      const { [id]: _previous, ...others } = await loadGuideRecord()
+      await orca.storage.set(STORAGE_GUIDE_KEY, hash ? { ...others, [id]: hash } : others)
+    })
+    guideRecordWrite = write.catch(() => undefined)
+    return write
+  }
+
+  /** After a plugin update: brings the guide up to date, only where the user had set it up. */
+  async function updateGuide(id: string, fs: GuideFs): Promise<void> {
+    try {
+      const written = (await loadGuideRecord())[id]
+      if (!written || written === agentGuide.hash) return
+      await agentGuide.update(fs)
+      await recordGuide(id, agentGuide.hash)
+    } catch (err) {
+      orca.log(`Agent guide not updated: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  void updateGuide('local', localGuideFs)
+
   /** Connects in flight per host; concurrent callers share one instead of each opening a session. */
   const pendingConnects = new Map<string, Promise<RemoteTransport>>()
 
@@ -552,6 +587,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const previous = transports.get(hostId)
       if (previous && previous !== transport) previous.destroy()
       transports.set(hostId, transport)
+      void updateGuide(hostId, remoteGuideFs(transport))
       return transport
     })()
     pendingConnects.set(hostId, attempt)
@@ -1105,6 +1141,28 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (path && isMissingPathError(err)) throw new Error(t('worker.error.folderMissing', { path }))
       throw err
     }
+  })
+
+  const guideFsOf = async (hostId: string | null): Promise<GuideFs> =>
+    hostId === null ? localGuideFs : remoteGuideFs(await resolveActiveTransport(hostId))
+
+  handle('agentGuide.status', async ({ hostId }) => {
+    if (hostId !== null && !transports.get(hostId)?.isAlive) {
+      return { state: 'unknown' as const, removable: false, kept: [] }
+    }
+    return agentGuide.status(await guideFsOf(hostId))
+  })
+
+  handle('agentGuide.install', async ({ hostId }) => {
+    const status = await agentGuide.install(await guideFsOf(hostId))
+    if (status.removable) await recordGuide(hostId ?? 'local', agentGuide.hash)
+    return status
+  })
+
+  handle('agentGuide.remove', async ({ hostId }) => {
+    const fs = await guideFsOf(hostId)
+    await recordGuide(hostId ?? 'local', null)
+    return agentGuide.remove(fs)
   })
 
   handle('fs.mkdir', async ({ side, parentPath, name, hostId }) => {

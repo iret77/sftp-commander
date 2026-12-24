@@ -1,4 +1,5 @@
 import type {
+  AgentGuideStatus,
   ArchiveFormat,
   ArchiveJobState,
   BookmarkEntry,
@@ -95,6 +96,13 @@ declare module 'orca' {
     }
     /** An open view of a `.sftpcmd` file is still there (see link-views.ts). */
     'agentLink.alive': { input: { view: string }; output: { ok: boolean } }
+    /**
+     * The guide for agents on this computer (`hostId: null`) or a host. `status` opens no connection;
+     * `install` and `remove` run only on the user's click.
+     */
+    'agentGuide.status': { input: { hostId: string | null }; output: AgentGuideStatus }
+    'agentGuide.install': { input: { hostId: string | null }; output: AgentGuideStatus }
+    'agentGuide.remove': { input: { hostId: string | null }; output: AgentGuideStatus }
     /** The panes as persisted: endpoint, folder and the revision that last moved each. */
     'panes.get': {
       output: { revision: number; left: PaneStateReport; right: PaneStateReport }

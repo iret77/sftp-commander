@@ -19,6 +19,7 @@ const workerOptions = {
   format: 'esm',
   minify: true,
   sourcemap: false,
+  loader: { '.md': 'text' },
   external: ['cpu-features', './crypto/build/Release/sshcrypto.node'],
   banner: {
     js: [

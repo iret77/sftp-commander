@@ -381,3 +381,16 @@ export interface WorkspaceHint {
   hostId: string | null
   workspaceName: string | null
 }
+
+/** The guide that teaches agents the chat links, on one computer (see agent-guide.ts). */
+export interface AgentGuideStatus {
+  /**
+   * `incomplete`: some agents lack it or have the text of another version; `kept`: every place holds
+   * a file that is not this plugin's; `unknown`: not looked up, as no file connection is open.
+   */
+  state: 'missing' | 'incomplete' | 'installed' | 'kept' | 'unknown'
+  /** There are unchanged copies of this plugin to remove. */
+  removable: boolean
+  /** Files in the guide's place that are changed or not this plugin's; they are never touched. */
+  kept: string[]
+}
