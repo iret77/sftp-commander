@@ -338,6 +338,7 @@ test('agent handoff, last lines: agent.launch in the chosen workspace with the t
     const info = await worker.request('agent.handoffInfo', { side: 'local', path })
     assert.equal(info.focusedWorkspaceId, 'ws-1')
     assert.equal(info.defaultAgent, 'claude')
+    assert.deepEqual(info.workspaces[0].host, { id: null, name: null })
     assert.equal(info.promptLimit, 4096)
     assert.ok(info.agents.some((a) => a.id === 'codex'))
     const { jobId } = await worker.request('agent.handoffStart', {
@@ -778,6 +779,7 @@ test('agent handoff, paired-server workspace: listed once, and a local copy for 
       info.workspaces.map((w) => ({ id: w.id, focused: w.focused, local: w.local })),
       [{ id: 'repo-1::/srv/ws', focused: true, local: false }]
     )
+    assert.equal(info.workspaces[0].host, null, 'a host without a profile is not taken for this computer')
     const { jobId } = await worker.request('agent.handoffStart', {
       side: 'local',
       path,

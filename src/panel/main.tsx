@@ -57,7 +57,7 @@ import { TransferStrip } from './components/TransferStrip.tsx'
 import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
 import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
-import { AgentLinkHint, AgentLinkSetupDialog } from './components/AgentLinkSetup.tsx'
+import { AgentLinkHint, AgentLinkSetupDialog, type GuideAction } from './components/AgentLinkSetup.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, WorkspaceButton, workspaceForPane } from './components/WorkspaceFollow.tsx'
 import {
   beginPaneNavigation,
@@ -193,6 +193,8 @@ function transferEndpoints(plan: TransferPlan) {
     targetHostId
   }
 }
+
+const runAgentGuide: GuideAction = (action, hostId) => requestWorker(`agentGuide.${action}`, { hostId })
 
 function App() {
   const [layout, setLayout] = useState<LayoutMode>('split')
@@ -2476,7 +2478,6 @@ function App() {
           onAssignToPane={selectPaneEndpoint}
           onEditHost={(profile) => setModal({ kind: 'host', initial: profile })}
           onRefreshHosts={refreshHostsList}
-          onSetUpAgentLinks={() => setModal({ kind: 'agentGuide' })}
         />
       )}
 
@@ -2570,6 +2571,7 @@ function App() {
           onToggleLayout={toggleLayout}
           onRefreshHosts={refreshHostsList}
           onNewHost={() => setModal({ kind: 'host' })}
+          onAgentLinks={() => setModal({ kind: 'agentGuide' })}
           onOpenFullTransfers={() => {
             if (effectiveLayout === 'split') setDrawerOpen(true)
             else selectTab('transfers')
@@ -2581,7 +2583,13 @@ function App() {
       {/* Right-click Context Menu */}
       {contextMenu && <ContextMenu menu={contextMenu} callbacks={contextCallbacks} />}
       {handoffTarget && (
-        <AgentHandoffDialog target={handoffTarget} onClose={() => setHandoffTarget(null)} notify={notify} />
+        <AgentHandoffDialog
+          target={handoffTarget}
+          onClose={() => setHandoffTarget(null)}
+          notify={notify}
+          runGuide={runAgentGuide}
+          onGuideInstalled={() => setGuideInstalled(true)}
+        />
       )}
 
       {/* Modals */}
@@ -2654,7 +2662,7 @@ function App() {
       {modal?.kind === 'agentGuide' && (
         <AgentLinkSetupDialog
           hosts={displayHosts.filter((h) => hostStates[h.id]?.state === 'connected')}
-          run={(action, hostId) => requestWorker(`agentGuide.${action}`, { hostId })}
+          run={runAgentGuide}
           onInstalled={() => setGuideInstalled(true)}
           onClose={() => setModal(null)}
         />

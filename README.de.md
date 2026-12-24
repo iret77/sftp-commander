@@ -78,7 +78,7 @@ Ein Agent auf jedem Host, auf dem Orca chatten kann, auch auf einem gekoppelten 
 
 Agenten müssen das Format kennen. Jeder Rechner oder Server, auf dem deine Agenten laufen, braucht deshalb einmal die Anleitung:
 
-- **In SFTP Commander:** Wähle „Einrichten“ im Hinweis unten im Panel oder „Einrichten oder entfernen“ am Ende der Hostliste. Dort wählst du diesen Rechner oder einen verbundenen Host; ein Terminal ist nicht nötig. Die Anleitung kommt nach `~/.agents/skills` und in die Skill-Ordner der Agenten, die einen eigenen verwenden, etwa Claude Code. Eine Datei, die du dort geändert hast, wird nie überschrieben oder entfernt; unveränderte bleiben nach einem Plugin-Update aktuell.
+- **In SFTP Commander:** Öffne die SFTP-Zentrale (⚡ oben im Panel), wähle „Agenten-Links“ und schalte sie für diesen Rechner oder einen verbundenen Host ein; ein Terminal ist nicht nötig. Wenn du eine Datei an einen Agenten übergibst, bietet der Dialog sie für dessen Host an. Die Anleitung kommt nach `~/.agents/skills` und in die Skill-Ordner der Agenten, die einen eigenen verwenden, etwa Claude Code. Eine Datei, die du dort geändert hast, wird nie überschrieben oder entfernt; unveränderte bleiben nach einem Plugin-Update aktuell.
 - **Im Terminal** auf dem jeweiligen Host:
 
 ```bash

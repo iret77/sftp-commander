@@ -78,7 +78,7 @@ An agent on any host Orca can chat on, including a paired Orca server, can give 
 
 Agents need to know the format, so each computer or server your agents run on needs the guide once:
 
-- **In SFTP Commander:** choose "Set up" in the notice at the bottom of the panel, or "Set up or remove" at the end of the host list. Pick this computer or a connected host; no terminal is needed. The guide goes into `~/.agents/skills` and into the skill folders of agents that use their own, such as Claude Code. A file you changed there is never overwritten or removed, and unchanged ones are kept up to date after a plugin update.
+- **In SFTP Commander:** open the SFTP hub (⚡ at the top of the panel), choose "Agent links" and turn them on for this computer or a connected host; no terminal is needed. When you hand a file to an agent, the dialog offers it for that agent's host. The guide goes into `~/.agents/skills` and into the skill folders of agents that use their own, such as Claude Code. A file you changed there is never overwritten or removed, and unchanged ones are kept up to date after a plugin update.
 - **In a terminal** on that host:
 
 ```bash

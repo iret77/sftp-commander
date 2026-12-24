@@ -537,6 +537,12 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     const focusedId = ctx?.workspaceId ?? null
     const workspaces: HandoffWorkspaceOption[] = []
     const rows = await listWorkspaces(orca)
+    const hosts = await deps.getHosts(false).catch(() => [] as HostProfile[])
+    const hostOf = (row: OrcaWorkspaceRow | null): HandoffWorkspaceOption['host'] => {
+      const mapped = row && mapOrcaHostId(row.hostId, hosts)
+      if (!mapped) return null
+      return mapped.kind === 'remote' ? { id: mapped.host.id, name: mapped.host.name } : { id: null, name: null }
+    }
     const focusedRow = focusedId
       ? (await locateWorkspace(deps, rows, { id: focusedId, name: ctx?.displayName, branch: ctx?.branch })).row
       : null
@@ -546,12 +552,13 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
         id: focusedId,
         name: ctx?.displayName || row?.name || focusedId,
         focused: true,
-        local: row ? isLocalHostId(row.hostId) : true
+        local: row ? isLocalHostId(row.hostId) : true,
+        host: hostOf(row)
       })
     }
     for (const row of rows ?? []) {
       if (row.id === focusedId || row === focusedRow) continue
-      workspaces.push({ id: row.id, name: row.name, focused: false, local: isLocalHostId(row.hostId) })
+      workspaces.push({ id: row.id, name: row.name, focused: false, local: isLocalHostId(row.hostId), host: hostOf(row) })
     }
 
     let running: string | null = null

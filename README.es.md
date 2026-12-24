@@ -78,7 +78,7 @@ Un agente en cualquier host donde Orca pueda chatear, incluido un servidor Orca 
 
 Los agentes deben conocer el formato, así que cada equipo o servidor donde se ejecuten necesita la guía una vez:
 
-- **En SFTP Commander:** elige «Configurar» en el aviso de la parte inferior del panel, o «Configurar o quitar» al final de la lista de hosts. Allí eliges este equipo o un host conectado; no hace falta terminal. La guía se guarda en `~/.agents/skills` y en las carpetas de skills de los agentes que usan una propia, como Claude Code. Un archivo que hayas modificado allí nunca se sobrescribe ni se quita; los que no has tocado se mantienen al día tras actualizar el plugin.
+- **En SFTP Commander:** abre el centro SFTP (⚡ en la parte superior del panel), elige «Enlaces de agentes» y actívalos para este equipo o un host conectado; no hace falta terminal. Cuando entregas un archivo a un agente, el diálogo los ofrece para el host de ese agente. La guía se guarda en `~/.agents/skills` y en las carpetas de skills de los agentes que usan una propia, como Claude Code. Un archivo que hayas modificado allí nunca se sobrescribe ni se quita; los que no has tocado se mantienen al día tras actualizar el plugin.
 - **En un terminal** de ese host:
 
 ```bash

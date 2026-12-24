@@ -30,6 +30,7 @@ export interface QuickHubPopoverProps {
   onToggleLayout: () => void
   onRefreshHosts: () => void
   onNewHost: () => void
+  onAgentLinks: () => void
   onOpenFullTransfers: () => void
   onTransferAction: (
     action: 'pause' | 'resume' | 'cancel' | 'pauseAll' | 'resumeAll' | 'clearCompleted',
@@ -295,6 +296,17 @@ export function QuickHubPopover(props: QuickHubPopoverProps) {
             >
               <Icon name="plus" size={13} />
               <span>{t('panes.common.newConnection')}</span>
+            </button>
+            <button
+              class="hub-action-item hub-action-wide"
+              title={t('link.setup.hint')}
+              onClick={() => {
+                props.onClose()
+                props.onAgentLinks()
+              }}
+            >
+              <Icon name="zap" size={13} />
+              <span>{t('link.setup.title')}</span>
             </button>
           </div>
         </div>
