@@ -36,7 +36,7 @@ export interface WorkspaceFollowDeps {
 /**
  * Follow workspace: when Orca's focused workspace changes, the left pane shows a local workspace's
  * folder and the right pane a remote workspace's host and folder, each only while its "Follow
- * workspace" checkbox is on. Only a change of the focused workspace moves a pane (the worker decides);
+ * workspace" setting is on. Only a change of the focused workspace moves a pane (the worker decides);
  * the jump itself is `runFollowJump`.
  */
 export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {

@@ -1354,20 +1354,66 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.follow-toggle {
+.workspace-split {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
   flex-shrink: 0;
-  color: var(--muted-fg);
-  font-size: 11px;
-  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.workspace-split .icon-btn {
+  height: 24px;
+  border: 0;
+}
+.workspace-split-arrow.icon-btn {
+  width: 16px;
+}
+.workspace-split.on {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+}
+.workspace-split.on .icon-btn {
+  color: var(--primary);
+}
+.workspace-menu {
+  position: fixed;
+  z-index: 650;
+  padding: 4px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(var(--radius) + 1px);
+  background: var(--popover);
+  color: var(--popover-fg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.workspace-menu-item {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
 }
-.follow-toggle input {
-  margin: 0;
-  accent-color: var(--primary);
-  cursor: pointer;
+.workspace-menu-item:hover,
+.workspace-menu-item:focus-visible {
+  background: var(--accent);
+}
+.workspace-menu-check {
+  flex: 0 0 14px;
+  margin-top: 1px;
+}
+.workspace-menu-label {
+  display: block;
+}
+.workspace-menu-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-fg);
+  font-size: 11px;
 }
 
 .bookmarks-wrap {

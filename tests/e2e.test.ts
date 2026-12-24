@@ -401,7 +401,7 @@ test('E2E: full SFTP lifecycle, errors, capabilities, Finder chunked upload, dif
     await worker.emit('workspace.changed', {
       context: { workspaceId: 'ws-1', branch: 'main', displayName: 'Demo Workspace', terminals: [] }
     })
-    assert.ok(worker.posts.some((p) => p.event === 'workspace.hint'))
+    assert.ok(worker.posts.some((p) => p.event === 'workspace.follow'))
 
     // 9. Disconnect & delete host (cleans binding + secret)
     await worker.request('connection.disconnect', {})

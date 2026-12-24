@@ -30,7 +30,7 @@ Press `/` in the file list and then **V** (view), **E** (edit), **C** (copy), **
 
 The same commands are clickable. Copy, move and delete act on visible marks or, without marks, the cursor. Double-clicking a file never transfers it. Moves require a new destination and reject symlinks. Each item is copied and compared byte for byte before source cleanup. Moves are not atomic. After an interruption check both folders.
 
-- **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. A "Follow workspace" checkbox per pane turns it off. The branch button next to Home opens the focused workspace's folder in that pane at any time, switching to its host if needed.
+- **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. The workspace button (branch icon) next to Home opens the focused workspace's folder in that pane at any time, switching to its host if needed; its arrow menu has "Open automatically on workspace change", which turns the jumping on or off per pane.
 - **Bookmarks per host:** the star in each pane header lists the active workspace's folder, your bookmarks for that host and your saved folder syncs; "Bookmark folder" is also in the context menu.
 - **Folder sync with preview:** "Sync folders" compares the two panes' folders by size and modification time and shows what is new, changed or only on the target before anything moves. Transfers run through the normal queue; deleting files that exist only on the target is off until you turn it on. Syncs can be saved and rerun from the bookmarks.
 - **Open terminal here:** opens a terminal in Orca's focused workspace, over SSH directly in the folder you are looking at.
@@ -70,7 +70,23 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 - Every folder must exist and be a folder; it is resolved to its real path. If one pane's target is refused, neither pane moves, and no pane ever falls back to a home folder.
 - `--open` also shows the panel (`orca plugin open <publisher>.sftp-commander`; the key is looked up in `orca plugin list`, or pass `--plugin-key`).
 - The CLI talks to the plugin over a private Unix socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, else `~/.config/sftp-commander/control.sock`; folder `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` overrides the path). There is no TCP port.
-- Agents on a remote headless Orca runtime (`orca serve`) cannot reach that socket: that needs an authorized plugin RPC relay in Orca, which Orca does not offer yet. The CLI then fails with `no_control_socket`.
+- Agents on another host, such as a paired Orca server, cannot reach that socket; the CLI fails there with `no_control_socket`. They use a link instead:
+
+## Links from an agent's chat
+
+An agent on any host Orca can chat on, including a paired Orca server, can give you a link such as "Open the logs in SFTP Commander". Click it and SFTP Commander opens that host and folder with the files already marked. The link only navigates and marks: it never copies, moves or deletes anything, and if the folder or a file is missing, no pane moves and the tab says why.
+
+Agents need to know the format. Install the bundled guide on each host where your agents run:
+
+```bash
+npx skills add iret77/sftp-commander -g
+```
+
+The guide is one file, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md); you can also paste it into the instructions your agents already read.
+
+- The link points to a small `.sftpcmd` file on the agent's host, which Orca opens in a tab with SFTP Commander. Orca lets no plugin close a tab, so agents reuse one file per chat: there is one tab, and older links in that chat show the newest folder.
+- Each link opens its folder by itself once. When you come back to the tab or click the same link again, the panes stay where they are; "Show in SFTP Commander" in the tab opens the folder again.
+- Orca ignores `sftpcommander://` links in the chat, so a file is needed.
 
 ## Development and validation
 

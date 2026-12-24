@@ -103,6 +103,8 @@ export interface ResolvedPaneTarget {
   host: string
   endpoint: PaneEndpoint
   path: string
+  /** Names of entries in the folder to mark; every one exists. */
+  select?: string[]
 }
 
 export interface PanesNavigateResult {

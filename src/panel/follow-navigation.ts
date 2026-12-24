@@ -40,7 +40,7 @@ export function connectListingPath(
 }
 
 export interface FollowJumpDeps {
-  /** The Follow checkboxes as they are now. */
+  /** The Follow settings as they are now. */
   follow: () => FollowWorkspaceFlags
   navTokens: PaneNavTokens
   /** True while `seq` is the latest workspace jump. */
@@ -68,7 +68,7 @@ export interface FollowJumpDeps {
 
 /**
  * Follows a change of the focused workspace (jump number `seq`): moves exactly the pane that shows
- * this kind of workspace (left: local, right: remote), and only while its Follow checkbox is on.
+ * this kind of workspace (left: local, right: remote), and only while its Follow setting is on.
  * The connection to a remote host is made first; the pane moves only afterwards, and only when
  * neither a newer workspace jump nor a navigation in that pane came in meanwhile. An unknown or
  * unreachable host leaves the pane where it is and shows a short notice.
@@ -87,7 +87,7 @@ export async function runFollowJump(next: WorkspaceFollowTarget, seq: number, d:
   })
 }
 
-/** What moving a pane to a workspace needs: the follow deps without the jump order and checkboxes. */
+/** What moving a pane to a workspace needs: the follow deps without the jump order and settings. */
 export type WorkspaceMoveDeps = Omit<FollowJumpDeps, 'follow' | 'isLatestJump'>
 
 /**

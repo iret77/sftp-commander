@@ -62,7 +62,8 @@ function harness() {
     remoteHome: (hostId) => `/home/${hostId}`,
     localHome: () => '/Users/me',
     hostName: (hostId) => hostId,
-    notify: () => undefined
+    notify: () => undefined,
+    showPane: () => undefined
   }
   const isConnected = (ep: PaneEndpoint) => ep.kind === 'local' || connected.has(ep.hostId)
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))

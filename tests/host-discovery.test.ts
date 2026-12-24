@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { deduplicateHostsForDisplay } from '../src/shared/host-display.ts'
-import { mergeDiscoveredHosts, parseSshConfig } from '../src/worker/host-discovery.ts'
+import type { HostProfile } from '../src/shared/types.ts'
+import { findPairedWorkspace, mergeDiscoveredHosts, parseSshConfig } from '../src/worker/host-discovery.ts'
 
 test('parseSshConfig parses aliases, hostnames, ports, users and ignores wildcards', () => {
   const cfg = `
@@ -110,4 +111,24 @@ test('mergeDiscoveredHosts maps connecting status from Orca hosts', () => {
   })
   assert.equal(hosts[0]?.orcaStatus, 'connecting')
   assert.equal(hosts[0]?.connected, false)
+})
+
+test('findPairedWorkspace finds a workspace on the one paired server that has it', async () => {
+  const id = 'repo-1::/srv/app'
+  const env = (n: string) => ({ id: `orca-env:${n}`, kind: 'orca-env', orcaEnvironmentId: n }) as HostProfile
+  const hosts = [env('a'), env('b'), { id: 'orca-ssh:c', kind: 'orca-ssh' } as HostProfile]
+  const asked: string[] = []
+  const having = (...names: string[]) =>
+    (async (args: string[]) => {
+      const name = args[args.indexOf('--environment') + 1]
+      asked.push(name)
+      return names.includes(name) ? { worktree: { id, path: '/srv/app', displayName: 'App' } } : null
+    }) as Parameters<typeof findPairedWorkspace>[2]
+  assert.deepEqual(await findPairedWorkspace(id, hosts, having('b')), {
+    id, name: 'App', path: '/srv/app', branch: null, hostId: 'runtime:b'
+  })
+  assert.deepEqual(asked.sort(), ['a', 'b'])
+  assert.equal(await findPairedWorkspace(id, hosts, having()), null)
+  // The same id on two servers does not say which one is meant.
+  assert.equal(await findPairedWorkspace(id, hosts, having('a', 'b')), null)
 })

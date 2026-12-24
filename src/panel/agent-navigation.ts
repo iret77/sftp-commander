@@ -9,6 +9,8 @@ export interface AgentNavigationEvent {
   revision: number
   left?: ResolvedPaneTarget
   right?: ResolvedPaneTarget
+  /** The pane to bring up when the layout shows only one. */
+  show?: PaneId
 }
 
 /**
@@ -45,6 +47,7 @@ export interface AgentNavigationDeps {
   localHome: () => string
   hostName: (hostId: string) => string
   notify: (text: string, isError?: boolean) => void
+  showPane: (paneId: PaneId) => void
 }
 
 /**
@@ -55,12 +58,21 @@ export interface AgentNavigationDeps {
  */
 export async function runAgentNavigation(event: AgentNavigationEvent, d: AgentNavigationDeps): Promise<void> {
   if (!acceptNavRevision(d.revision, event.revision)) return
+  if (event.show) d.showPane(event.show)
   await Promise.all(
     PANE_IDS.map((paneId) => {
       const target = event[paneId]
       return target ? navigatePane(paneId, target, d) : undefined
     })
   )
+}
+
+/** Marks the entries an agent named, while the pane still shows that folder. */
+export function markEntries(pane: PaneState, target: ResolvedPaneTarget): PaneState {
+  if (!target.select?.length || pane.path !== target.path || !sameEndpoint(pane.listedEndpoint, target.endpoint)) return pane
+  const names = new Set(target.select)
+  const marked = pane.entries.filter((e) => names.has(e.name))
+  return { ...pane, selected: new Set(marked.map((e) => e.path)), showHidden: pane.showHidden || marked.some((e) => e.isHidden) }
 }
 
 async function navigatePane(paneId: PaneId, target: ResolvedPaneTarget, d: AgentNavigationDeps): Promise<void> {
@@ -82,4 +94,5 @@ async function navigatePane(paneId: PaneId, target: ResolvedPaneTarget, d: Agent
   }
   const result = await d.loadPaneDirectory(paneId, ep, target.path)
   if (result === 'failed') d.notify(t('app.agentNav.folderFailed', { path: target.path }), true)
+  if (result === 'ok') d.patchPane(paneId, (prev) => markEntries(prev, target))
 }

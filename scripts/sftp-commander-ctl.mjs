@@ -39,9 +39,8 @@ refused; the panes never fall back to a home folder.
 Exit codes: 0 done, 1 refused (see the error code), 2 usage, 3 control socket not reachable.`
 
 const NO_SOCKET_HINT =
-  'Start Orca Desktop on this computer with SFTP Commander enabled. Agents on a remote headless ' +
-  'Orca runtime (orca serve) cannot reach this socket: that needs an authorized plugin RPC relay ' +
-  'in Orca, which Orca does not offer yet.'
+  'Start Orca Desktop on this computer with SFTP Commander enabled. Agents on another host cannot ' +
+  'reach this socket: they give the user a chat link instead (skills/sftp-commander-link/SKILL.md).'
 
 /** Same resolution as the worker (resolveControlSocket in src/worker/control-socket.ts). */
 export function resolveSocketPath(env = process.env, home = homedir(), platform = process.platform) {

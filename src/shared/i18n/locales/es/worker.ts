@@ -1,6 +1,8 @@
 import type en from '../en/worker.ts'
 
 export default {
+  'worker.error.orcaCommand': 'Orca no pudo hacerlo: {detail}',
+  'worker.error.orcaCommandMissing': 'No se encontró el comando orca en este equipo. Instálalo desde los ajustes de Orca.',
   'worker.status.activeTooltip': 'Transferencias activas: {running} en curso, {queued} en cola',
   'worker.status.errors_one': 'SFTP · {count} error',
   'worker.status.errors_other': 'SFTP · {count} errores',

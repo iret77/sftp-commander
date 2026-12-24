@@ -12,18 +12,23 @@ export interface WorkspaceFollowDeps {
   host: OrcaWorkerApi['host']
   /** The host profiles as known now; `refresh` asks Orca and ssh_config again. */
   getHosts: (refresh: boolean) => Promise<HostProfile[]>
+  /**
+   * Looks a workspace up on the paired Orca servers by its plain worktree id. `workspace.list` only
+   * covers the desktop's own runtime, so a workspace on a paired server can be missing from it.
+   */
+  findOnPairedServers?: (workspaceId: string, hosts: readonly HostProfile[]) => Promise<OrcaWorkspaceRow | null>
   /** Tells the panel; `jump` is true only when the focused workspace changed. */
   post: (payload: { target: WorkspaceFollowTarget | null; jump: boolean }) => void
 }
+
+/** Delays between the lookups of a focused workspace Orca has not listed yet. */
+const RETRY_DELAYS_MS = [1000, 3000, 8000]
 
 /**
  * Tracks Orca's focused workspace and decides when the panel jumps to it: only when the focused
  * workspace changes. `workspace.changed` also fires when the workspace's terminals change, and Orca
  * replays the current context to a new subscriber; neither moves a pane.
  */
-/** Delays between the lookups of a focused workspace Orca has not listed yet. */
-const RETRY_DELAYS_MS = [1000, 3000, 8000]
-
 export class WorkspaceFollower {
   private lastKey: string | null | undefined = undefined
   private current: WorkspaceFollowTarget | null = null
@@ -118,6 +123,10 @@ export class WorkspaceFollower {
       // A host added in Orca since the last discovery: look again once.
       const fresh = await this.deps.getHosts(true).catch(() => hosts)
       target = resolveFollowTarget(context, rows, fresh)
+    }
+    if (target?.kind === 'unknown' && !target.orcaHostId && context.workspaceId) {
+      const row = await this.deps.findOnPairedServers?.(context.workspaceId, hosts).catch(() => null)
+      if (row) target = resolveFollowTarget(context, [row], hosts)
     }
     return target
   }

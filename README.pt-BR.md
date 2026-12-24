@@ -30,7 +30,7 @@ Pressione `/` na lista e depois **V** (ver), **E** (editar), **C** (copiar), **M
 
 Os comandos também têm botões. Copiar, mover e excluir se aplicam às marcas visíveis ou, sem marcas, ao cursor. O clique duplo nunca transfere arquivos. Para mover é preciso um destino livre e links simbólicos não são aceitos. Cada item é copiado e comparado byte a byte antes de excluir os originais. Em caso de interrupção, verifique ambas as pastas.
 
-- **Segue seu workspace do Orca:** ao trocar de workspace no Orca, o painel vai para o host e a pasta desse workspace: um workspace local no painel esquerdo, um em host SSH ou Servidor Orca Remoto no direito. A caixa «Seguir workspace» em cada painel desativa isso. O botão de branch ao lado de Início abre a qualquer momento, nesse painel, a pasta do workspace em foco e troca para o host dele se preciso.
+- **Segue seu workspace do Orca:** ao trocar de workspace no Orca, o painel vai para o host e a pasta desse workspace: um workspace local no painel esquerdo, um em host SSH ou Servidor Orca Remoto no direito. O botão de workspace (ícone de branch) ao lado de Início abre a qualquer momento, nesse painel, a pasta do workspace em foco e troca para o host dele se preciso; no menu da seta, «Abrir automaticamente ao trocar de workspace» liga ou desliga isso em cada painel.
 - **Favoritos por host:** a estrela no cabeçalho de cada painel mostra a pasta do workspace ativo, seus favoritos desse host e suas sincronizações salvas; «Favoritar pasta» também está no menu de contexto.
 - **Sincronizar pastas com prévia:** «Sincronizar pastas» compara as pastas dos dois painéis por tamanho e data de modificação e mostra o que é novo, alterado ou existe só no destino antes de transferir qualquer coisa. As transferências usam a fila normal; apagar arquivos que existem só no destino fica desligado até você ativar. Sincronizações podem ser salvas e repetidas pelos favoritos.
 - **Abrir terminal aqui:** abre um terminal no workspace ativo do Orca, via SSH direto na pasta exibida.
@@ -70,7 +70,23 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 - Cada pasta precisa existir e ser uma pasta; ela é resolvida para seu caminho real. Se o destino de um painel for recusado, nenhum dos dois muda e nenhum painel volta para a pasta inicial.
 - `--open` também exibe o painel (`orca plugin open <publisher>.sftp-commander`; a chave é buscada em `orca plugin list`, ou passe `--plugin-key`).
 - A CLI conversa com o plugin por um socket Unix privado (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, senão `~/.config/sftp-commander/control.sock`; pasta `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` substitui o caminho). Não há nenhuma porta TCP.
-- Agentes em um runtime Orca remoto sem janela (`orca serve`) não alcançam esse socket: isso exige um relay RPC autorizado para plugins no Orca, ainda não disponível. Nesse caso a CLI falha com `no_control_socket`.
+- Agentes em outro host, como um servidor Orca pareado, não alcançam esse socket; lá a CLI falha com `no_control_socket`. Em vez disso, eles dão a você um link:
+
+## Links do chat de um agente
+
+Um agente em qualquer host onde o Orca possa conversar, inclusive um servidor Orca pareado, pode dar a você um link como «Abrir os logs no SFTP Commander». Clique nele e o SFTP Commander abre esse host e essa pasta com os arquivos já marcados. O link só navega e marca: nunca copia, move ou exclui nada. Se a pasta ou um arquivo não existir, nenhum painel muda e a aba informa o motivo.
+
+Os agentes precisam conhecer o formato. Instale o guia incluído em cada host onde seus agentes rodam:
+
+```bash
+npx skills add iret77/sftp-commander -g
+```
+
+O guia é um único arquivo, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md) (em inglês); você também pode colá-lo nas instruções que seus agentes já leem.
+
+- O link aponta para um pequeno arquivo `.sftpcmd` no host do agente, que o Orca abre em uma aba com o SFTP Commander. O Orca não permite que um plugin feche abas, então os agentes reutilizam um arquivo por chat: há uma só aba, e links mais antigos desse chat mostram a pasta mais recente.
+- Cada link abre sua pasta sozinho uma vez. Se você voltar à aba ou clicar de novo no mesmo link, os painéis ficam onde estão; «Mostrar no SFTP Commander» na aba abre a pasta de novo.
+- O Orca ignora links `sftpcommander://` no chat; por isso é preciso um arquivo.
 
 ## Desenvolvimento e Validação
 

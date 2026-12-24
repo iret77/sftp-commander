@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { endpointHost, paneEndpoint, PANE_IDS } from '../shared/pane-session.ts'
 import type {
@@ -32,7 +32,15 @@ export class PaneNavigationError extends Error {
   constructor(
     readonly reason: PaneNavigationErrorReason,
     message: string,
-    readonly details: { pane?: PaneId; knownHostIds?: string[] } = {}
+    readonly details: {
+      pane?: PaneId
+      knownHostIds?: string[]
+      /** What the message is about, for a translated message (see linkErrorText). */
+      host?: string
+      path?: string
+      names?: string[]
+      cause?: string
+    } = {}
   ) {
     super(details.pane ? `${details.pane} pane: ${message}` : message)
     this.name = 'PaneNavigationError'
@@ -58,7 +66,8 @@ export interface ValidatedNavigation {
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 const ALLOWED_KEYS = new Set(['left', 'right', 'openPanel'])
-const TARGET_KEYS = new Set(['host', 'path'])
+const TARGET_KEYS = new Set(['host', 'path', 'select'])
+const MAX_SELECT = 200
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -69,7 +78,45 @@ function errorCode(err: unknown): string | undefined {
   return typeof code === 'string' || typeof code === 'number' ? String(code) : undefined
 }
 
-function parseTarget(paneId: PaneId, raw: unknown): { host?: string; path: string } {
+type ParsedTarget = { host?: string; path: string; select?: string[] }
+
+function parseSelect(paneId: PaneId, raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined
+  const valid =
+    Array.isArray(raw) &&
+    raw.length <= MAX_SELECT &&
+    raw.every(
+      (n) => typeof n === 'string' && n !== '' && n !== '.' && n !== '..' && !n.includes('/') && !CONTROL_CHARS.test(n)
+    )
+  if (!valid) {
+    throw new PaneNavigationError('invalid_input', `select must list at most ${MAX_SELECT} entry names of the folder`, {
+      pane: paneId
+    })
+  }
+  return [...new Set(raw as string[])]
+}
+
+/** Every name must be in the folder: a mark that is silently missing would mislead the user. */
+async function requireEntries(
+  paneId: PaneId,
+  folder: string,
+  names: string[] | undefined,
+  exists: (path: string) => Promise<unknown>
+): Promise<void> {
+  if (!names?.length) return
+  const base = folder.endsWith('/') ? folder : `${folder}/`
+  const found = await Promise.all(names.map((name) => exists(base + name).then(() => true, () => false)))
+  const missing = names.filter((_, i) => !found[i])
+  if (missing.length) {
+    throw new PaneNavigationError('not_found', `not in ${folder}: ${missing.join(', ')}`, {
+      pane: paneId,
+      path: folder,
+      names: missing
+    })
+  }
+}
+
+function parseTarget(paneId: PaneId, raw: unknown): ParsedTarget {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PaneNavigationError('invalid_input', 'expected an object { host?, path }', { pane: paneId })
   }
@@ -88,13 +135,13 @@ function parseTarget(paneId: PaneId, raw: unknown): { host?: string; path: strin
   if (CONTROL_CHARS.test(value.path)) {
     throw new PaneNavigationError('invalid_path', 'path contains control characters', { pane: paneId })
   }
-  return { host: value.host as string | undefined, path: value.path }
+  return { host: value.host as string | undefined, path: value.path, select: parseSelect(paneId, value.select) }
 }
 
 /** Checks the request's shape; nothing is looked up yet. */
 export function parseNavigateInput(raw: unknown): {
-  left?: { host?: string; path: string }
-  right?: { host?: string; path: string }
+  left?: ParsedTarget
+  right?: ParsedTarget
   openPanel: boolean
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -119,7 +166,7 @@ export function parseNavigateInput(raw: unknown): {
 
 async function resolveLocalFolder(paneId: PaneId, path: string): Promise<string> {
   if (!isAbsolute(path)) {
-    throw new PaneNavigationError('invalid_path', `a local path must be absolute: ${path}`, { pane: paneId })
+    throw new PaneNavigationError('invalid_path', `a local path must be absolute: ${path}`, { pane: paneId, path })
   }
   let canonical: string
   try {
@@ -127,23 +174,23 @@ async function resolveLocalFolder(paneId: PaneId, path: string): Promise<string>
   } catch (err) {
     const code = errorCode(err)
     if (code === 'ENOENT' || code === 'ENOTDIR') {
-      throw new PaneNavigationError('not_found', `no such folder: ${path}`, { pane: paneId })
+      throw new PaneNavigationError('not_found', `no such folder: ${path}`, { pane: paneId, path })
     }
     if (code === 'EACCES' || code === 'EPERM') {
-      throw new PaneNavigationError('access_denied', `cannot open ${path}: ${errorText(err)}`, { pane: paneId })
+      throw new PaneNavigationError('access_denied', `cannot open ${path}: ${errorText(err)}`, { pane: paneId, path })
     }
-    throw new PaneNavigationError('invalid_path', `cannot resolve ${path}: ${errorText(err)}`, { pane: paneId })
+    throw new PaneNavigationError('invalid_path', `cannot resolve ${path}: ${errorText(err)}`, { pane: paneId, path })
   }
   const st = await stat(canonical).catch((err: unknown) => {
-    throw new PaneNavigationError('not_found', `cannot read ${canonical}: ${errorText(err)}`, { pane: paneId })
+    throw new PaneNavigationError('not_found', `cannot read ${canonical}: ${errorText(err)}`, { pane: paneId, path: canonical })
   })
   if (!st.isDirectory()) {
-    throw new PaneNavigationError('not_a_directory', `not a folder: ${canonical}`, { pane: paneId })
+    throw new PaneNavigationError('not_a_directory', `not a folder: ${canonical}`, { pane: paneId, path: canonical })
   }
   try {
     await access(canonical, constants.R_OK | constants.X_OK)
   } catch (err) {
-    throw new PaneNavigationError('access_denied', `cannot list ${canonical}: ${errorText(err)}`, { pane: paneId })
+    throw new PaneNavigationError('access_denied', `cannot list ${canonical}: ${errorText(err)}`, { pane: paneId, path: canonical })
   }
   return canonical
 }
@@ -154,7 +201,9 @@ async function resolveRemoteFolder(paneId: PaneId, transport: RemoteTransport, p
     canonical = await transport.realpath(path)
   } catch (err) {
     throw new PaneNavigationError('not_found', `no such folder on ${transport.hostName}: ${path} (${errorText(err)})`, {
-      pane: paneId
+      pane: paneId,
+      host: transport.hostName,
+      path
     })
   }
   let st: Awaited<ReturnType<RemoteTransport['stat']>>
@@ -162,12 +211,16 @@ async function resolveRemoteFolder(paneId: PaneId, transport: RemoteTransport, p
     st = await transport.stat(canonical)
   } catch (err) {
     throw new PaneNavigationError('not_found', `no such folder on ${transport.hostName}: ${canonical} (${errorText(err)})`, {
-      pane: paneId
+      pane: paneId,
+      host: transport.hostName,
+      path: canonical
     })
   }
   if (!st.isDirectory) {
     throw new PaneNavigationError('not_a_directory', `not a folder on ${transport.hostName}: ${canonical}`, {
-      pane: paneId
+      pane: paneId,
+      host: transport.hostName,
+      path: canonical
     })
   }
   return canonical
@@ -217,6 +270,7 @@ export async function validateNavigation(raw: unknown, deps: PaneNavigationDeps)
     let path: string
     if (endpoint.kind === 'local') {
       path = await resolveLocalFolder(paneId, target.path)
+      await requireEntries(paneId, path, target.select, (p) => lstat(p))
     } else {
       const profile = await findHost(endpoint.hostId)
       if (!profile) {
@@ -224,14 +278,14 @@ export async function validateNavigation(raw: unknown, deps: PaneNavigationDeps)
         throw new PaneNavigationError(
           'unknown_host',
           `unknown host id "${endpoint.hostId}"; known host ids: ${knownHostIds.length ? knownHostIds.join(', ') : '(none)'}`,
-          { pane: paneId, knownHostIds }
+          { pane: paneId, knownHostIds, host: endpoint.hostId }
         )
       }
       if (profile.needsSshBinding) {
         throw new PaneNavigationError(
           'needs_ssh_binding',
           `host "${profile.name}" (${profile.id}) needs SSH details first; set them up in SFTP Commander`,
-          { pane: paneId }
+          { pane: paneId, host: profile.name }
         )
       }
       let transport: RemoteTransport
@@ -239,13 +293,16 @@ export async function validateNavigation(raw: unknown, deps: PaneNavigationDeps)
         transport = await deps.connect(profile.id)
       } catch (err) {
         throw new PaneNavigationError('connect_failed', `cannot connect to "${profile.name}": ${errorText(err)}`, {
-          pane: paneId
+          pane: paneId,
+          host: profile.name,
+          cause: errorText(err)
         })
       }
       path = await resolveRemoteFolder(paneId, transport, target.path)
+      await requireEntries(paneId, path, target.select, (p) => transport.stat(p))
       profiles.set(profile.id, profile)
     }
-    targets[paneId] = { host: endpointHost(endpoint), endpoint, path }
+    targets[paneId] = { host: endpointHost(endpoint), endpoint, path, ...(target.select ? { select: target.select } : {}) }
   }
   return { targets, profiles, openPanel: input.openPanel }
 }

@@ -30,7 +30,7 @@ Pulsa `/` en la lista y luego **V** (ver), **E** (editar), **C** (copiar), **M**
 
 También puedes pulsar los botones. Copiar, mover y eliminar se aplican a las marcas visibles o, si no hay ninguna, al cursor. El doble clic nunca transfiere archivos. Para mover se requiere un destino libre y se rechazan los enlaces simbólicos. Cada elemento se copia y se compara byte a byte antes de borrar los originales. Si se interrumpe la operación, comprueba ambas carpetas.
 
-- **Sigue tu workspace de Orca:** al cambiar de workspace en Orca, el panel salta al host y la carpeta de ese workspace: uno local en el panel izquierdo, uno en un host SSH o servidor Orca remoto en el derecho. La casilla «Seguir espacio de trabajo» de cada panel lo desactiva. El botón de rama junto a Inicio abre en ese panel, en cualquier momento, la carpeta del workspace enfocado y cambia a su host si hace falta.
+- **Sigue tu workspace de Orca:** al cambiar de workspace en Orca, el panel salta al host y la carpeta de ese workspace: uno local en el panel izquierdo, uno en un host SSH o servidor Orca remoto en el derecho. El botón del espacio de trabajo (icono de rama) junto a Inicio abre en ese panel, en cualquier momento, la carpeta del workspace enfocado y cambia a su host si hace falta; en el menú de su flecha, «Abrir automáticamente al cambiar de espacio de trabajo» activa o desactiva el salto en cada panel.
 - **Favoritos por host:** la estrella de la cabecera de cada panel muestra la carpeta del workspace activo, tus favoritos de ese host y tus sincronizaciones guardadas; «Añadir carpeta a favoritos» también está en el menú contextual.
 - **Sincronizar carpetas con vista previa:** «Sincronizar carpetas» compara las carpetas de ambos paneles por tamaño y fecha de modificación y muestra lo nuevo, lo cambiado y lo que solo está en el destino antes de transferir nada. Las transferencias usan la cola normal; borrar los archivos que solo están en el destino queda desactivado hasta que lo actives. Las sincronizaciones se pueden guardar y repetir desde los favoritos.
 - **Abrir terminal aquí:** abre un terminal en el workspace activo de Orca, por SSH directamente en la carpeta que estás viendo.
@@ -70,7 +70,23 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 - Cada carpeta debe existir y ser una carpeta; se resuelve a su ruta real. Si se rechaza el destino de un panel, ninguno de los dos se mueve y ningún panel vuelve nunca a la carpeta personal.
 - `--open` también muestra el panel (`orca plugin open <publisher>.sftp-commander`; la clave se busca en `orca plugin list`, o bien pásala con `--plugin-key`).
 - La CLI se comunica con el plugin mediante un socket Unix privado (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, si no `~/.config/sftp-commander/control.sock`; carpeta `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` sobrescribe la ruta). No hay ningún puerto TCP.
-- Los agentes en un entorno Orca remoto sin ventana (`orca serve`) no pueden alcanzar ese socket: para ello Orca necesitaría un relay RPC autorizado para plugins, que todavía no ofrece. La CLI falla entonces con `no_control_socket`.
+- Los agentes en otro host, por ejemplo un servidor Orca emparejado, no pueden alcanzar ese socket; allí la CLI falla con `no_control_socket`. En su lugar te dan un enlace:
+
+## Enlaces desde el chat de un agente
+
+Un agente en cualquier host donde Orca pueda chatear, incluido un servidor Orca emparejado, puede darte un enlace como «Abrir los logs en SFTP Commander». Al hacer clic, SFTP Commander abre ese host y esa carpeta con los archivos ya marcados. El enlace solo navega y marca: nunca copia, mueve ni elimina nada. Si falta la carpeta o un archivo, ningún panel se mueve y la pestaña indica el motivo.
+
+Los agentes deben conocer el formato. Instala la guía incluida en cada host donde se ejecuten tus agentes:
+
+```bash
+npx skills add iret77/sftp-commander -g
+```
+
+La guía es un solo archivo, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md) (en inglés); también puedes pegarla en las instrucciones que tus agentes ya leen.
+
+- El enlace apunta a un pequeño archivo `.sftpcmd` en el host del agente, que Orca abre en una pestaña con SFTP Commander. Orca no permite que un plugin cierre pestañas, así que los agentes reutilizan un archivo por chat: hay una sola pestaña y los enlaces anteriores de ese chat muestran la carpeta más reciente.
+- Cada enlace abre su carpeta por sí solo una vez. Si vuelves a la pestaña o haces clic de nuevo en el mismo enlace, los paneles se quedan donde están; «Mostrar en SFTP Commander» en la pestaña vuelve a abrir la carpeta.
+- Orca ignora los enlaces `sftpcommander://` en el chat; por eso hace falta un archivo.
 
 ## Desarrollo y validación
 
