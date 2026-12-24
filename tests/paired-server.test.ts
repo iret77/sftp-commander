@@ -125,6 +125,7 @@ test('a handoff starts the agent on the paired server and refuses a local copy f
   try {
     const info = await worker.request('agent.handoffInfo', { side: 'local', path: file })
     assert.deepEqual(info.workspaces.map((w) => [w.id, w.local]), [[ID, false]])
+    assert.equal(info.workspaces[0].host?.id, 'orca-env:env-1', 'agent links are offered for the server the agent runs on')
     const done = await handoff('tail')
     assert.equal(done.status, 'done')
     assert.equal(done.terminalId, 'term-10')

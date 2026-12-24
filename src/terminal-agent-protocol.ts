@@ -19,6 +19,8 @@ export interface HandoffWorkspaceOption {
   focused: boolean
   /** On this computer (a local copy is reachable there). */
   local: boolean
+  /** The host profile it runs on (both null: this computer); null when the plugin knows none. */
+  host: { id: string | null; name: string | null } | null
 }
 
 export interface HandoffInfo {

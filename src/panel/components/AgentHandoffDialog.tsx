@@ -4,6 +4,7 @@ import { t } from '../../shared/i18n/index.ts'
 import type { PaneEndpoint } from '../../shared/types.ts'
 import type { HandoffContentMode, HandoffInfo } from '../../terminal-agent-protocol.ts'
 import { errorText, requestTerminalAgent } from '../terminal-agent-actions.ts'
+import { AgentLinkOffer, type GuideAction } from './AgentLinkSetup.tsx'
 
 export interface AgentHandoffTarget {
   endpoint: PaneEndpoint
@@ -51,11 +52,15 @@ const styles = {
 export function AgentHandoffDialog({
   target,
   onClose,
-  notify
+  notify,
+  runGuide,
+  onGuideInstalled
 }: {
   target: AgentHandoffTarget
   onClose: () => void
   notify: (text: string, isError?: boolean) => void
+  runGuide: GuideAction
+  onGuideInstalled: () => void
 }) {
   const [info, setInfo] = useState<HandoffInfo | null>(null)
   const [agent, setAgent] = useState('')
@@ -254,6 +259,15 @@ export function AgentHandoffDialog({
                 {t('handoff.dialog.modePath')}
               </label>
             </fieldset>
+
+            {workspace?.host && !busy && (
+              <AgentLinkOffer
+                hostId={workspace.host.id}
+                hostName={workspace.host.name ?? t('link.localHost')}
+                run={runGuide}
+                onInstalled={onGuideInstalled}
+              />
+            )}
           </>
         )}
 

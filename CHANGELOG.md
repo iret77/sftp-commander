@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- "Hand to an agent" offers agent links when they are off on the host that agent runs on; one click turns them on there.
+
+### Changed
+- "Agent links" moved from the end of the host list to the SFTP hub (⚡), with an on/off switch for each host.
+
 ## 1.1.0
 
 ### Added

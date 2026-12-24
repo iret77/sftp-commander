@@ -1602,11 +1602,52 @@ textarea {
 .agent-guide-error {
   color: var(--danger);
 }
-.agent-link-setup-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--muted-fg);
+.agent-link-offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+.agent-link-offer .btn,
+.agent-link-offer .icon-btn {
+  flex-shrink: 0;
+}
+.switch {
+  flex-shrink: 0;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--muted-fg);
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted-fg);
+  transition: transform 100ms;
+}
+.switch[aria-checked='true'] {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.switch[aria-checked='true']::after {
+  transform: translateX(14px);
+  background: var(--primary-fg);
+}
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Transfers list (drawer in split layout, tab in tabs layout) */
@@ -2736,6 +2777,9 @@ textarea {
 }
 .hub-action-item.danger {
   color: var(--danger);
+}
+.hub-action-wide {
+  grid-column: 1 / -1;
 }
 .hub-action-item > span {
   overflow: hidden;
