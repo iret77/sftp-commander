@@ -59,7 +59,7 @@ async function show(text: string, auto: boolean): Promise<void> {
   if (waiting !== null) {
     const next = waiting
     waiting = null
-    if (next !== text) void show(next, true)
+    if (next !== text) void show(next, false)
   }
 }
 
@@ -67,8 +67,10 @@ orca.document?.onDidChange((doc) => {
   const text = doc.content.kind === 'text' ? doc.content.text : ''
   // Orca may send the same document again; only a new text is a new request.
   if (text === current) return
+  // The first text may come with a view Orca merely loaded again; a later one is a click.
+  const justLoaded = current === null
   current = text
-  void show(text, true)
+  void show(text, justLoaded)
 })
 showButton.addEventListener('click', () => {
   if (current !== null) void show(current, false)

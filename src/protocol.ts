@@ -84,7 +84,7 @@ declare module 'orca' {
     }
     /** The text of an opened `.sftpcmd` file (see agent-link.ts); also shows the panel. */
     'agentLink.open': {
-      /** `auto`: not asked for with the view's button, so maybe not a click (see agent-link.ts); `locale`: Orca's UI language. */
+      /** `auto`: the view just loaded, so maybe not a click (see agent-link.ts); `locale`: Orca's UI language. */
       input: { text: string; auto: boolean; locale: string | null }
       /** `alreadyShown`: nothing moved, this text was shown before; `held`: nothing moved, the view loaded because the user returned to its workspace. `lines`: what each pane shows. */
       output: { status: 'shown' | 'alreadyShown' | 'held'; lines: string[]; panel: boolean }
