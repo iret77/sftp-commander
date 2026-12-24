@@ -43,6 +43,8 @@ export interface FollowJumpDeps {
   /** The Follow settings as they are now. */
   follow: () => FollowWorkspaceFlags
   navTokens: PaneNavTokens
+  /** Tells the worker that the pane starts to move, so an older link that is still connecting does not. */
+  claimPane: (paneId: PaneId) => void
   /** True while `seq` is the latest workspace jump. */
   isLatestJump: (seq: number) => boolean
   getPane: (paneId: PaneId) => PaneState
@@ -130,6 +132,7 @@ async function movePaneToWorkspace(
   if (next.kind === 'local') {
     if (!next.path) return
     const token = beginPaneNavigation(d.navTokens, paneId)
+    d.claimPane(paneId)
     await showWorkspaceFolder(paneId, { kind: 'local' }, next, token, d.localHome(), still.current, d)
     return
   }
@@ -146,6 +149,7 @@ async function movePaneToWorkspace(
   }
   const ep: PaneEndpoint = { kind: 'remote', hostId }
   const token = beginPaneNavigation(d.navTokens, paneId)
+  d.claimPane(paneId)
   if (!d.isConnected(hostId)) {
     const connected = await d.connectHost(hostId)
     if (!still.current() || !isCurrentNavigation(d.navTokens, paneId, token)) return

@@ -421,11 +421,25 @@ function App() {
     [paneListingDeps]
   )
 
+  /** The pane starts to move: a link or an agent's request asked for earlier no longer moves it. */
+  const claimPane = useCallback((paneId: PaneId) => {
+    void requestWorker('session.paneMoved', { paneId }).catch(() => undefined)
+  }, [])
+
   /** Lists `targetPath` on `endpoint` into the pane (see `loadPaneDirectory` in pane-listing.ts). */
-  const loadPaneDirectory = useCallback(
+  const listPaneDirectory = useCallback(
     (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean; refresh?: boolean }) =>
       loadListing(paneListingDeps, paneId, endpoint, targetPath, opts),
     [paneListingDeps]
+  )
+
+  /** The user goes to a folder. */
+  const loadPaneDirectory = useCallback(
+    (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean }) => {
+      claimPane(paneId)
+      return listPaneDirectory(paneId, endpoint, targetPath, opts)
+    },
+    [claimPane, listPaneDirectory]
   )
 
   /**
@@ -497,6 +511,8 @@ function App() {
       // Connecting into a pane is a navigation of that pane; a newer one there wins.
       if (opts?.attachToPane) {
         beginPaneNavigation(navTokensRef.current, opts.attachToPane)
+        // Silent: the panel restores its panes at start.
+        if (!opts.silent) claimPane(opts.attachToPane)
         const ep: PaneEndpoint = { kind: 'remote', hostId }
         patchPane(opts.attachToPane, (prev) => ({
           ...switchPaneEndpoint(prev, ep, sameEndpoint(prev.endpoint, ep) ? prev.homePath : '.'),
@@ -548,6 +564,7 @@ function App() {
         ) {
           targetPanes.add('right')
           navAtStart.right = beginPaneNavigation(navTokensRef.current, 'right')
+          claimPane('right')
           patchPane('right', (prev) => switchPaneEndpoint(prev, hostEp, homePath))
           savePane('right', hostEp)
         }
@@ -566,7 +583,7 @@ function App() {
             // A saved folder, bookmark or workspace folder that may be gone by now
             await restorePaneDirectory(paneId, hostEp, path, homePath)
           } else if (path) {
-            await loadPaneDirectory(paneId, hostEp, path, { refresh: true })
+            await listPaneDirectory(paneId, hostEp, path, { refresh: true })
           } else {
             const token = nextListingToken()
             patchPane(paneId, (prev) => beginPaneListing(prev, hostEp, token))
@@ -608,10 +625,11 @@ function App() {
       }
     },
     [
+      claimPane,
       commitPaneListing,
       getPane,
       isEndpointConnected,
-      loadPaneDirectory,
+      listPaneDirectory,
       nextListingToken,
       notify,
       patchPane,
@@ -644,6 +662,7 @@ function App() {
 
   const selectPaneEndpoint = useCallback(
     async (paneId: PaneId, endpoint: PaneEndpoint) => {
+      claimPane(paneId)
       savePane(paneId, endpoint)
 
       if (endpoint.kind === 'local') {
@@ -662,7 +681,7 @@ function App() {
         await connectHostById(endpoint.hostId, { attachToPane: paneId })
       }
     },
-    [connectHostById, loadPaneDirectory, patchPane, savePane]
+    [claimPane, connectHostById, loadPaneDirectory, patchPane, savePane]
   )
 
   /** Lists the pane's folder again; never displaces a navigation in flight (see pane-listing.ts). */
@@ -681,7 +700,7 @@ function App() {
         navTokens: navTokensRef.current,
         getPane,
         patchPane,
-        loadPaneDirectory,
+        loadPaneDirectory: listPaneDirectory,
         connectHost: async (hostId) => {
           await connectHostById(hostId, { silent: true, autoAttach: false })
           return hostStatesRef.current[hostId]?.state === 'connected'
@@ -696,7 +715,7 @@ function App() {
           setActiveTab(paneId === 'left' ? 'local' : 'remote')
         }
       }),
-    [connectHostById, getPane, loadPaneDirectory, notify, patchPane]
+    [connectHostById, getPane, listPaneDirectory, notify, patchPane]
   )
 
   // Initial bootstrap + Orca events + resize listener
@@ -818,7 +837,7 @@ function App() {
           if (ep.kind === 'local') {
             const startPath = boot.workspaceHint.localPath || boot.localHome
             if (savedPath) await restorePaneDirectory(paneId, ep, savedPath, startPath)
-            else await loadPaneDirectory(paneId, ep, startPath)
+            else await listPaneDirectory(paneId, ep, startPath)
             return
           }
 
@@ -827,7 +846,7 @@ function App() {
             const home = live.remoteHome || '.'
             patchPane(paneId, { homePath: home })
             if (savedPath) await restorePaneDirectory(paneId, ep, savedPath, home)
-            else await loadPaneDirectory(paneId, ep, home)
+            else await listPaneDirectory(paneId, ep, home)
           } else if (savedSession.wasConnected) {
             const prof = boot.hosts.find((h) => h.id === ep.hostId)
             if (prof && !prof.needsSshBinding) {
@@ -876,7 +895,7 @@ function App() {
       hubSub.dispose()
       navSub.dispose()
     }
-  }, [applyAgentNavigation, connectHostById, loadPaneDirectory, notify, patchPane, restorePaneDirectory, savePane])
+  }, [applyAgentNavigation, connectHostById, listPaneDirectory, notify, patchPane, restorePaneDirectory, savePane])
 
   // Refresh connected panes automatically when transfers finish
   useEffect(() => {
@@ -1494,7 +1513,8 @@ function App() {
   const workspaceFollow = useWorkspaceFollow({
     getPane,
     patchPane,
-    loadPaneDirectory,
+    loadPaneDirectory: listPaneDirectory,
+    claimPane,
     connectHost: async (hostId) => {
       await connectHostById(hostId, { silent: true, autoAttach: false })
       return hostStatesRef.current[hostId]?.state === 'connected'
@@ -1985,7 +2005,7 @@ function App() {
       <WorkspaceButton
         paneId={paneId}
         workspaceName={focusedWorkspace?.name ?? null}
-        auto={workspaceFollow.follow[paneId]}
+        auto={workspaceFollow.follow?.[paneId] ?? null}
         onGo={() => void workspaceFollow.goTo(paneId)}
         onToggleAuto={(on) => workspaceFollow.setFollow(paneId, on)}
       />

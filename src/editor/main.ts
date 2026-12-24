@@ -20,6 +20,10 @@ function applyLocale(): string | null {
 }
 applyLocale()
 
+/** Names this view to the worker, which tells a clicked link from a restored tab (see link-views.ts). */
+const view = `${Date.now()}-${Math.random()}`
+setInterval(() => void orca.plugin.request('agentLink.alive', { view }).catch(() => undefined), 2000)
+
 let busy = false
 let current: string | null = null
 /** The newest text that arrived while another one was being shown. */
@@ -46,8 +50,9 @@ async function show(text: string, auto: boolean): Promise<void> {
   showButton.disabled = true
   setStatus('busy', [t('link.busy')])
   try {
-    const result = await orca.plugin.request('agentLink.open', { text, auto, locale }, { timeoutMs: 60_000 })
+    const result = await orca.plugin.request('agentLink.open', { text, auto, view, locale }, { timeoutMs: 60_000 })
     if (result.status === 'alreadyShown') setStatus('ok', [t('link.alreadyShown')])
+    else if (result.status === 'held') setStatus('ok', [t('link.held')])
     else setStatus('ok', result.panel ? result.lines : [...result.lines, t('link.openPanel')])
   } catch (err) {
     setStatus('error', [err instanceof Error ? err.message : String(err)])
@@ -66,6 +71,7 @@ orca.document?.onDidChange((doc) => {
   const text = doc.content.kind === 'text' ? doc.content.text : ''
   // Orca may send the same document again; only a new text is a new request.
   if (text === current) return
+  // The first text may come with a view Orca merely loaded again; a later one is a click.
   const justLoaded = current === null
   current = text
   void show(text, justLoaded)

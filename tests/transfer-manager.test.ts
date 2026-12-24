@@ -38,6 +38,7 @@ function createMemoryTransport(
     async realpath(p) {
       return p
     },
+    checkListable: async () => undefined,
     async listDir() {
       return { path: '/', entries: [] }
     },

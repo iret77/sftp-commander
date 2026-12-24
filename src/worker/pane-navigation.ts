@@ -25,6 +25,7 @@ export type PaneNavigationErrorReason =
   | 'not_found'
   | 'not_a_directory'
   | 'access_denied'
+  | 'superseded'
 
 export class PaneNavigationError extends Error {
   /** Orca's host error code, so a panel's `plugin.request` gets it as `invalid_params`. */
@@ -218,6 +219,15 @@ async function resolveRemoteFolder(paneId: PaneId, transport: RemoteTransport, p
   }
   if (!st.isDirectory) {
     throw new PaneNavigationError('not_a_directory', `not a folder on ${transport.hostName}: ${canonical}`, {
+      pane: paneId,
+      host: transport.hostName,
+      path: canonical
+    })
+  }
+  try {
+    await transport.checkListable(canonical)
+  } catch (err) {
+    throw new PaneNavigationError('access_denied', `cannot list ${canonical} on ${transport.hostName}: ${errorText(err)}`, {
       pane: paneId,
       host: transport.hostName,
       path: canonical

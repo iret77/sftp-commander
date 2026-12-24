@@ -123,6 +123,7 @@ interface SftpLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown
   once(event: string, listener: (...args: unknown[]) => void): unknown
   realpath(path: string, cb: (err: Error | undefined, absPath: string) => void): void
+  opendir(path: string, cb: (err: Error | undefined, handle: Buffer) => void): void
   readdir(path: string, cb: (err: Error | undefined, list: Array<{ filename: string; longname?: string; attrs: { size: number; mtime: number; mode: number; uid?: number } }>) => void): void
   stat(path: string, cb: (err: Error | undefined, stats: SftpAttrs) => void): void
   lstat(path: string, cb: (err: Error | undefined, stats: SftpAttrs) => void): void
@@ -1101,6 +1102,13 @@ export class SshSftpTransport implements RemoteTransport {
         })
       })
     })
+  }
+
+  async checkListable(remotePath: string): Promise<void> {
+    const handle = await new Promise<Buffer>((res, rej) => {
+      this.sftp.opendir(remotePath, (err, h) => (err ? rej(err) : res(h)))
+    })
+    await this.closeHandle(handle).catch(() => undefined)
   }
 
   async listDir(remotePath: string): Promise<{ path: string; entries: FileEntry[] }> {

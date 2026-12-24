@@ -29,6 +29,8 @@ export interface RemoteTransport {
   readonly isAlive: boolean
   realpath(remotePath: string): Promise<string>
   listDir(remotePath: string): Promise<{ path: string; entries: FileEntry[] }>
+  /** Rejects when the folder's entries cannot be read, even where `stat` works. */
+  checkListable(remotePath: string): Promise<void>
   stat(remotePath: string): Promise<RemoteStat>
   mkdir(parentPath: string, name: string): Promise<string>
   mkdirRecursive(remotePath: string): Promise<void>

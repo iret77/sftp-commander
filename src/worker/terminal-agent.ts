@@ -14,7 +14,7 @@ import type {
   HandoffStartInput,
   HandoffWorkspaceOption
 } from '../terminal-agent-protocol.ts'
-import { findFocusedWorkspace, mapOrcaHostId, type OrcaWorkspaceRow } from '../shared/workspace-follow.ts'
+import { findFocusedWorkspace, mapOrcaHostId, matchesByFolderOnly, type OrcaWorkspaceRow } from '../shared/workspace-follow.ts'
 import { findPairedWorkspace, runOrcaCliAction } from './host-discovery.ts'
 import type { OpenSshTarget } from './ssh-sftp-client.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
@@ -196,10 +196,12 @@ async function locateWorkspace(
   workspace: { id: string; name?: string; branch?: string }
 ): Promise<{ row: OrcaWorkspaceRow | null; environmentId: string | null }> {
   const row = workspaceRow(rows, workspace)
-  if (row) return { row, environmentId: null }
+  const context = { workspaceId: workspace.id, displayName: workspace.name ?? '', branch: workspace.branch ?? '' }
+  if (row && !matchesByFolderOnly(context, rows)) return { row, environmentId: null }
   const hosts = await deps.getHosts(false).catch(() => [] as HostProfile[])
   const paired = await findPairedWorkspace(workspace.id, hosts).catch(() => null)
-  return { row: paired, environmentId: paired?.hostId?.replace(/^runtime:/, '') ?? null }
+  if (!paired) return { row, environmentId: null }
+  return { row: paired, environmentId: paired.hostId?.replace(/^runtime:/, '') ?? null }
 }
 
 const isLocalHostId = (hostId: string | null): boolean => !hostId || hostId === 'local'
@@ -505,7 +507,8 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     if (environmentId) {
       const { terminal } = await runOrcaCliAction<{ terminal: { handle: string } }>([
         'terminal', 'create', '--environment', environmentId, '--worktree', `id:${workspace.id}`,
-        '--title', tabTitle, '--command', command, '--focus'
+        // `--name=value`: Orca reads a separate value that starts with `--` as another option.
+        `--title=${tabTitle}`, `--command=${command}`, '--focus'
       ])
       return { terminalId: terminal.handle, workspaceName: workspace.name }
     }
@@ -640,6 +643,10 @@ async function runHandoff(
     const { row: target, environmentId } = await locateWorkspace(deps, rows, { id: input.workspaceId })
     if (mode === 'path') {
       prompt = composePathPrompt(task, input.path, host)
+    } else if (mode === 'tail' && environmentId && input.side === 'remote' && input.hostId === `orca-env:${environmentId}`) {
+      // The agent runs where the file is and reads it itself: `orca` takes a prompt only as an
+      // argument, which other users of this computer can read, so no file content goes there.
+      prompt = composePathPrompt(`${task}\n\n${t('handoff.prompt.readTail')}`, input.path, host)
     } else {
       if (mode === 'copy') {
         // The agent of a workspace on another host cannot read a file on this computer.
@@ -668,7 +675,7 @@ async function runHandoff(
     if (environmentId) {
       const { outcome } = await runOrcaCliAction<{ outcome: { handle?: string } }>([
         'agent', 'launch', '--environment', environmentId, '--worktree', `id:${input.workspaceId}`,
-        '--agent', input.agent, '--prompt', prompt, '--focus'
+        '--agent', input.agent, `--prompt=${prompt}`, '--focus'
       ])
       terminalId = outcome.handle ?? ''
     } else {

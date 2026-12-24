@@ -18,6 +18,7 @@ import type {
   ConnectionStatus,
   HostProfile,
   HostSftpState,
+  PaneId,
   PanesNavigateResult,
   PersistedSessionState,
   PluginUserSettings,
@@ -37,17 +38,19 @@ import {
 import { ArchiveJobs } from './archive-jobs.ts'
 import { registerFolderSync, shutdownFolderSync } from './folder-sync.ts'
 import { addBookmark, bookmarksOfHost, removeBookmark } from '../shared/bookmarks.ts'
-import { findFocusedWorkspace, sanitizeFollowFlags } from '../shared/workspace-follow.ts'
+import { findFocusedWorkspace, sanitizeFollowFlags, workspaceKey } from '../shared/workspace-follow.ts'
 import {
   applyNavigation,
   applyPaneSave,
+  PANE_IDS,
   reportPane,
   sanitizeEndpoint,
   sanitizePaneFields
 } from '../shared/pane-session.ts'
 import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
-import { validateNavigation } from './pane-navigation.ts'
+import { PaneNavigationError, validateNavigation } from './pane-navigation.ts'
 import { linkErrorText, linkHash, parseAgentLink, rememberLink } from './agent-link.ts'
+import { LinkViews } from './link-views.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
@@ -83,6 +86,7 @@ const STORAGE_SESSION_KEY = 'sftp.session.v1'
 const STORAGE_LINKS_KEY = 'sftp.agentLinks.v1'
 const STORAGE_LOCALE_KEY = 'sftp.locale.v1'
 const SECRET_PREFIX = 'host-secret:'
+const FOCUS_SETTLE_MS = 600
 
 const DEFAULT_SESSION: PersistedSessionState = {
   lastHostId: null,
@@ -675,15 +679,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     post: (payload) => post('workspace.follow', payload)
   })
 
+  const linkViews = new LinkViews(orca.storage)
+  let focusedKey: string | null = null
+
   // Live workspace sync
   orca.events.on('workspace.changed', async (event) => {
+    focusedKey = workspaceKey(event?.context ?? null)
+    linkViews.focusChanged(focusedKey)
     await workspaceFollower.onChanged(event?.context ?? null)
   })
 
   handle('workspace.follow.current', async () => {
-    const [target, session] = await Promise.all([workspaceFollower.readCurrent(), loadSession()])
-    return { target, follow: sanitizeFollowFlags(session.followWorkspace) }
+    return { target: await workspaceFollower.readCurrent() }
   })
+  handle('workspace.follow.flags', async () => sanitizeFollowFlags((await loadSession()).followWorkspace))
 
   // Folder sync: compare, preview, apply through the queue, saved pairs (see folder-sync.ts)
   registerFolderSync({
@@ -773,18 +782,45 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /**
    * Agent navigation: validate everything (see pane-navigation.ts), then move the panes' persisted
-   * state in one step under a new revision and tell the open panels.
+   * state in one step under a new revision and tell the open panels. Checking a target can take long
+   * (a connect), so requests may finish out of order: a pane keeps the target asked for last, by an
+   * agent, a link or the user in the panel (`session.paneMoved`).
    */
-  async function navigatePanes(input: unknown, reveal = false): Promise<PanesNavigateResult> {
+  let navigationsAsked = 0
+  const appliedNavigation: Record<PaneId, number> = { left: 0, right: 0 }
+  handle('session.paneMoved', ({ paneId }) => {
+    if (paneId !== 'left' && paneId !== 'right') return { ok: false }
+    appliedNavigation[paneId] = ++navigationsAsked
+    if (recentMarks) delete recentMarks[paneId]
+    return { ok: true }
+  })
+  /** `link`: the user opened a link; `asked` is its place in the order, taken when it was clicked. */
+  async function navigatePanes(
+    input: unknown,
+    link?: { asked: number; signal?: AbortSignal }
+  ): Promise<PanesNavigateResult> {
+    const asked = link?.asked ?? ++navigationsAsked
     const validated = await validateNavigation(input, {
       session: loadSession,
       hosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
       connect: (hostId) => getOrConnectTransport(hostId, false)
     })
     for (const profile of validated.profiles.values()) await markNavigatedHostConnected(profile)
+    link?.signal?.throwIfAborted()
     const { left, right } = validated.targets
-    // In the tabs layout only one pane is visible: the user's own click brings the moved one up.
-    const show = reveal && !(left && right) ? (left ? 'left' : 'right') : undefined
+    const moved = PANE_IDS.filter((pane) => validated.targets[pane])
+    if (moved.some((pane) => appliedNavigation[pane] > asked)) {
+      throw new PaneNavigationError('superseded', 'the pane was moved again meanwhile')
+    }
+    // In the tabs layout only one pane is visible: the user's own click brings the moved one up,
+    // unless the other pane was asked for later.
+    const newest = asked > Math.max(appliedNavigation.left, appliedNavigation.right)
+    const show = link && newest && !(left && right) ? (left ? 'left' : 'right') : undefined
+    for (const pane of moved) {
+      appliedNavigation[pane] = asked
+      if (recentMarks) delete recentMarks[pane]
+    }
+    if (link) recentMarks = { ...recentMarks, at: Date.now(), ...(left ? { left } : {}), ...(right ? { right } : {}) }
     let revision = 0
     await updateSession((cur) => {
       const result = applyNavigation(cur, validated.targets)
@@ -825,19 +861,34 @@ export default function activate(orca: OrcaWorkerApi): void {
     return key ? (await runOrcaCliJson(['plugin', 'open', key])) !== null : false
   }
 
-  handle('agentLink.open', async ({ text, auto, locale }) => {
+  handle('agentLink.alive', ({ view }) => {
+    linkViews.alive(view, focusedKey)
+    return { ok: true }
+  })
+  handle('agentLink.open', async ({ text, auto, view, locale }, context) => {
+    const asked = ++navigationsAsked
+    // One id per plugin editor and Orca window: it stays while the window is there.
+    const window = context?.panel.id ?? null
     if (locale) {
       localeFromPanel = true
       setLocale(locale)
     }
     try {
       const hash = linkHash(text)
+      // Orca reports a change of the focused workspace a moment after it loads the workspace's tabs.
+      if (auto) await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS))
+      const focused = workspaceKey(await orca.host.call('workspace.readContext', {}).catch(() => null))
+      if (!auto) await linkViews.opened(view, focused, window)
+      const byUser = !auto || (await linkViews.loaded(view, focused, window))
       const remembered = await orca.storage.get(STORAGE_LINKS_KEY).catch(() => null)
       if (auto && Array.isArray(remembered) && remembered.includes(hash)) {
         return { status: 'alreadyShown' as const, lines: [], panel: false }
       }
-      const result = await navigatePanes(parseAgentLink(text, await workspaceFollower.readCurrent()), true)
-      recentMarks = { at: Date.now(), left: result.left, right: result.right }
+      if (!byUser) {
+        return { status: 'held' as const, lines: [], panel: false }
+      }
+      const request = parseAgentLink(text, await workspaceFollower.readCurrent())
+      const result = await navigatePanes(request, { asked, signal: context?.signal })
       await orca.storage.set(STORAGE_LINKS_KEY, rememberLink(remembered, hash)).catch(() => undefined)
       const lines = [result.left, result.right]
         .filter((p) => p !== undefined)

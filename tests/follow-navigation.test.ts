@@ -60,6 +60,7 @@ function harness(opts: {
   const connected = new Set(opts.connected)
   const listings: Listing[] = []
   const notices: string[] = []
+  const claimed: PaneId[] = []
   const connectCalls: unknown[][] = []
   const pending = new Map<string, { promise: Promise<void>; release: () => void }>()
   let jumpSeq = 0
@@ -103,6 +104,7 @@ function harness(opts: {
   const deps: FollowJumpDeps = {
     follow: () => opts.follow,
     navTokens,
+    claimPane: (paneId) => claimed.push(paneId),
     isLatestJump: (seq) => seq === jumpSeq,
     getPane: (paneId) => panes[paneId],
     patchPane: (paneId, updater) => (panes[paneId] = updater(panes[paneId])),
@@ -118,6 +120,7 @@ function harness(opts: {
 
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
   return {
+    claimed,
     panes,
     listings,
     notices,
@@ -171,6 +174,14 @@ test('a workspace jump that has to connect first leaves a pane with Follow off u
   assert.deepEqual(h.panes.right.endpoint, X)
   assert.equal(h.panes.right.path, '/srv/follow')
   assert.equal(h.listings.filter((l) => l.paneId === 'right' && l.path === '/srv/follow').length, 1)
+})
+
+test('a jump claims its pane before it connects, one with Follow off claims nothing', async () => {
+  const h = harness({ follow: { left: false, right: true }, panes: { right: { endpoint: Y, path: '/y' } }, connected: [] })
+  void h.jump(remoteTarget('x', '/srv/app'))
+  assert.deepEqual(h.claimed, ['right'])
+  await h.jump(localTarget('/w'))
+  assert.deepEqual(h.claimed, ['right'])
 })
 
 test('a jump does not move a pane whose Follow is off, even to a connected host', async () => {

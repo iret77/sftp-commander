@@ -2,6 +2,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { HostProfile } from '../shared/types.ts'
 import {
   type FocusedWorkspaceContext,
+  matchesByFolderOnly,
   type OrcaWorkspaceRow,
   resolveFollowTarget,
   type WorkspaceFollowTarget,
@@ -124,7 +125,8 @@ export class WorkspaceFollower {
       const fresh = await this.deps.getHosts(true).catch(() => hosts)
       target = resolveFollowTarget(context, rows, fresh)
     }
-    if (target?.kind === 'unknown' && !target.orcaHostId && context.workspaceId) {
+    const unlisted = target?.kind === 'unknown' && !target.orcaHostId
+    if (context.workspaceId && (unlisted || matchesByFolderOnly(context, rows))) {
       const row = await this.deps.findOnPairedServers?.(context.workspaceId, hosts).catch(() => null)
       if (row) target = resolveFollowTarget(context, [row], hosts)
     }

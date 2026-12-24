@@ -77,6 +77,7 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
   const followDeps: FollowJumpDeps = {
     ...common,
     follow: () => ({ left: true, right: true }),
+    claimPane: () => undefined,
     isLatestJump: (seq) => seq === jumpSeq,
     hosts: () => [{ id: 'x', name: 'x' } as HostProfile],
     saveEndpoint: () => undefined,
