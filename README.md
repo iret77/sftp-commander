@@ -76,7 +76,10 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 
 An agent on any host Orca can chat on, including a paired Orca server, can give you a link such as "Open the logs in SFTP Commander". Click it and SFTP Commander opens that host and folder with the files already marked. The link only navigates and marks: it never copies, moves or deletes anything, and if the folder or a file is missing, no pane moves and the tab says why.
 
-Agents need to know the format. Install the bundled guide on each host where your agents run:
+Agents need to know the format, so each computer or server your agents run on needs the guide once:
+
+- **In SFTP Commander:** choose "Set up" in the notice at the bottom of the panel, or "Set up or remove" at the end of the host list. Pick this computer or a connected host; no terminal is needed. The guide goes into `~/.agents/skills` and into the skill folders of agents that use their own, such as Claude Code. A file you changed there is never overwritten or removed, and unchanged ones are kept up to date after a plugin update.
+- **In a terminal** on that host:
 
 ```bash
 npx skills add iret77/sftp-commander -g

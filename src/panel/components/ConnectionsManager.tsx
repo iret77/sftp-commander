@@ -8,6 +8,7 @@ import type {
   PaneEndpoint,
   PaneId
 } from '../../shared/types.ts'
+import { AgentLinkSetupRow } from './AgentLinkSetup.tsx'
 import { Icon } from './Icons.tsx'
 
 export interface ConnectionsManagerProps {
@@ -21,6 +22,7 @@ export interface ConnectionsManagerProps {
   onAssignToPane: (pane: PaneId, endpoint: PaneEndpoint) => Promise<void>
   onEditHost: (profile?: Partial<HostProfile>) => void
   onRefreshHosts: () => void
+  onSetUpAgentLinks: () => void
 }
 
 function getRealState(hostId: string, hostStates: Record<string, HostSftpState>): HostConnectionState {
@@ -245,6 +247,7 @@ export function ConnectionsManager(props: ConnectionsManagerProps) {
             <p>{t('panes.connections.emptyHint', { action: t('panes.common.newConnection') })}</p>
           </div>
         )}
+        <AgentLinkSetupRow onSetUp={props.onSetUpAgentLinks} />
       </div>
     </div>
   )

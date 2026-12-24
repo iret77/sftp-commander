@@ -317,9 +317,11 @@ textarea {
   border-color: transparent;
 }
 .btn.primary:hover:not(:disabled) {
+  background: var(--primary);
   filter: brightness(1.08);
 }
-.btn.danger {
+.btn.danger,
+.btn.danger:hover:not(:disabled) {
   background: var(--danger);
   color: var(--danger-fg);
   border-color: transparent;
@@ -1550,6 +1552,61 @@ textarea {
 .follow-status-line span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* One-time line about links from an agent's chat */
+.agent-link-hint {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11px;
+}
+.agent-link-hint-text {
+  flex: 1;
+  min-width: 0;
+}
+.agent-link-hint .btn {
+  flex-shrink: 0;
+}
+.agent-guide-dialog {
+  max-width: 460px;
+}
+.agent-guide-list {
+  display: flex;
+  flex-direction: column;
+}
+.agent-guide-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.agent-guide-row .btn {
+  flex-shrink: 0;
+}
+.agent-guide-info {
+  flex: 1;
+  min-width: 0;
+}
+.agent-guide-state,
+.agent-guide-error {
+  font-size: 11px;
+  color: var(--muted-fg);
+  overflow-wrap: anywhere;
+}
+.agent-guide-error {
+  color: var(--danger);
+}
+.agent-link-setup-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted-fg);
 }
 
 /* Transfers list (drawer in split layout, tab in tabs layout) */

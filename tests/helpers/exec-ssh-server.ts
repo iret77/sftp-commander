@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, chmod, lstat, open, readdir, stat, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, mkdir, open, readdir, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,10 +17,12 @@ const { STATUS_CODE } = require('ssh2/lib/protocol/SFTP.js') as { STATUS_CODE: R
  * and whose `exec` runs the command in /bin/sh, so the remote archive commands run for real over
  * the ssh2 transport. Like sshd, the channel's data goes to the command's stdin, and the client's
  * EOF, closing the channel or dropping the connection ends that stdin. Listens on 127.0.0.1 only, on a random port, for the duration of the test.
+ * With `writableHome`, that folder is where a session starts, paths resolve like under OpenSSH, and
+ * files and folders can be written.
  * With `setsid`, the command's shell leads its own process group, as under OpenSSH's sshd.
  */
 export async function startExecSshServer(
-  options: { setsid?: boolean } = {}
+  options: { setsid?: boolean; writableHome?: string } = {}
 ): Promise<{ port: number; password: string; close: () => Promise<void> }> {
   const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -96,9 +98,34 @@ export async function startExecSshServer(
             )
           }
           sftp.on('REALPATH', (reqId, p) => {
-            const path = !p || p === '.' ? tmpdir() : p
-            sftp.name(reqId, [{ filename: path, longname: path, attrs: toAttrs({ mode: 0o040755, size: 0, mtimeMs: 0 }) }])
+            const path = !p || p === '.' ? (options.writableHome ?? tmpdir()) : p
+            const reply = (path: string) =>
+              sftp.name(reqId, [{ filename: path, longname: path, attrs: toAttrs({ mode: 0o040755, size: 0, mtimeMs: 0 }) }])
+            if (!options.writableHome) reply(path)
+            else realpath(path).then(reply, () => sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE))
           })
+          if (options.writableHome) {
+            const answer = (reqId: number, done: Promise<unknown>) =>
+              void done.then(
+                () => sftp.status(reqId, STATUS_CODE.OK),
+                () => sftp.status(reqId, STATUS_CODE.FAILURE)
+              )
+            sftp.on('MKDIR', (reqId, p) => answer(reqId, mkdir(p)))
+            sftp.on('RMDIR', (reqId, p) => answer(reqId, rmdir(p)))
+            sftp.on('REMOVE', (reqId, p) => answer(reqId, unlink(p)))
+            sftp.on('RENAME', (reqId, from, to) => answer(reqId, rename(from, to)))
+            sftp.on('SETSTAT', (reqId) => sftp.status(reqId, STATUS_CODE.OK))
+            sftp.on('FSETSTAT', (reqId) => sftp.status(reqId, STATUS_CODE.OK))
+            sftp.on('FSTAT', (reqId, handle) => {
+              const fd = fileHandles.get(handle.toString())
+              if (!fd) return sftp.status(reqId, STATUS_CODE.FAILURE)
+              fd.stat().then((st) => sftp.attrs(reqId, toAttrs(st)), () => sftp.status(reqId, STATUS_CODE.FAILURE))
+            })
+            sftp.on('WRITE', (reqId, handle, offset, data) => {
+              const fd = fileHandles.get(handle.toString())
+              answer(reqId, fd ? fd.write(data, 0, data.length, offset) : Promise.reject(new Error('no handle')))
+            })
+          }
           sftp.on('STAT', (reqId, p) => statReply(reqId, p, false))
           sftp.on('LSTAT', (reqId, p) => statReply(reqId, p, true))
           sftp.on('OPENDIR', (reqId, p) => {
@@ -135,8 +162,9 @@ export async function startExecSshServer(
           const fileHandles = new Map<string, Awaited<ReturnType<typeof open>>>()
           sftp.on('OPEN', (reqId, p, flags) => {
             // Read-only: any write, create or truncate flag is refused like a read-only mount would.
-            if (flags !== 0x01) return sftp.status(reqId, STATUS_CODE.PERMISSION_DENIED)
-            open(p, 'r').then(
+            const exclusive = (flags & 0x20) !== 0
+            if (flags !== 0x01 && !options.writableHome) return sftp.status(reqId, STATUS_CODE.PERMISSION_DENIED)
+            open(p, flags === 0x01 ? 'r' : exclusive ? 'wx' : 'w').then(
               (fd) => {
                 const id = `f${nextH++}`
                 fileHandles.set(id, fd)

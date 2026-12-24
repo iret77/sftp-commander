@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+- Setting up links from an agent's chat no longer needs a terminal: "Set up" lists this computer and the connected hosts, and SFTP Commander puts the guide for agents into their skill folders there. A file you changed is never overwritten, unchanged ones are kept up to date after a plugin update, and the same place removes them. The panel offers it once; it stays available at the end of the host list.
+
+### Fixed
+- The label of a highlighted button stays readable while the pointer is on it.
+
 ## 1.0.0
 
 ### Added

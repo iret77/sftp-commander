@@ -19,6 +19,7 @@ import type {
 
 export type ModalState =
   | null
+  | { kind: 'agentGuide' }
   | { kind: 'host'; initial?: Partial<HostProfile>; attachToPane?: PaneId }
   | { kind: 'mkdir'; paneId: PaneId; side: Side }
   | { kind: 'newFile'; paneId: PaneId; side: Side }
