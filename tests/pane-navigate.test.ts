@@ -1,5 +1,5 @@
 import './helpers/isolated-home.ts'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -268,6 +268,20 @@ test('a host that is not connected yet is connected on demand and reported conne
   } finally {
     await worker.deactivate()
     await srv.close()
+    await tree.done()
+  }
+})
+
+test('a remote folder that can be entered but not listed is refused', async () => {
+  const tree = await tempTree()
+  await chmod(tree.a, 0o311)
+  try {
+    await withRemote(true, tree.b, async (worker, { hostId }) => {
+      await refused(worker.request('panes.navigate', { right: { host: hostId, path: tree.a } }), /right pane: cannot list/)
+      assert.equal((await worker.request('panes.navigate', { right: { host: hostId, path: tree.b } })).ok, true)
+    })
+  } finally {
+    await chmod(tree.a, 0o755)
     await tree.done()
   }
 })

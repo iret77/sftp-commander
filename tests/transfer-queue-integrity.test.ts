@@ -34,6 +34,7 @@ function createMemoryTransport(delayMs = 5, hostId = 'test-host'): MemoryTranspo
     async realpath(p) {
       return p
     },
+    checkListable: async () => undefined,
     async listDir() {
       return { path: '/', entries: [] }
     },

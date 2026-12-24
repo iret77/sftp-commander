@@ -12,13 +12,14 @@ import type {
   HostSftpState,
   ImagePreviewPayload,
   LineEnding,
-  PaneSaveInput,
-  PaneStateReport,
+  PaneId,
   PaneNavigateTarget,
+  PaneSaveInput,
   PanesNavigateResult,
+  PaneStateReport,
   PersistedSessionState,
-  ResolvedPaneTarget,
   PluginUserSettings,
+  ResolvedPaneTarget,
   SaveHostInput,
   SearchResultEntry,
   Side,
@@ -70,6 +71,9 @@ declare module 'orca' {
       output: { accepted: boolean; session: PersistedSessionState }
     }
 
+    /** The user, or following the workspace, starts to move a pane: anything asked for earlier no longer moves it. */
+    'session.paneMoved': { input: { paneId: PaneId }; output: { ok: boolean } }
+
     // Agent navigation (also served over the local control socket)
     /**
      * Points one or both panes at a host and folder. Everything is validated first (exact host
@@ -84,11 +88,13 @@ declare module 'orca' {
     }
     /** The text of an opened `.sftpcmd` file (see agent-link.ts); also shows the panel. */
     'agentLink.open': {
-      /** `auto`: the view just loaded, so maybe not a click (see agent-link.ts); `locale`: Orca's UI language. */
-      input: { text: string; auto: boolean; locale: string | null }
-      /** `alreadyShown`: nothing moved, this text was shown before; `held`: nothing moved, the view loaded because the user returned to its workspace. `lines`: what each pane shows. */
+      /** `auto`: the view just loaded, so maybe not a click (see link-views.ts); `view`: names the view; `locale`: Orca's UI language. */
+      input: { text: string; auto: boolean; view: string; locale: string | null }
+      /** `alreadyShown`: nothing moved, this text was shown before; `held`: nothing moved, Orca restored the view. `lines`: what each pane shows. */
       output: { status: 'shown' | 'alreadyShown' | 'held'; lines: string[]; panel: boolean }
     }
+    /** An open view of a `.sftpcmd` file is still there (see link-views.ts). */
+    'agentLink.alive': { input: { view: string }; output: { ok: boolean } }
     /** The panes as persisted: endpoint, folder and the revision that last moved each. */
     'panes.get': {
       output: { revision: number; left: PaneStateReport; right: PaneStateReport }

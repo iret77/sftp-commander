@@ -39,15 +39,16 @@ after(() => rm(dir, { recursive: true, force: true }))
 
 const calls = async (): Promise<string[][]> =>
   (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
-const option = (args: string[], name: string) => args[args.indexOf(name) + 1]
+const option = (args: string[], name: string) =>
+  args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1) ?? args[args.indexOf(name) + 1]
 
-async function mount() {
+async function mount(listed: object[] = []) {
   await rm(log, { force: true })
   const worker = await mountWorker(workerMod, {
     host: mockHost({
       results: {
         'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'Work', terminals: [] },
-        'workspace.list': { workspaces: [], truncated: false },
+        'workspace.list': { workspaces: listed, truncated: false },
         'agents.list': { agents: [] },
         'statusBar.update': { ok: true },
         'notifications.show': { delivered: true },
@@ -67,6 +68,21 @@ test('the focused workspace is found on its paired server', async () => {
     assert.equal(target?.kind, 'remote')
     assert.equal(target?.hostId, 'orca-env:env-1')
     assert.equal(target?.path, '/srv/work')
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('a local workspace in the same folder, for which Orca names no project, is not taken for the paired one', async () => {
+  const worker = await mount([
+    { id: 'identity:local-1', kind: 'worktree', name: 'Work', path: '/srv/work', branch: 'main', hostId: 'local' }
+  ])
+  try {
+    assert.equal((await worker.request('workspace.follow.current')).target?.hostId, 'orca-env:env-1')
+    const res = await worker.request('terminal.openHere', {
+      side: 'remote', hostId: 'orca-env:env-1', path: '/srv/work', isDirectory: true
+    })
+    assert.equal(res.terminalId, 'term-9')
   } finally {
     await worker.deactivate()
   }
@@ -98,7 +114,7 @@ test('a handoff starts the agent on the paired server and refuses a local copy f
   await writeFile(file, 'boom\n')
   const handoff = async (content: 'tail' | 'copy') => {
     const { jobId } = await worker.request('agent.handoffStart', {
-      side: 'local', path: file, workspaceId: ID, agent: 'claude', prompt: 'Look', content
+      side: 'local', path: file, workspaceId: ID, agent: 'claude', prompt: '--look', content
     })
     for (;;) {
       const state = await worker.request('agent.handoffStatus', { jobId })
@@ -114,9 +130,30 @@ test('a handoff starts the agent on the paired server and refuses a local copy f
     assert.equal(done.terminalId, 'term-10')
     const [args] = await calls()
     assert.equal(option(args, '--agent'), 'claude')
-    assert.match(option(args, '--prompt'), /^Look[\s\S]*boom/)
+    assert.match(option(args, '--prompt'), /^--look[\s\S]*boom/)
+    assert.ok(args.some((a) => a.startsWith('--prompt=--look')), 'Orca must not read the prompt as an option')
     assert.equal((await handoff('copy')).status, 'error')
     assert.equal((await calls()).length, 1)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('a file on the paired server itself is named to the agent there, its lines are not passed on', async () => {
+  const worker = await mount()
+  try {
+    const { jobId } = await worker.request('agent.handoffStart', {
+      side: 'remote', hostId: 'orca-env:env-1', path: '/srv/app.log', workspaceId: ID, agent: 'claude', prompt: 'Look', content: 'tail'
+    })
+    let state = await worker.request('agent.handoffStatus', { jobId })
+    while (state.status === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      state = await worker.request('agent.handoffStatus', { jobId })
+    }
+    // The file cannot be read from here at all: only the agent on the server needs it.
+    assert.equal(state.status, 'done')
+    const [args] = await calls()
+    assert.match(option(args, '--prompt'), /^Look\n\nRead the last lines[\s\S]*"\/srv\/app\.log"$/)
   } finally {
     await worker.deactivate()
   }

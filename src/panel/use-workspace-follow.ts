@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import '../protocol.ts'
 import type { HostProfile, HostSftpState, PaneEndpoint, PaneId } from '../shared/types.ts'
 import {
-  DEFAULT_FOLLOW_FLAGS,
+  followPaneFor,
   type FollowWorkspaceFlags,
   sanitizeFollowFlags,
   type WorkspaceFollowTarget
@@ -25,6 +25,7 @@ export interface WorkspaceFollowDeps {
   connectHost: (hostId: string) => Promise<boolean>
   /** Per-pane navigation tokens shared with every other navigation in the panel. */
   navTokens: PaneNavTokens
+  claimPane: FollowJumpDeps['claimPane']
   notify: (text: string, isError?: boolean) => void
   hostsRef: MutableRef<HostProfile[]>
   hostStatesRef: MutableRef<Record<string, HostSftpState>>
@@ -41,20 +42,28 @@ export interface WorkspaceFollowDeps {
  */
 export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   const [target, setTarget] = useState<WorkspaceFollowTarget | null>(null)
-  const [follow, setFollowState] = useState<FollowWorkspaceFlags>(DEFAULT_FOLLOW_FLAGS)
+  /** Null until the saved settings are here: nothing may act on, show or save the defaults before. */
+  const [follow, setFollowState] = useState<FollowWorkspaceFlags | null>(null)
   const followRef = useRef(follow)
   const depsRef = useRef(deps)
   depsRef.current = deps
   const jumpSeq = useRef(0)
-  /** The saved settings. Until they are here nothing may act on, or save, the defaults. */
-  const savedFlags = useRef<Promise<void> | null>(null)
-  savedFlags.current ??= orca.plugin
-    .request('workspace.follow.flags')
-    .then((raw) => {
-      followRef.current = sanitizeFollowFlags(raw)
-      setFollowState(followRef.current)
-    })
-    .catch(() => undefined)
+  const loading = useRef<Promise<boolean> | null>(null)
+  /** Resolves once the saved settings are here; false when they could not be loaded (the next call tries again). */
+  const loadFlags = useCallback((): Promise<boolean> => {
+    loading.current ??= orca.plugin.request('workspace.follow.flags').then(
+      (raw) => {
+        followRef.current = sanitizeFollowFlags(raw)
+        setFollowState(followRef.current)
+        return true
+      },
+      () => {
+        loading.current = null
+        return false
+      }
+    )
+    return loading.current
+  }, [])
 
   const targetRef = useRef<WorkspaceFollowTarget | null>(null)
   targetRef.current = target
@@ -63,6 +72,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
     const d = depsRef.current
     return {
       navTokens: d.navTokens,
+      claimPane: d.claimPane,
       getPane: d.getPane,
       patchPane: d.patchPane,
       loadPaneDirectory: d.loadPaneDirectory,
@@ -79,14 +89,19 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   const jumpTo = useCallback(
     async (next: WorkspaceFollowTarget) => {
       const seq = ++jumpSeq.current
-      await savedFlags.current
+      const deps = moveDeps()
+      const paneId = followPaneFor(next)
+      const token = paneId && deps.navTokens[paneId]
+      if (!(await loadFlags())) return
+      // The pane was moved while the settings loaded: that is newer than this jump.
+      if (paneId && deps.navTokens[paneId] !== token) return
       await runFollowJump(next, seq, {
-        ...moveDeps(),
-        follow: () => followRef.current,
+        ...deps,
+        follow: () => followRef.current ?? { left: false, right: false },
         isLatestJump: (s) => s === jumpSeq.current
       })
     },
-    [moveDeps]
+    [loadFlags, moveDeps]
   )
 
   /** The "Go to workspace" button of `paneId`: that pane moves to the focused workspace now. */
@@ -96,6 +111,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   )
 
   useEffect(() => {
+    void loadFlags()
     const sub = orca.plugin.on('workspace.follow', (event) => {
       setTarget(event.target)
       if (event.jump && event.target) void jumpTo(event.target)
@@ -107,10 +123,10 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
       })
       .catch(() => undefined)
     return () => sub.dispose()
-  }, [jumpTo])
+  }, [jumpTo, loadFlags])
 
-  const setFollow = useCallback(async (paneId: PaneId, on: boolean) => {
-    await savedFlags.current
+  const setFollow = useCallback((paneId: PaneId, on: boolean) => {
+    if (!followRef.current) return
     const next = { ...followRef.current, [paneId]: on }
     followRef.current = next
     setFollowState(next)

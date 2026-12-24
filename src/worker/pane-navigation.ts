@@ -224,6 +224,15 @@ async function resolveRemoteFolder(paneId: PaneId, transport: RemoteTransport, p
       path: canonical
     })
   }
+  try {
+    await transport.checkListable(canonical)
+  } catch (err) {
+    throw new PaneNavigationError('access_denied', `cannot list ${canonical} on ${transport.hostName}: ${errorText(err)}`, {
+      pane: paneId,
+      host: transport.hostName,
+      path: canonical
+    })
+  }
   return canonical
 }
 

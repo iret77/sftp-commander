@@ -46,7 +46,8 @@ export function WorkspaceButton(props: {
   paneId: PaneId
   /** The focused workspace's name; null without one. */
   workspaceName: string | null
-  auto: boolean
+  /** Null while the saved setting is not loaded. */
+  auto: boolean | null
   onGo: () => void
   onToggleAuto: (on: boolean) => void
 }) {
@@ -126,7 +127,8 @@ export function WorkspaceButton(props: {
             ref={itemRef}
             type="button"
             role="menuitemcheckbox"
-            aria-checked={props.auto}
+            aria-checked={props.auto ?? false}
+            disabled={props.auto === null}
             class="workspace-menu-item"
             onClick={() => props.onToggleAuto(!props.auto)}
           >
@@ -160,7 +162,7 @@ export function workspaceForPane(
 }
 
 /** The status line naming the workspace the panel follows. */
-export function FollowStatusLine(props: { target: WorkspaceFollowTarget | null; follow: FollowWorkspaceFlags }) {
+export function FollowStatusLine(props: { target: WorkspaceFollowTarget | null; follow: FollowWorkspaceFlags | null }) {
   const { target } = props
   if (!target) return null
   const pane = followPaneFor(target)
@@ -170,7 +172,7 @@ export function FollowStatusLine(props: { target: WorkspaceFollowTarget | null; 
     text = target.orcaHostId
       ? t('app.follow.status.unknownHost', { workspace: target.name })
       : t('app.follow.status.unlisted', { workspace: target.name })
-  } else if (pane && !props.follow[pane]) {
+  } else if (pane && props.follow && !props.follow[pane]) {
     text = t('app.follow.status.off', { workspace: target.name })
   } else if (target.kind === 'local') {
     text = t('app.follow.status.local', { workspace: target.name })

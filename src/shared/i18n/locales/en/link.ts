@@ -17,5 +17,5 @@ export default {
   'link.error.notAFolder': 'Not a folder on {host}: {path}',
   'link.error.denied': 'No access to this folder on {host}: {path}',
   'link.error.missingEntries': 'Not found in {path}: {names}',
-  'link.error.superseded': 'The panes stay as they are: a later request moved them.'
+  'link.error.superseded': 'The panes stay as they are: another folder was opened meanwhile.'
 }

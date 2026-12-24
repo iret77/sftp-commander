@@ -1,6 +1,7 @@
 /** SFTP methods that send a request and answer through their last argument, a callback. */
 const SFTP_REQUEST_METHODS = [
   'realpath',
+  'opendir',
   'readdir',
   'stat',
   'lstat',

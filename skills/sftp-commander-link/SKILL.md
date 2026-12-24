@@ -26,7 +26,7 @@ You write a small `.sftpcmd` file on the host you run on and link to it in your 
    [Open the logs in SFTP Commander](/home/me/.config/orca/chat-scratch/1234/open.sftpcmd)
    ```
 
-4. Do not claim that the folder is open. Nothing moves until the user clicks the link or selects its tab, and you get no answer back.
+4. Do not claim that the folder is open. Nothing moves until the user clicks the link or its tab comes to the front, and you get no answer back. After Orca was restarted, the tab may ask the user to press "Show in SFTP Commander" for the first new link.
 
 ## Rules
 

@@ -29,6 +29,7 @@ function folderTransport(hostId: string): RemoteTransport {
     mode: 'ssh2-sftp',
     isAlive: true,
     realpath: async (p) => p,
+    checkListable: async () => undefined,
     listDir: (p) => listLocalDir(p, { strict: true }),
     async stat(p) {
       const st = await stat(p)

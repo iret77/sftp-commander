@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { chmod, lstat, open, readdir, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, chmod, lstat, open, readdir, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -102,8 +103,11 @@ export async function startExecSshServer(
           sftp.on('LSTAT', (reqId, p) => statReply(reqId, p, true))
           sftp.on('OPENDIR', (reqId, p) => {
             stat(p).then(
-              (st) => {
+              async (st) => {
                 if (!st.isDirectory()) return sftp.status(reqId, STATUS_CODE.NO_SUCH_FILE)
+                // Like OpenSSH, which opens the folder here: one that cannot be read is refused now.
+                const readable = await access(p, constants.R_OK).then(() => true, () => false)
+                if (!readable) return sftp.status(reqId, STATUS_CODE.PERMISSION_DENIED)
                 const id = `d${nextH++}`
                 dirHandles.set(id, { path: p, done: false })
                 sftp.handle(reqId, Buffer.from(id))

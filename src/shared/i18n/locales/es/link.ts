@@ -19,5 +19,5 @@ export default {
   'link.error.notAFolder': 'No es una carpeta en {host}: {path}',
   'link.error.denied': 'Sin acceso a esta carpeta en {host}: {path}',
   'link.error.missingEntries': 'No se encontró en {path}: {names}',
-  'link.error.superseded': 'Los paneles se quedan como están: una solicitud posterior ya los movió.'
+  'link.error.superseded': 'Los paneles se quedan como están: entretanto ya se abrió otra carpeta.'
 } satisfies Record<keyof typeof en, string>

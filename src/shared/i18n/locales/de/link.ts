@@ -19,5 +19,5 @@ export default {
   'link.error.notAFolder': 'Kein Ordner auf {host}: {path}',
   'link.error.denied': 'Kein Zugriff auf diesen Ordner auf {host}: {path}',
   'link.error.missingEntries': 'Nicht gefunden in {path}: {names}',
-  'link.error.superseded': 'Die Bereiche bleiben, wie sie sind: Eine spätere Anfrage hat sie schon bewegt.'
+  'link.error.superseded': 'Die Bereiche bleiben, wie sie sind: Inzwischen wurde schon ein anderer Ordner geöffnet.'
 } satisfies Record<keyof typeof en, string>

@@ -98,6 +98,15 @@ export function findFocusedWorkspace(
 }
 
 /**
+ * Whether the row `findFocusedWorkspace` picks rests on the folder alone, because Orca names no project
+ * for it: the workspace may as well be the one in the same folder on a paired server.
+ */
+export function matchesByFolderOnly(context: FocusedWorkspaceContext, rows: readonly OrcaWorkspaceRow[] | null): boolean {
+  const row = context?.workspaceId && rows ? findFocusedWorkspace(context, rows) : null
+  return row !== null && row.id !== context?.workspaceId && !row.projectId
+}
+
+/**
  * Maps Orca's host id of a workspace to a plugin host profile: `local` (or none) is this computer,
  * `ssh:<target>` the Orca SSH host `orca-ssh:<target>` (or the Remote Orca Server tunnelled over that
  * target), `runtime:<id>` the Remote Orca Server `orca-env:<id>`. Null for a host with no profile.

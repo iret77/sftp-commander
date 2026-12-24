@@ -19,5 +19,5 @@ export default {
   'link.error.notAFolder': 'Não é uma pasta em {host}: {path}',
   'link.error.denied': 'Sem acesso a esta pasta em {host}: {path}',
   'link.error.missingEntries': 'Não encontrado em {path}: {names}',
-  'link.error.superseded': 'Os painéis ficam como estão: um pedido posterior já os moveu.'
+  'link.error.superseded': 'Os painéis ficam como estão: enquanto isso, outra pasta já foi aberta.'
 } satisfies Record<keyof typeof en, string>
