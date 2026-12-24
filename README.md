@@ -15,7 +15,7 @@ SFTP bridge built into the **Orca IDE** sidebar with unified support for:
 
 ## Why SFTP Commander
 
-SFTP Bridge, the plugin this one continues, has not been updated since 1 December 2026; the fixes below were offered there as pull requests and are still open. SFTP Commander is actively maintained and adds:
+SFTP Commander started from SFTP Bridge and is now an independent, actively maintained project. What you get:
 
 - **Verified hosts:** SSH host keys are checked against your `known_hosts`, honouring `StrictHostKeyChecking`, `HostKeyAlias`, `UserKnownHostsFile` and `~/.ssh/config` aliases, before any password is sent.
 - **No silent data loss:** renames, new files, backups, extracting and compressing do not replace existing files without asking, and downloads cannot write outside their target folder.
@@ -87,16 +87,16 @@ Translations live in `src/shared/i18n/locales/<locale>/`; English (`en`) is the 
 
 ## Credits
 
-SFTP Commander started as a fork of [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) by [Hygor Fragas](https://github.com/hygorfragas), released under the MIT License. All of its features come from his work. Many thanks for building it and sharing it as open source.
+SFTP Commander started as a fork of [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) by [Hygor Fragas](https://github.com/hygorfragas), released under the MIT License. His work is the foundation of this plugin. Many thanks for building it and sharing it as open source.
 
-This version adds:
+The first changes made here were:
 - localization (English, Português (Brasil), Español, Deutsch);
 - security fixes: host-key verification, and protection against server-supplied file names writing outside the download folder;
 - data-loss fixes: rename, new file, backups, editor saves, transfer queue;
 - confirmation before extracting or compressing over existing files, and cancellable archive jobs;
 - respect for your `~/.ssh/config` host-key and user settings.
 
-All of these changes were offered upstream as pull requests ([hygorfragas/sftp-bridge#1–#11](https://github.com/hygorfragas/sftp-bridge/pulls)). This project is a continuation for users who want them now, not a replacement for the original.
+These changes were contributed back as pull requests ([#1–#11](https://github.com/hygorfragas/sftp-bridge/pulls?q=is%3Apr+is%3Amerged)) and are part of [SFTP Bridge 0.4.0](https://github.com/hygorfragas/sftp-bridge/releases/tag/v0.4.0). The two projects have developed independently since. Commander controls, workspace following, bookmarks and folder sync were added in SFTP Commander.
 
 ## License
 
