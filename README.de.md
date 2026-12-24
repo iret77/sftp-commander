@@ -15,7 +15,7 @@ SFTP direkt in der Seitenleiste der **Orca IDE**, mit einheitlicher Unterstützu
 
 ## Warum SFTP Commander
 
-SFTP Bridge, das Plugin, das hier fortgeführt wird, wurde seit dem 1. Dezember 2026 nicht mehr aktualisiert; die Korrekturen unten liegen dort als Pull Requests und sind noch offen. SFTP Commander wird aktiv gepflegt und bringt:
+SFTP Commander ist aus SFTP Bridge entstanden und heute ein eigenständiges, aktiv gepflegtes Projekt. Das bekommst du:
 
 - **Geprüfte Hosts:** SSH-Host-Schlüssel werden gegen deine `known_hosts` geprüft, unter Beachtung von `StrictHostKeyChecking`, `HostKeyAlias`, `UserKnownHostsFile` und Aliassen aus `~/.ssh/config`, bevor ein Passwort gesendet wird.
 - **Kein stiller Datenverlust:** Umbenennen, neue Dateien, Backups, Entpacken und Komprimieren ersetzen vorhandene Dateien nicht ohne Rückfrage, und Downloads können nicht außerhalb ihres Zielordners schreiben.
@@ -87,16 +87,16 @@ Die Übersetzungen liegen in `src/shared/i18n/locales/<locale>/`; Englisch (`en`
 
 ## Danksagung
 
-SFTP Commander begann als Fork von [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas), veröffentlicht unter der MIT-Lizenz. Alle Funktionen stammen aus seiner Arbeit. Vielen Dank, dass er sie gebaut und als Open Source geteilt hat.
+SFTP Commander begann als Fork von [SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas), veröffentlicht unter der MIT-Lizenz. Seine Arbeit ist die Grundlage dieses Plugins. Vielen Dank, dass er sie gebaut und als Open Source geteilt hat.
 
-Diese Version ergänzt:
+Die ersten Änderungen hier waren:
 - Übersetzungen (English, Deutsch, Español, Português (Brasil));
 - Sicherheitskorrekturen: Prüfung der Host-Schlüssel und Schutz davor, dass vom Server gelieferte Dateinamen außerhalb des Download-Ordners schreiben;
 - Korrekturen gegen Datenverlust: Umbenennen, neue Datei, Backups, Speichern im Editor, Übertragungswarteschlange;
 - Rückfrage, bevor Entpacken oder Komprimieren vorhandene Dateien überschreibt, und abbrechbare Archiv-Jobs;
 - Beachtung deiner Host-Schlüssel- und Benutzereinstellungen aus `~/.ssh/config`.
 
-Alle diese Änderungen wurden dem Original als Pull Requests angeboten ([hygorfragas/sftp-bridge#1–#11](https://github.com/hygorfragas/sftp-bridge/pulls)). Dieses Projekt ist eine Fortführung für alle, die sie jetzt nutzen wollen, kein Ersatz für das Original.
+Diese Änderungen gingen als Pull Requests ([#1–#11](https://github.com/hygorfragas/sftp-bridge/pulls?q=is%3Apr+is%3Amerged)) an das Original zurück und sind in [SFTP Bridge 0.4.0](https://github.com/hygorfragas/sftp-bridge/releases/tag/v0.4.0) enthalten. Seitdem entwickeln sich beide Projekte unabhängig voneinander. Commander-Bedienung, Workspace-Folgen, Lesezeichen und Ordnerabgleich kamen in SFTP Commander hinzu.
 
 ## Lizenz
 
