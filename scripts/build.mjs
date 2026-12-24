@@ -82,6 +82,7 @@ async function stageCleanPluginDir() {
   await mkdir(resolve(stage, 'assets'), { recursive: true })
   await mkdir(resolve(stage, 'scripts'), { recursive: true })
   await mkdir(resolve(stage, 'editor'), { recursive: true })
+  await mkdir(resolve(stage, 'skills/sftp-commander-link'), { recursive: true })
   await Promise.all([
     copyFile(resolve(root, 'orca-plugin.json'), resolve(stage, 'orca-plugin.json')),
     copyFile(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE')),
@@ -95,7 +96,11 @@ async function stageCleanPluginDir() {
     copyFile(resolve(root, 'panel/styles.css'), resolve(stage, 'panel/styles.css')),
     copyFile(resolve(root, 'editor/index.html'), resolve(stage, 'editor/index.html')),
     copyFile(resolve(root, 'editor/editor.js'), resolve(stage, 'editor/editor.js')),
-    copyFile(resolve(root, 'scripts/sftp-commander-ctl.mjs'), resolve(stage, 'scripts/sftp-commander-ctl.mjs'))
+    copyFile(resolve(root, 'scripts/sftp-commander-ctl.mjs'), resolve(stage, 'scripts/sftp-commander-ctl.mjs')),
+    copyFile(
+      resolve(root, 'skills/sftp-commander-link/SKILL.md'),
+      resolve(stage, 'skills/sftp-commander-link/SKILL.md')
+    )
   ])
 }
 
@@ -111,12 +116,13 @@ if (watchMode) {
       })
     }
   }
-  const [workerCtx, panelCtx] = await Promise.all([
+  const [workerCtx, panelCtx, editorCtx] = await Promise.all([
     esbuild.context({ ...workerOptions, plugins: [...workerOptions.plugins, stagePlugin] }),
-    esbuild.context({ ...panelOptions, plugins: [stagePlugin] })
+    esbuild.context({ ...panelOptions, plugins: [stagePlugin] }),
+    esbuild.context({ ...editorOptions, plugins: [stagePlugin] })
   ])
   await copyStaticAssets()
-  await Promise.all([workerCtx.watch(), panelCtx.watch()])
+  await Promise.all([workerCtx.watch(), panelCtx.watch(), editorCtx.watch()])
   console.log('[sftp-commander] watching worker and panel bundles (staged at ./plugin)...')
 } else {
   await Promise.all([esbuild.build(workerOptions), esbuild.build(panelOptions), esbuild.build(editorOptions), copyStaticAssets()])

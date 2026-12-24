@@ -42,16 +42,15 @@ export interface FilePaneProps {
   transferDirection?: TransferDirection | null
   path: string
   homePath: string
-  /** The "Go to workspace" button next to Home: its tooltip, and whether a workspace is in focus. */
-  workspaceButton: { title: string; enabled: boolean }
-  onGoToWorkspace: () => void
+  /** The workspace button next to Home. */
+  workspaceButton: ComponentChildren
   entries: FileEntry[]
   loading: boolean
   error: string | null
   connected: boolean
   showHidden: boolean
   narrow?: boolean
-  /** Shown in the pane header after the endpoint picker (workspace chip, follow toggle, bookmarks). */
+  /** Shown in the pane header after the endpoint picker (workspace chip, bookmarks). */
   headerAccessory?: ComponentChildren
   selectedPaths: Set<string>
   onSelectEndpoint: (endpoint: PaneEndpoint) => void
@@ -699,15 +698,7 @@ export function FilePane(props: FilePaneProps) {
             >
               <Icon name="home" size={13} />
             </button>
-            <button
-              class="icon-btn"
-              title={props.workspaceButton.title}
-              aria-label={props.workspaceButton.title}
-              disabled={!props.workspaceButton.enabled}
-              onClick={props.onGoToWorkspace}
-            >
-              <Icon name="git-branch" size={13} />
-            </button>
+            {props.workspaceButton}
           </div>
 
           {props.narrow && (

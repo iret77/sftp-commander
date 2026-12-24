@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0
+
+### Added
+- Links from an agent's chat: an agent, also on a paired Orca server, can give you a link that opens a folder of its host in SFTP Commander with files already marked. The link only navigates and marks. `skills/sftp-commander-link/SKILL.md` teaches agents the format; see "Links from an agent's chat" in the README.
+
+### Changed
+- The workspace button (branch icon) replaces the "Follow workspace" checkbox. It opens the focused workspace's folder; its arrow menu holds "Open automatically on workspace change". Your setting is kept.
+- Messages about a workspace that could not be opened no longer say "Not following" after a click.
+
+### Fixed
+- Workspaces on a paired Orca server are found: the workspace button, automatic opening, "Open terminal here" and "Hand to an agent" work for them.
+
 ## 0.9.4
 
 ### Fixed

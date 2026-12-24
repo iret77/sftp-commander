@@ -206,7 +206,7 @@ test('the worker moves panes only when the focused workspace changes, mapped to 
     assert.deepEqual(posts[5], { target: null, jump: false })
 
     // The existing workspace hint stays.
-    assert.ok(worker.posts.some((p) => p.event === 'workspace.hint'))
+    assert.ok(worker.posts.some((p) => p.event === 'workspace.follow'))
   } finally {
     await worker.deactivate()
   }

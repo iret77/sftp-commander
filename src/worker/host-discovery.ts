@@ -134,14 +134,44 @@ function parseOrcaStatus(item?: OrcaHostListItem): 'connected' | 'connecting' | 
   return 'disconnected'
 }
 
-export async function runOrcaCliJson<T>(args: string[]): Promise<T | null> {
-  const candidates = [
-    process.env.ORCA_CLI_COMMAND,
-    '/Applications/Orca.app/Contents/Resources/bin/orca',
-    'orca'
-  ].filter(Boolean) as string[]
+function orcaCliCandidates(): string[] {
+  return [process.env.ORCA_CLI_COMMAND, '/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'].filter(
+    Boolean
+  ) as string[]
+}
 
+/**
+ * Runs an Orca command that changes something, exactly once: the next candidate is tried only when
+ * the one before does not exist, never after a failure or a timeout, which may have had its effect.
+ * Rejects with Orca's own message.
+ */
+export async function runOrcaCliAction<T>(args: string[], candidates = orcaCliCandidates()): Promise<T> {
   for (const bin of candidates) {
+    let stdout: string
+    try {
+      stdout = (await execFileAsync(bin, [...args, '--json'], { timeout: 30_000, maxBuffer: 2 * 1024 * 1024 })).stdout
+    } catch (err) {
+      const failed = err as { code?: unknown; killed?: boolean; stdout?: string }
+      if (failed.code === 'ENOENT') continue
+      // Never the error's own text: it repeats the whole command line, prompt included.
+      if (failed.killed || !failed.stdout) throw new Error(t('worker.error.orcaCommand', { detail: String(failed.code ?? 'timeout') }))
+      stdout = failed.stdout
+    }
+    type Answer = { ok?: boolean; result?: T; error?: { message?: string } }
+    let parsed: Answer | undefined
+    try {
+      parsed = JSON.parse(stdout) as Answer
+    } catch {
+      // Not an answer of this command; reported below
+    }
+    if (parsed?.ok && parsed.result) return parsed.result
+    throw new Error(t('worker.error.orcaCommand', { detail: parsed?.error?.message ?? 'no answer' }))
+  }
+  throw new Error(t('worker.error.orcaCommandMissing'))
+}
+
+export async function runOrcaCliJson<T>(args: string[]): Promise<T | null> {
+  for (const bin of orcaCliCandidates()) {
     try {
       const { stdout } = await execFileAsync(bin, [...args, '--json'], {
         timeout: 4000,

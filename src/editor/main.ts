@@ -1,43 +1,75 @@
+import { setLocale, t } from '../shared/i18n/index.ts'
+
 /**
  * The view of a `.sftpcmd` file: an agent's request to show folders (and mark files) in the panel.
- * Opening the file hands its text to the worker, which validates it and moves the panes. The view
- * never edits the file. Prototype for #43.
+ * It hands the text to the worker, which validates it and moves the panes; it never edits the file.
+ *
+ * Orca reads a file outside the workspace again only when its link is clicked, so a new text in an
+ * open view is a click as well. That is how all links of one chat share one file and one tab: Orca
+ * has no way to close a plugin's editor tab.
  */
 const statusLine = document.getElementById('status') as HTMLElement
-const again = document.getElementById('again') as HTMLButtonElement
-again.textContent = 'Show again'
+const showButton = document.getElementById('show') as HTMLButtonElement
+
+/** Orca's UI language. A view may load before Orca has told it, so it is read again for each request. */
+function applyLocale(): string | null {
+  const locale = typeof orca.locale === 'string' ? orca.locale : null
+  document.documentElement.lang = setLocale(locale)
+  showButton.textContent = t('link.show')
+  return locale
+}
+applyLocale()
 
 let busy = false
-let lastText: string | null = null
+let current: string | null = null
+/** The newest text that arrived while another one was being shown. */
+let waiting: string | null = null
 
-async function run(text: string): Promise<void> {
-  if (busy) return
+function setStatus(state: 'busy' | 'ok' | 'error', lines: string[]): void {
+  statusLine.dataset.state = state
+  statusLine.replaceChildren(
+    ...lines.map((line) => {
+      const p = document.createElement('p')
+      p.textContent = line
+      return p
+    })
+  )
+}
+
+async function show(text: string, auto: boolean): Promise<void> {
+  if (busy) {
+    waiting = text
+    return
+  }
   busy = true
-  statusLine.dataset.state = 'busy'
-  statusLine.textContent = 'Opening in SFTP Commander …'
+  const locale = applyLocale()
+  showButton.disabled = true
+  setStatus('busy', [t('link.busy')])
   try {
-    const result = (await orca.plugin.request('agentLink.open', { text }, { timeoutMs: 60_000 })) as unknown as {
-      summary: string
-      panel: boolean
-    }
-    statusLine.dataset.state = 'ok'
-    statusLine.textContent = result.panel ? result.summary : `${result.summary} (Open the SFTP Commander panel to see it.)`
+    const result = await orca.plugin.request('agentLink.open', { text, auto, locale }, { timeoutMs: 60_000 })
+    if (result.status === 'alreadyShown') setStatus('ok', [t('link.alreadyShown')])
+    else setStatus('ok', result.panel ? result.lines : [...result.lines, t('link.openPanel')])
   } catch (err) {
-    statusLine.dataset.state = 'error'
-    statusLine.textContent = err instanceof Error ? err.message : String(err)
+    setStatus('error', [err instanceof Error ? err.message : String(err)])
   } finally {
     busy = false
+    showButton.disabled = false
+  }
+  if (waiting !== null) {
+    const next = waiting
+    waiting = null
+    if (next !== text) void show(next, false)
   }
 }
 
-// Once per opened view: a document Orca replays or an agent rewrites later must not move panes again.
 orca.document?.onDidChange((doc) => {
   const text = doc.content.kind === 'text' ? doc.content.text : ''
-  const first = lastText === null
-  lastText = text
-  if (first) void run(text)
+  // Orca may send the same document again; only a new text is a new request.
+  if (text === current) return
+  const justLoaded = current === null
+  current = text
+  void show(text, justLoaded)
 })
-again.addEventListener('click', () => {
-  if (lastText !== null) void run(lastText)
+showButton.addEventListener('click', () => {
+  if (current !== null) void show(current, false)
 })
-export {}

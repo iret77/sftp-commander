@@ -30,7 +30,7 @@ Drücke in der Dateiliste erst `/`, dann **A** (Ansehen), **B** (Bearbeiten), **
 
 Alle Befehle sind anklickbar. Kopieren, Verschieben und Löschen gelten für die sichtbaren Markierungen, sonst für den Eintrag am Cursor. Ein Doppelklick überträgt keine Datei. Verschieben setzt ein freies Ziel voraus und lehnt symbolische Links ab. Jeder Eintrag wird kopiert und bytegenau verglichen, bevor die Originale entfernt werden. Bei einem Abbruch können Dateien in beiden Ordnern liegen.
 
-- **Folgt deinem Orca-Workspace:** Wechselst du in Orca den Workspace, springt das Panel auf dessen Host und Ordner: ein lokaler Workspace ins linke Fenster, ein Workspace auf einem SSH-Host oder Remote Orca Server ins rechte. Die Checkbox „Workspace folgen“ pro Fenster schaltet das ab. Der Branch-Button neben Home öffnet jederzeit den Ordner des fokussierten Workspace in diesem Fenster und wechselt dafür bei Bedarf auf dessen Host.
+- **Folgt deinem Orca-Workspace:** Wechselst du in Orca den Workspace, springt das Panel auf dessen Host und Ordner: ein lokaler Workspace ins linke Fenster, ein Workspace auf einem SSH-Host oder Remote Orca Server ins rechte. Der Workspace-Button (Branch-Symbol) neben Home öffnet jederzeit den Ordner des fokussierten Workspace in diesem Fenster und wechselt dafür bei Bedarf auf dessen Host; in seinem Pfeilmenü schaltet „Bei Workspace-Wechsel automatisch öffnen“ das Mitspringen pro Fenster ein oder aus.
 - **Lesezeichen pro Host:** Der Stern im Kopf jedes Fensters zeigt den Ordner des aktiven Workspace, deine Lesezeichen für diesen Host und deine gemerkten Abgleiche; „Ordner merken“ steht auch im Kontextmenü.
 - **Ordner abgleichen mit Vorschau:** „Ordner abgleichen“ vergleicht die Ordner beider Fenster nach Größe und Änderungsdatum und zeigt, was neu, geändert oder nur auf dem Ziel ist, bevor etwas übertragen wird. Übertragen wird über die normale Warteschlange; Dateien, die nur auf dem Ziel liegen, werden erst gelöscht, wenn du das einschaltest. Abgleiche lassen sich merken und aus den Lesezeichen erneut starten.
 - **Terminal hier öffnen:** öffnet ein Terminal im aktiven Orca-Workspace, per SSH direkt im angezeigten Ordner.
@@ -70,7 +70,23 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 - Jeder Ordner muss existieren und ein Ordner sein; er wird auf seinen echten Pfad aufgelöst. Wird das Ziel eines Fensters abgelehnt, bewegt sich keines der beiden, und kein Fenster weicht je auf einen Home-Ordner aus.
 - `--open` zeigt zusätzlich das Panel (`orca plugin open <publisher>.sftp-commander`; der Key wird in `orca plugin list` nachgeschlagen, oder `--plugin-key` angeben).
 - Die CLI spricht mit dem Plugin über einen privaten Unix-Socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, sonst `~/.config/sftp-commander/control.sock`; Ordner `0700`, Socket `0600`; `SFTP_COMMANDER_SOCKET` setzt einen anderen Pfad). Es gibt keinen TCP-Port.
-- Agenten auf einer entfernten Orca-Laufzeit ohne Fenster (`orca serve`) erreichen diesen Socket nicht: Dafür bräuchte Orca ein autorisiertes RPC-Relay für Plugins, das es noch nicht gibt. Die CLI meldet dann `no_control_socket`.
+- Agenten auf einem anderen Host, etwa einem gekoppelten Orca-Server, erreichen diesen Socket nicht; die CLI meldet dort `no_control_socket`. Sie geben dir stattdessen einen Link:
+
+## Links aus dem Chat eines Agenten
+
+Ein Agent auf jedem Host, auf dem Orca chatten kann, auch auf einem gekoppelten Orca-Server, kann dir einen Link wie „Logs in SFTP Commander öffnen“ geben. Ein Klick, und SFTP Commander öffnet diesen Host und Ordner, die Dateien sind schon markiert. Der Link navigiert und markiert nur: Er kopiert, verschiebt und löscht nichts. Fehlt der Ordner oder eine Datei, bewegt sich kein Fenster, und der Tab nennt den Grund.
+
+Agenten müssen das Format kennen. Installiere die mitgelieferte Anleitung auf jedem Host, auf dem deine Agenten laufen:
+
+```bash
+npx skills add iret77/sftp-commander -g
+```
+
+Die Anleitung ist eine einzige Datei, [`skills/sftp-commander-link/SKILL.md`](skills/sftp-commander-link/SKILL.md) (englisch); du kannst sie auch in die Anweisungen kopieren, die deine Agenten ohnehin lesen.
+
+- Der Link zeigt auf eine kleine `.sftpcmd`-Datei auf dem Host des Agenten, die Orca in einem Tab mit SFTP Commander öffnet. Orca lässt kein Plugin einen Tab schließen; deshalb verwenden Agenten pro Chat immer dieselbe Datei: Es bleibt bei einem Tab, und ältere Links in diesem Chat zeigen den neuesten Ordner.
+- Jeder Link öffnet seinen Ordner einmal von selbst. Kehrst du zum Tab zurück oder klickst denselben Link noch einmal an, bleiben die Fenster, wo sie sind; „In SFTP Commander zeigen“ im Tab öffnet den Ordner erneut.
+- `sftpcommander://`-Links ignoriert Orca im Chat, deshalb braucht es eine Datei.
 
 ## Entwicklung und Prüfung
 

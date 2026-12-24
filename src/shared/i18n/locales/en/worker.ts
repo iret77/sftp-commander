@@ -1,5 +1,7 @@
 /** English source strings (namespace `worker.`). */
 export default {
+  'worker.error.orcaCommand': 'Orca could not do this: {detail}',
+  'worker.error.orcaCommandMissing': 'The orca command was not found on this computer. Install it from Orca\'s settings.',
   // Status bar
   'worker.status.activeTooltip': 'Active transfers: {running} running, {queued} queued',
   'worker.status.errors_one': 'SFTP · {count} error',

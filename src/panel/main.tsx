@@ -26,8 +26,7 @@ import type {
   TransferConflict,
   TransferDirection,
   TransferPriority,
-  TransferSnapshot,
-  WorkspaceHint
+  TransferSnapshot
 } from '../shared/types.ts'
 import { BookmarksMenu, type SyncPairSummary } from './components/BookmarksMenu.tsx'
 import { ConnectionsManager } from './components/ConnectionsManager.tsx'
@@ -58,7 +57,7 @@ import { TransferStrip } from './components/TransferStrip.tsx'
 import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
 import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
-import { FollowStatusLine, PaneWorkspaceBar, workspaceForPane } from './components/WorkspaceFollow.tsx'
+import { FollowStatusLine, PaneWorkspaceBar, WorkspaceButton, workspaceForPane } from './components/WorkspaceFollow.tsx'
 import {
   beginPaneNavigation,
   connectListingPath,
@@ -208,12 +207,6 @@ function App() {
   })
   const [transfers, setTransfers] = useState<TransferSnapshot>(EMPTY_TRANSFERS)
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([])
-  const [workspaceHint, setWorkspaceHint] = useState<WorkspaceHint>({
-    localPath: null,
-    remotePath: null,
-    hostId: null,
-    workspaceName: null
-  })
   const [localHome, setLocalHome] = useState('')
 
   // Dual symmetric panes — defaults to Local (left) × Remote (right)
@@ -735,7 +728,6 @@ function App() {
       setHosts(next)
       hostsRef.current = next
     })
-    const wsSub = orca.plugin.on('workspace.hint', (hint) => setWorkspaceHint(hint))
     const hubSub = orca.plugin.on('quickHub.toggle', (ev) => {
       setHubOpen((prev) => (typeof ev?.open === 'boolean' ? ev.open : !prev))
     })
@@ -764,7 +756,6 @@ function App() {
         setTransfers(boot.transfers)
         prevCompletedRef.current = boot.transfers.completedCount
         setBookmarks(boot.bookmarks)
-        setWorkspaceHint(boot.workspaceHint)
 
         const savedSession = boot.session
         remotePathsByHostRef.current = { ...(savedSession.remotePathsByHost || {}) }
@@ -882,7 +873,6 @@ function App() {
       connSub.dispose()
       hostStatesSub.dispose()
       hostsSub.dispose()
-      wsSub.dispose()
       hubSub.dispose()
       navSub.dispose()
     }
@@ -1467,38 +1457,6 @@ function App() {
     []
   )
 
-  const handleSyncWorkspace = async () => {
-    if (workspaceHint.localPath) {
-      const localPaneId: PaneId =
-        leftPaneRef.current.endpoint?.kind === 'local'
-          ? 'left'
-          : rightPaneRef.current.endpoint?.kind === 'local'
-            ? 'right'
-            : 'left'
-      const localEp: PaneEndpoint = { kind: 'local' }
-      patchPane(localPaneId, (prev) => switchPaneEndpoint(prev, localEp, localHomeRef.current))
-      await loadPaneDirectory(localPaneId, localEp, workspaceHint.localPath)
-      notify(
-        t('app.workspace.localSynced', {
-          workspace: workspaceHint.workspaceName || t('app.workspace.fallbackName')
-        })
-      )
-    }
-    if (workspaceHint.hostId) {
-      const host = hostsRef.current.find((h) => h.id === workspaceHint.hostId)
-      if (host) {
-        await connectHostById(host.id, {
-          attachToPane: 'right',
-          overrideRemotePath: workspaceHint.remotePath || undefined
-        })
-        return
-      }
-    }
-    if (!workspaceHint.localPath && !workspaceHint.hostId) {
-      notify(t('app.workspace.noneFocused'))
-    }
-  }
-
   const handleSaveHost = async (input: SaveHostInput, attachToPane?: PaneId) => {
     const res = await requestWorker('hosts.save', input)
     setHosts(res.hosts)
@@ -1548,6 +1506,18 @@ function App() {
     localHomeRef,
     saveEndpoint: savePane
   })
+
+  /** The header's "Go to workspace": a local workspace in the local pane, a remote one in the right pane. */
+  const handleGoToWorkspace = async () => {
+    const paneId: PaneId =
+      workspaceFollow.target?.kind === 'local'
+        ? leftPaneRef.current.endpoint?.kind !== 'local' && rightPaneRef.current.endpoint?.kind === 'local'
+          ? 'right'
+          : 'left'
+        : 'right'
+    if (effectiveLayout === 'tabs' && workspaceFollow.target) selectTab(paneId === 'left' ? 'local' : 'remote')
+    await workspaceFollow.goTo(paneId)
+  }
 
   const handleAddBookmark = async (paneId: PaneId, path: string) => {
     const endpoint = takeTarget(paneId)
@@ -2011,15 +1981,19 @@ function App() {
 
     const workspaceHere = workspaceForPane(workspaceFollow.target, paneId, hostId ?? null, side === 'local')
     const focusedWorkspace = workspaceFollow.target
-    const workspaceButton = focusedWorkspace
-      ? { title: t('panes.pane.workspaceTitle', { name: focusedWorkspace.name }), enabled: true }
-      : { title: t('panes.pane.workspaceNone'), enabled: false }
+    const workspaceButton = (
+      <WorkspaceButton
+        paneId={paneId}
+        workspaceName={focusedWorkspace?.name ?? null}
+        auto={workspaceFollow.follow[paneId]}
+        onGo={() => void workspaceFollow.goTo(paneId)}
+        onToggleAuto={(on) => workspaceFollow.setFollow(paneId, on)}
+      />
+    )
     const headerAccessory = (
       <PaneWorkspaceBar
         workspaceHere={workspaceHere?.name ?? null}
-        follow={workspaceFollow.follow[paneId]}
         narrow={narrow}
-        onToggleFollow={(on) => workspaceFollow.setFollow(paneId, on)}
       >
         <BookmarksMenu
           side={side}
@@ -2077,7 +2051,6 @@ function App() {
         path={pane.path}
         homePath={pane.homePath}
         workspaceButton={workspaceButton}
-        onGoToWorkspace={() => void workspaceFollow.goTo(paneId)}
         entries={pane.entries}
         loading={pane.loading}
         error={pane.error}
@@ -2252,7 +2225,7 @@ function App() {
               title={t('app.header.goToWorkspace')}
               onClick={() => {
                 setConnectionsOpen(false)
-                void handleSyncWorkspace()
+                void handleGoToWorkspace()
               }}
             >
               <Icon name="crosshair" size={14} />
@@ -2569,7 +2542,7 @@ function App() {
           onDisconnectHost={(id) => void disconnectHostById(id)}
           onOpenConnectionsManager={() => setConnectionsOpen(true)}
           onToggleSync={toggleSyncBrowsing}
-          onSyncWorkspace={() => void handleSyncWorkspace()}
+          onSyncWorkspace={() => void handleGoToWorkspace()}
           onToggleLayout={toggleLayout}
           onRefreshHosts={refreshHostsList}
           onNewHost={() => setModal({ kind: 'host' })}

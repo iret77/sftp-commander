@@ -84,8 +84,10 @@ declare module 'orca' {
     }
     /** The text of an opened `.sftpcmd` file (see agent-link.ts); also shows the panel. */
     'agentLink.open': {
-      input: { text: string }
-      output: { summary: string; panel: boolean }
+      /** `auto`: the view just loaded, which may not be a click (see `rememberLink`); `locale`: Orca's UI language. */
+      input: { text: string; auto: boolean; locale: string | null }
+      /** `alreadyShown`: nothing moved, this text was shown before. `lines`: what each pane shows. */
+      output: { status: 'shown' | 'alreadyShown'; lines: string[]; panel: boolean }
     }
     /** The panes as persisted: endpoint, folder and the revision that last moved each. */
     'panes.get': {
@@ -424,7 +426,6 @@ declare module 'orca' {
     'transfers.updated': TransferSnapshot
     'connection.updated': ConnectionStatus
     'hostStates.updated': Record<string, HostSftpState>
-    'workspace.hint': WorkspaceHint
     /** The focused workspace; `jump` is true only when it changed (not for terminal changes or the first report). */
     'workspace.follow': { target: WorkspaceFollowTarget | null; jump: boolean }
     'hosts.updated': { hosts: HostProfile[] }

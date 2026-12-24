@@ -303,7 +303,7 @@ test('the CLI helper sets, reads and lists through the socket and reports refusa
   assert.equal(gone.code, 3)
   const goneError = JSON.parse(gone.stdout).error
   assert.equal(goneError.code, 'no_control_socket')
-  assert.match(goneError.message, /plugin RPC relay/)
+  assert.match(goneError.message, /chat link/)
 })
 
 test('the CLI helper finds the socket where the worker opens it', async () => {

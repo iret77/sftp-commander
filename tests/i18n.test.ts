@@ -3,6 +3,7 @@ import { CATALOGS, createTranslator, resolveLocale, SUPPORTED_LOCALES } from '..
 import enApp from '../src/shared/i18n/locales/en/app.ts'
 import enDialogs from '../src/shared/i18n/locales/en/dialogs.ts'
 import enHandoff from '../src/shared/i18n/locales/en/handoff.ts'
+import enLink from '../src/shared/i18n/locales/en/link.ts'
 import enPanes from '../src/shared/i18n/locales/en/panes.ts'
 import enSync from '../src/shared/i18n/locales/en/sync.ts'
 import enWorker from '../src/shared/i18n/locales/en/worker.ts'
@@ -27,6 +28,7 @@ test('every English key lives in its own namespace, so namespaces cannot overwri
     app: enApp,
     dialogs: enDialogs,
     handoff: enHandoff,
+    link: enLink,
     panes: enPanes,
     sync: enSync,
     worker: enWorker

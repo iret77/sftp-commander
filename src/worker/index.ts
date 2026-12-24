@@ -47,7 +47,7 @@ import {
 } from '../shared/pane-session.ts'
 import { type ControlServer, resolveControlSocket, startControlServer } from './control-socket.ts'
 import { validateNavigation } from './pane-navigation.ts'
-import { parseAgentLink } from './agent-link.ts'
+import { linkErrorText, linkHash, parseAgentLink, rememberLink } from './agent-link.ts'
 import { WorkspaceFollower } from './workspace-follow-service.ts'
 import {
   checkCompressLocal,
@@ -80,6 +80,7 @@ import type { TailHandle } from './transport-types.ts'
 const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
 const STORAGE_BOOKMARKS_KEY = 'sftp.bookmarks.v1'
 const STORAGE_SESSION_KEY = 'sftp.session.v1'
+const STORAGE_LINKS_KEY = 'sftp.agentLinks.v1'
 const STORAGE_LOCALE_KEY = 'sftp.locale.v1'
 const SECRET_PREFIX = 'host-secret:'
 
@@ -676,8 +677,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Live workspace sync
   orca.events.on('workspace.changed', async (event) => {
-    const hint = await computeWorkspaceHint()
-    post('workspace.hint', hint)
     await workspaceFollower.onChanged(event?.context ?? null)
   })
 
@@ -826,15 +825,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     return key ? (await runOrcaCliJson(['plugin', 'open', key])) !== null : false
   }
 
-  handle('agentLink.open', async ({ text }) => {
-    const request = parseAgentLink(text, await workspaceFollower.readCurrent())
-    const result = await navigatePanes(request, true)
-    recentMarks = { at: Date.now(), left: result.left, right: result.right }
-    const summary = [result.left, result.right]
-      .filter((p) => p !== undefined)
-      .map((p) => `${p.host === 'local' ? 'Local' : (cachedHosts.find((h) => h.id === p.host)?.name ?? p.host)}: ${p.path}${p.select?.length ? ` (${p.select.length} marked)` : ''}`)
-      .join(' · ')
-    return { summary, panel: await showPanel() }
+  handle('agentLink.open', async ({ text, auto, locale }) => {
+    if (locale) {
+      localeFromPanel = true
+      setLocale(locale)
+    }
+    try {
+      const hash = linkHash(text)
+      const remembered = await orca.storage.get(STORAGE_LINKS_KEY).catch(() => null)
+      if (auto && Array.isArray(remembered) && remembered.includes(hash)) {
+        return { status: 'alreadyShown' as const, lines: [], panel: false }
+      }
+      const result = await navigatePanes(parseAgentLink(text, await workspaceFollower.readCurrent()), true)
+      recentMarks = { at: Date.now(), left: result.left, right: result.right }
+      await orca.storage.set(STORAGE_LINKS_KEY, rememberLink(remembered, hash)).catch(() => undefined)
+      const lines = [result.left, result.right]
+        .filter((p) => p !== undefined)
+        .map((p) => {
+          const host = p.host === 'local' ? t('link.localHost') : (cachedHosts.find((h) => h.id === p.host)?.name ?? p.host)
+          const marked = p.select?.length ? ` (${t('link.marked', { count: p.select.length })})` : ''
+          return `${host}: ${p.path}${marked}`
+        })
+      return { status: 'shown' as const, lines, panel: await showPanel() }
+    } catch (err) {
+      throw Object.assign(new Error(linkErrorText(err)), { code: 'invalid_params' })
+    }
   })
 
   handle('panes.navigate', (input) => navigatePanes(input))
