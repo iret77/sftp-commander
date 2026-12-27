@@ -358,6 +358,24 @@ test('local rename of a folder without a no-replace rename claims the name, so n
   })
 })
 
+test('local rename of a folder on Windows makes no claim, which the rename could not replace', async (ctx) => {
+  await withTempDir(async (dir) => {
+    const from = join(dir, 'src')
+    const to = join(dir, 'dst')
+    await mkdir(from)
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    ctx.after(() => Object.defineProperty(process, 'platform', platform))
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    let atRename: string[] = []
+    await renameLocalNoOverwrite(from, to, {
+      renameNoReplace: null,
+      beforePlainRename: async () => void (atRename = await readdir(dir))
+    })
+    assert.deepEqual(atRename, ['src'])
+    assert.deepEqual(await readdir(dir), ['dst'])
+  })
+})
+
 testWithNoReplace('local rename keeps the source inode in use, so no new file can pass for the renamed one', async () => {
   await withTempDir(async (dir) => {
     const from = join(dir, 'a.txt')

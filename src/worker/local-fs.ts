@@ -341,7 +341,8 @@ async function releaseReservation(staging: string, reservation: BigIntStats, nam
  * Folders, sources that cannot be hard-linked, and symlinks outside Linux (where `link()` may follow
  * them) use `mv -n -T` on Linux with GNU coreutils >= 8.30, which renames with renameat2(RENAME_NOREPLACE)
  * and so never replaces what appears under the new name. Elsewhere a folder claims the new name with
- * mkdir (atomic) and is then renamed over that empty folder, which fails as soon as anything is in it.
+ * mkdir (atomic) and is then renamed over that empty folder, which fails as soon as anything is in it
+ * (on Windows a plain rename already refuses a taken name for folders).
  * Files and symlinks there, and everything on file systems without that flag, keep the 0.5.1 behaviour:
  * check that the new name is free, then rename. Remaining window: an entry created under the new name
  * between the check and the rename is replaced if it is a file, or an empty folder when a folder is
@@ -524,7 +525,8 @@ async function renameCheckThenAct(
       })
     )
   }
-  const claimed = source.isDirectory() && !existing
+  // Windows never renames a folder over an existing one, not even an empty one, so no claim there
+  const claimed = source.isDirectory() && !existing && process.platform !== 'win32'
   if (claimed) {
     try {
       await mkdir(newPath)
