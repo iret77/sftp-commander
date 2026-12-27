@@ -24,6 +24,7 @@
 - Long folder names in the path bar are shortened at the start, so their end stays readable; paths starting with `//` open correctly; screen readers announce the menu of hidden folders.
 - After uploads, every folder that got a file is refreshed, also when the last upload failed. A failed transfer is visible at once in the opened transfer list.
 - The drop highlight disappears when a drag ends outside the pane. Bookmarks keep spaces and trailing backslashes in paths.
+- Linux: hosts and paired servers set up in Orca are found where Orca's command is installed only as `orca-ide`.
 - Terminal commands work for host names that start with `-` and in zsh.
 
 ## 1.1.1

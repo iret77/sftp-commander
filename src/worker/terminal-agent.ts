@@ -15,7 +15,7 @@ import type {
   HandoffWorkspaceOption
 } from '../terminal-agent-protocol.ts'
 import { findFocusedWorkspace, mapOrcaHostId, matchesByFolderOnly, type OrcaWorkspaceRow } from '../shared/workspace-follow.ts'
-import { findPairedWorkspace, runOrcaCliAction } from './host-discovery.ts'
+import { findPairedWorkspace, OrcaCommandUnansweredError, runOrcaCliAction } from './host-discovery.ts'
 import { shellWord } from './ssh-config.ts'
 import type { OpenSshTarget } from './ssh-sftp-client.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
@@ -880,7 +880,8 @@ async function runHandoff(
     end({ status: 'done', terminalId, copyPath })
   } catch (err) {
     if (copyPath) await removeCopyDir(dirname(copyPath))
-    await excerpt?.remove()
+    // Without an answer the agent may be starting with this path in its task: the excerpt then stays its 24 h.
+    if (!(err instanceof OrcaCommandUnansweredError)) await excerpt?.remove()
     if (job.abort.signal.aborted) end({ status: 'cancelled', copyPath: undefined })
     else end({ status: 'error', message: errorMessage(err), copyPath: undefined })
   }

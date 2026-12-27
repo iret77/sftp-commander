@@ -182,10 +182,17 @@ function request(socketPath, method, params, timeoutMs) {
 
 const PLUGIN_ID = 'sftp-commander'
 
-function runOrca(args) {
-  const orcaCli = process.env.ORCA_CLI_COMMAND || 'orca'
+/** On Linux Orca installs its command as `orca-ide`; an `orca` there may be the GNOME screen reader. */
+const ORCA_COMMANDS = process.env.ORCA_CLI_COMMAND
+  ? [process.env.ORCA_CLI_COMMAND]
+  : process.platform === 'linux'
+    ? ['orca-ide', 'orca']
+    : ['orca']
+
+function runOrca(args, [orcaCli, ...others] = ORCA_COMMANDS) {
   return new Promise((resolvePromise) => {
     execFile(orcaCli, args, { timeout: 15_000, env: process.env }, (err, stdout, stderr) => {
+      if (err?.code === 'ENOENT' && others.length) return resolvePromise(runOrca(args, others))
       let json = null
       try {
         json = JSON.parse(stdout)

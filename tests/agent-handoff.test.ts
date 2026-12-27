@@ -33,7 +33,7 @@ const HOSTS = [
 ]
 
 /** A stand-in `orca` that knows the workspace at `path` on the server e-1 and records what it is asked to start. */
-async function fakeOrca(path: string, launchFails = false): Promise<() => Promise<string[][]>> {
+async function fakeOrca(path: string, launchFails = false, launchAnswers = true): Promise<() => Promise<string[][]>> {
   const dir = await mkdtemp(join(scratch, 'orca-'))
   const log = join(dir, 'log')
   const cli = join(dir, 'orca')
@@ -42,6 +42,7 @@ async function fakeOrca(path: string, launchFails = false): Promise<() => Promis
     `#!${process.execPath}
 const args = process.argv.slice(2), key = args.slice(0, 2).join(' ')
 if (key === 'agent launch') require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n')
+if (key === 'agent launch' && !${launchAnswers}) process.exit(1)
 const result = { 'worktree show': args.includes('e-1') && { worktree: { id: ${JSON.stringify(PAIRED_ID)}, path: ${JSON.stringify(path)}, displayName: 'Work' } },
   'agent launch': !${launchFails} && { outcome: { handle: 'term-1' } } }[key]
 console.log(JSON.stringify(result ? { ok: true, result } : { ok: false, error: { message: 'refused' } }))
@@ -297,6 +298,11 @@ test('without a safe place on the paired server the last lines are not handed ov
   assert.equal((await run({ path: file, workspaceId: PAIRED_ID, content: 'tail' })).status, 'error')
   assert.equal((await launched()).length, 1)
   assert.deepEqual(await readdir(join(home, '.cache', 'sftp-commander')), [])
+  // Without Orca's answer the agent may be starting: it finds the excerpt its task names.
+  const asked = await fakeOrca(work, false, false)
+  assert.equal((await run({ path: file, workspaceId: PAIRED_ID, content: 'tail' })).status, 'error')
+  const [dir] = await readdir(join(home, '.cache', 'sftp-commander'))
+  assert.ok(dir && (await asked())[0].join('\n').includes(dir))
   await deactivateTerminalAgent()
 })
 

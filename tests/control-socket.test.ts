@@ -384,6 +384,18 @@ test('the CLI helper sets, reads and lists through the socket and reports refusa
     })
     assert.equal(JSON.parse(explicit.stdout).panel.pluginKey, 'local.sftp-commander')
     assert.equal((await readFile(argsLog, 'utf8')).trim().split('\n').at(-1), 'plugin open local.sftp-commander --json')
+    // Linux: Orca's package installs the command as orca-ide only.
+    if (process.platform === 'linux') {
+      const bin = join(root, 'linux-bin')
+      await mkdir(bin)
+      await rename(okOrca, join(bin, 'orca-ide'))
+      const found = await ctl(['set', '--left', left, '--open', '--json'], {
+        ...env,
+        ORCA_CLI_COMMAND: '',
+        PATH: `${bin}:/usr/bin:/bin`
+      })
+      assert.equal(JSON.parse(found.stdout).panel.opened, true)
+    }
   } finally {
     await worker.deactivate()
   }
