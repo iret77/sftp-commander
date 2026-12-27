@@ -18,6 +18,8 @@ export interface ExecChannel {
    * SIGHUP, and a command that writes only to files (tar, zip) never notices the closed channel.
    */
   close(): void
+  /** Set when the channel is still connecting: how long its connection and login may take. */
+  connectLimitMs?: number
 }
 
 /**
@@ -62,12 +64,26 @@ export function buildRemoteKillScript(pid: number, tempPaths: string[] = [], cla
   if (tempPaths.length) {
     lines.push(`rm -f -- ${tempPaths.map((p) => shellQuotePosix(p)).join(' ')}`)
   }
-  // A claimed name is removed only while it still is the command's own symlink.
-  for (const claim of claims) {
-    const path = shellQuotePosix(claim.path)
+  // A claimed name is removed only while it still is the command's own symlink, never what replaced it:
+  // it is moved to a private name first and looked at there. Someone else's entry goes back, unless the
+  // name is taken again (it then stays beside it). `-T`, where mv has it, never moves into a folder.
+  // readlink gets no `--` (small BusyBox builds do not take it): every path starts with "/" or "./".
+  if (claims.length) {
     lines.push(
-      `if [ -L ${path} ] && [ "$(readlink -- ${path} 2>/dev/null)" = ${shellQuotePosix(claim.target)} ]; then rm -f -- ${path}; fi`
+      `sftpb_T=; if LC_ALL=C mv --help 2>&1 | grep -e '[[:space:]]-T' -e 'T]' >/dev/null 2>&1; then sftpb_T=-T; fi`,
+      `sftpb_own() { [ -L "$1" ] && [ "$(readlink "$1" 2>/dev/null)" = "$2" ]; }`,
+      `sftpb_drop() {`,
+      `  sftpb_own "$1" "$3" || return 0`,
+      `  mv -f $sftpb_T -- "$1" "$2" 2>/dev/null || return 0`,
+      `  if sftpb_own "$2" "$3"; then rm -f -- "$2"`,
+      `  elif [ ! -e "$1" ] && [ ! -L "$1" ]; then mv -n $sftpb_T -- "$2" "$1" 2>/dev/null; fi`,
+      `}`
     )
+  }
+  for (const claim of claims) {
+    const path = claim.path.startsWith('/') ? claim.path : `./${claim.path}`
+    const aside = `${path.slice(0, path.lastIndexOf('/') + 1)}.sftpc-${randomBytes(6).toString('hex')}`
+    lines.push(`sftpb_drop ${[path, aside, claim.target].map((w) => shellQuotePosix(w)).join(' ')}`)
   }
   lines.push('exit 0')
   return lines.join('\n')
@@ -78,9 +94,10 @@ export function buildRemoteKillScript(pid: number, tempPaths: string[] = [], cla
  * output. Text is held back until the PID line is complete, so the marker never reaches the output,
  * also when it arrives split across chunks. Output a login script prints before it (a noisy
  * ~/.bashrc), even without a trailing newline, is passed on as normal output: the marker is found
- * anywhere, not only at the start of a line (it is random, so it cannot occur by chance). Without a
- * PID line within the first `limit` characters the held-back text is passed on and the PID stays
- * unknown.
+ * anywhere, not only at the start of a line (it is random, so it cannot occur by chance). A shell that
+ * traces its commands (`set -x`, `set -v`) may print the marker before the PID line; only a marker with
+ * a PID and a line end after it counts. Without a PID line within the first `limit` characters the
+ * held-back text is passed on and the PID stays unknown; a PID line that has begun is still awaited.
  */
 export class PidLineStripper {
   /** The command shell's PID, once the PID line was seen. */
@@ -98,18 +115,29 @@ export class PidLineStripper {
   push(text: string): string {
     if (this.done) return text
     this.head += text
-    const at = this.head.indexOf(this.marker)
-    const nl = at === -1 ? -1 : this.head.indexOf('\n', at)
-    if (nl === -1) {
-      if (this.head.length > this.limit) return this.flush()
-      return ''
+    let begun = false
+    for (let at = this.head.indexOf(this.marker); at !== -1; at = this.head.indexOf(this.marker, at + 1)) {
+      const start = at + this.marker.length
+      // (a PID has at most 10 digits; the line end may be CR LF)
+      const rest = this.head.slice(start, start + 12)
+      const m = /^(\d{1,10})\r?\n/.exec(rest)
+      if (m && Number(m[1]) > 1) {
+        this.done = true
+        this.pid = Number(m[1])
+        const out = this.head.slice(0, at) + this.head.slice(start + m[0].length)
+        this.head = ''
+        return out
+      }
+      begun = start + rest.length === this.head.length && /^\d{0,10}\r?$/.test(rest)
     }
-    this.done = true
-    const m = /^(\d+)$/.exec(this.head.slice(at + this.marker.length, nl).trim())
-    if (m) this.pid = Number(m[1])
-    const out = this.head.slice(0, at) + this.head.slice(nl + 1)
-    this.head = ''
-    return out
+    if (this.head.length <= this.limit || begun || this.endsInMarker()) return ''
+    return this.flush()
+  }
+
+  /** The held-back text ends with the beginning of the marker. */
+  private endsInMarker(): boolean {
+    for (let n = this.marker.length - 1; n > 0; n--) if (this.head.endsWith(this.marker.slice(0, n))) return true
+    return false
   }
 
   /** The output ended (or the limit was reached): returns what is still held back. */
@@ -133,8 +161,10 @@ export interface RemoteCommandOptions extends CommandOptions {
 /** The line the client sends to let a wrapped command start (see `startRemoteCommand`). */
 const GO_LINE = 'go'
 
-/** How long a wrapped command may take from opening its channel to printing its PID line. */
+/** How long a server may take to acknowledge the channel, and then the shell to print the PID line. */
 const HANDSHAKE_LIMIT_MS = 30_000
+/** How long ssh may take to connect and log in: sshd's default LoginGraceTime. */
+const OPENSSH_CONNECT_LIMIT_MS = 120_000
 
 /**
  * Wraps `command` so that it is cancellable: the wrapper prints its shell's PID (`$$`) behind
@@ -232,7 +262,7 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
   }
 
   // A wrapper that never prints its PID line (a broken login shell, a server that swallows it)
-  // would leave the job waiting for ever: after HANDSHAKE_LIMIT_MS it is ended without starting.
+  // would leave the job waiting for ever: after its time limit it is ended without starting.
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined
   const failHandshake = (): void => {
     clearTimeout(handshakeTimer)
@@ -267,6 +297,8 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
         return
       }
       channel = ch
+      clearTimeout(handshakeTimer)
+      handshakeTimer = setTimeout(failHandshake, HANDSHAKE_LIMIT_MS + (ch.connectLimitMs ?? 0))
       ch.onStdout(onStdout)
       ch.onStderr(onStderr)
       ch.onClose(finish)
@@ -312,30 +344,37 @@ export function startRemoteCommand(open: ExecOpener, command: string, options: R
 }
 
 /**
- * Runs the kill helper and waits until it has finished (bounded, as the connection may be gone).
+ * Runs the kill helper and waits until it has finished (bounded, as the connection may be gone; a
+ * helper that first has to log in gets that time on top).
  * A helper channel that opens only after that bound is closed at once and never adopted.
  */
 async function runKillHelper(open: ExecOpener, script: string): Promise<void> {
   let ch: ExecChannel | null = null
   let settled = false
+  let limit: ReturnType<typeof setTimeout> | undefined
   try {
-    const done = new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
+      limit = setTimeout(resolve, KILL_COMMAND_LIMIT_MS)
       open(script).then((c) => {
         if (settled) {
           c.close()
           return
         }
         ch = c
+        if (c.connectLimitMs) {
+          clearTimeout(limit)
+          limit = setTimeout(resolve, KILL_COMMAND_LIMIT_MS + c.connectLimitMs)
+        }
         c.onStdout(() => undefined)
         c.onStderr(() => undefined)
         c.onClose(() => resolve())
         c.endInput('')
       }, reject)
     })
-    await Promise.race([done, delay(KILL_COMMAND_LIMIT_MS)])
   } catch {
     // connection gone: nothing more can be done remotely
   } finally {
+    clearTimeout(limit)
     settled = true
     ;(ch as ExecChannel | null)?.close()
   }
@@ -409,6 +448,7 @@ export function openSshExecOpener(sshArgs: string[], binary = 'ssh'): ExecOpener
       closeCb?.(code)
     })
     return {
+      connectLimitMs: OPENSSH_CONNECT_LIMIT_MS,
       onStdout: (cb) => {
         proc.stdout.on('data', cb)
       },

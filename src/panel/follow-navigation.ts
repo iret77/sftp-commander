@@ -53,7 +53,7 @@ export interface FollowJumpDeps {
     paneId: PaneId,
     endpoint: PaneEndpoint,
     targetPath?: string,
-    opts?: { quiet?: boolean }
+    opts?: { quiet?: boolean; commitIf?: () => boolean }
   ) => Promise<'ok' | 'failed' | 'stale'>
   /**
    * Connects to the host without navigating any pane (a pane already showing the host keeps its
@@ -64,7 +64,7 @@ export interface FollowJumpDeps {
   remoteHome: (hostId: string) => string
   hosts: () => HostProfile[]
   localHome: () => string
-  saveEndpoint: (paneId: PaneId, endpoint: PaneEndpoint) => void
+  saveEndpoint: (paneId: PaneId, endpoint: PaneEndpoint | null, path?: string) => void
   notify: (text: string) => void
 }
 
@@ -133,7 +133,7 @@ async function movePaneToWorkspace(
     if (!next.path) return
     const token = beginPaneNavigation(d.navTokens, paneId)
     d.claimPane(paneId)
-    await showWorkspaceFolder(paneId, { kind: 'local' }, next, token, d.localHome(), still.current, d)
+    await showWorkspaceFolder(paneId, { kind: 'local' }, next, token, d.localHome(), still, d)
     return
   }
   if (!next.hostId) return
@@ -159,7 +159,7 @@ async function movePaneToWorkspace(
     }
     if (!still.wanted()) return
   }
-  await showWorkspaceFolder(paneId, ep, next, token, d.remoteHome(hostId), still.current, d)
+  await showWorkspaceFolder(paneId, ep, next, token, d.remoteHome(hostId), still, d)
 }
 
 async function showWorkspaceFolder(
@@ -168,17 +168,28 @@ async function showWorkspaceFolder(
   next: WorkspaceFollowTarget,
   token: number,
   home: string,
-  current: () => boolean,
+  still: { current: () => boolean; wanted: () => boolean },
   d: WorkspaceMoveDeps
 ): Promise<void> {
   // The last check before the listing starts: a newer jump or navigation owns the pane by now.
-  if (!current() || !isCurrentNavigation(d.navTokens, paneId, token)) return
-  if (!sameEndpoint(d.getPane(paneId).endpoint, ep)) {
+  if (!still.current() || !isCurrentNavigation(d.navTokens, paneId, token)) return
+  const before = d.getPane(paneId)
+  const switched = !sameEndpoint(before.endpoint, ep)
+  if (switched) {
     d.patchPane(paneId, (prev) => switchPaneEndpoint(prev, ep, home || '.'))
     d.saveEndpoint(paneId, ep)
   }
-  const result = await d.loadPaneDirectory(paneId, ep, next.path, { quiet: true })
-  if (result === 'failed' && current()) {
+  // The same check when the listing is here, as long as the pane has something else to show.
+  const commitIf = before.listedEndpoint ? () => still.current() && still.wanted() : undefined
+  const result = await d.loadPaneDirectory(paneId, ep, next.path, { quiet: true, commitIf })
+  if (result === 'failed' && still.current()) {
     d.notify(t('app.follow.folderMissing', { workspace: next.name }))
+  }
+  const pane = d.getPane(paneId)
+  const abandoned = sameEndpoint(pane.endpoint, ep) && !pane.listedEndpoint && !pane.loading
+  if (result === 'stale' && switched && before.listedEndpoint && abandoned) {
+    // Dropped after the switch, and nothing else lists the pane: it goes back to where it was.
+    d.patchPane(paneId, () => ({ ...before, listingToken: 0, loading: false }))
+    d.saveEndpoint(paneId, before.endpoint, before.path || undefined)
   }
 }

@@ -55,31 +55,40 @@ import {
 } from './components/TransferPanel.tsx'
 import { TransferStrip } from './components/TransferStrip.tsx'
 import { type PanelUpload, PanelUploadQueue, type RetryConflictCheck } from './panel-uploads.ts'
-import { errorIds, mergeTransferRows, stripSummary, type TransferFilter, type TransferRow } from './transfer-view.ts'
+import {
+  errorIds,
+  filterForNewError,
+  mergeTransferRows,
+  stripSummary,
+  type TransferFilter,
+  type TransferRow
+} from './transfer-view.ts'
 import { canSyncFolders, openSyncDialog, SyncDialogHost, SyncFolderButton, syncEndpointOf } from './components/SyncDialog.tsx'
 import { AgentLinkHint, AgentLinkSetupDialog, type GuideAction } from './components/AgentLinkSetup.tsx'
 import { FollowStatusLine, PaneWorkspaceBar, WorkspaceButton, workspaceForPane } from './components/WorkspaceFollow.tsx'
-import {
-  beginPaneNavigation,
-  connectListingPath,
-  createPaneNavTokens,
-  isCurrentNavigation
-} from './follow-navigation.ts'
+import { beginPaneNavigation, createPaneNavTokens } from './follow-navigation.ts'
 import { useWorkspaceFollow } from './use-workspace-follow.ts'
-import { type AgentNavigationEvent, markEntries, type NavRevisionState, runAgentNavigation } from './agent-navigation.ts'
+import {
+  type AgentNavigationEvent,
+  createNavigationInbox,
+  markEntries,
+  type NavRevisionState,
+  runAgentNavigation
+} from './agent-navigation.ts'
 import { panePathFor } from '../shared/pane-session.ts'
 import { bookmarksOfHost } from '../shared/bookmarks.ts'
 import { openTerminalHere } from './terminal-agent-actions.ts'
 import { copyText } from './clipboard.ts'
 import {
-  commitPaneListing as commitListing,
+  failConnectedPanes,
+  listConnectedPanes,
   loadPaneDirectory as loadListing,
+  type PaneConnect,
   type PaneListingDeps,
   refreshPane as refreshListing,
   restorePaneDirectory as restoreListing
 } from './pane-listing.ts'
 import {
-  beginPaneListing,
   clearPaneListing,
   EMPTY_PANE,
   paneActionTarget,
@@ -419,21 +428,14 @@ function App() {
     [getPane, nextListingToken, patchPane, savePane]
   )
 
-  /** Shows a listing of `endpoint` in the pane, unless the pane moved on to another endpoint or request meanwhile. */
-  const commitPaneListing = useCallback(
-    (paneId: PaneId, endpoint: PaneEndpoint, token: number, listing: { path: string; entries: FileEntry[] }) =>
-      commitListing(paneListingDeps, paneId, endpoint, token, listing),
-    [paneListingDeps]
-  )
-
   /** The pane starts to move: a link or an agent's request asked for earlier no longer moves it. */
-  const claimPane = useCallback((paneId: PaneId) => {
-    void requestWorker('session.paneMoved', { paneId }).catch(() => undefined)
+  const claimPane = useCallback((paneId: PaneId, asked?: number) => {
+    void requestWorker('session.paneMoved', { paneId, asked }).catch(() => undefined)
   }, [])
 
   /** Lists `targetPath` on `endpoint` into the pane (see `loadPaneDirectory` in pane-listing.ts). */
   const listPaneDirectory = useCallback(
-    (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean; refresh?: boolean }) =>
+    (paneId: PaneId, endpoint: PaneEndpoint, targetPath?: string, opts?: { quiet?: boolean; commitIf?: () => boolean }) =>
       loadListing(paneListingDeps, paneId, endpoint, targetPath, opts),
     [paneListingDeps]
   )
@@ -447,16 +449,20 @@ function App() {
     [claimPane, listPaneDirectory]
   )
 
+  const notifyRestoreFallback = useCallback(
+    (reason: string, opened: string) =>
+      notify(t('app.pane.restoreFallback', { reason: reason.replace(/[.\s]+$/, ''), path: opened }), true),
+    [notify]
+  )
+
   /**
    * Opens a folder the pane showed before; when it is gone, the home folder instead, with a notice
    * naming why (see `restorePaneDirectory` in pane-listing.ts).
    */
   const restorePaneDirectory = useCallback(
     (paneId: PaneId, endpoint: PaneEndpoint, savedPath: string, homePath: string | undefined) =>
-      restoreListing(paneListingDeps, paneId, endpoint, savedPath, homePath, (reason, opened) =>
-        notify(t('app.pane.restoreFallback', { reason: reason.replace(/[.\s]+$/, ''), path: opened }), true)
-      ),
-    [notify, paneListingDeps]
+      restoreListing(paneListingDeps, paneId, endpoint, savedPath, homePath, notifyRestoreFallback),
+    [notifyRestoreFallback, paneListingDeps]
   )
 
   /** Why an action on the pane's listing is refused (see `paneActionTarget`). */
@@ -529,6 +535,8 @@ function App() {
       // The navigation each pane is at now: a pane where a newer one starts before the connect
       // answers belongs to that one, and the connect lists nothing into it.
       const navAtStart = { ...navTokensRef.current }
+      const hostEp: PaneEndpoint = { kind: 'remote', hostId }
+      const connect: PaneConnect = { ...opts, endpoint: hostEp, navAtStart }
 
       // Optimistically show yellow connecting dot immediately
       setHostStates((prev) => ({
@@ -551,7 +559,6 @@ function App() {
         remotePathsByHostRef.current[hostId] = res.remotePath
 
         const homePath = res.hostState.remoteHome || res.connection.remoteHome || res.remotePath
-        const hostEp: PaneEndpoint = { kind: 'remote', hostId }
         // Panes showing this host; a pane attached above that moved on to another endpoint meanwhile stays as it is
         const targetPanes = new Set<PaneId>()
         const leftEp = leftPaneRef.current.endpoint
@@ -574,27 +581,8 @@ function App() {
           savePane('right', hostEp)
         }
 
-        for (const paneId of targetPanes) {
-          if (!isCurrentNavigation(navTokensRef.current, paneId, navAtStart[paneId])) {
-            // That navigation lists the pane itself; only end the loading state set above.
-            patchPane(paneId, (prev) => (prev.listingToken === 0 && prev.loading ? { ...prev, loading: false } : prev))
-            continue
-          }
-          // The pane the connect was made for (no newer navigation took it over: checked above).
-          const attached = paneId === opts?.attachToPane
-          patchPane(paneId, (prev) => (sameEndpoint(prev.endpoint, hostEp) ? { ...prev, homePath, error: null } : prev))
-          const path = connectListingPath(paneId, getPane(paneId), hostEp, attached && opts ? opts : {})
-          if (path && attached) {
-            // A saved folder, bookmark or workspace folder that may be gone by now
-            await restorePaneDirectory(paneId, hostEp, path, homePath)
-          } else if (path) {
-            await listPaneDirectory(paneId, hostEp, path, { refresh: true })
-          } else {
-            const token = nextListingToken()
-            patchPane(paneId, (prev) => beginPaneListing(prev, hostEp, token))
-            commitPaneListing(paneId, hostEp, token, { path: res.remotePath, entries: res.entries })
-          }
-        }
+        const answer = { path: res.remotePath, entries: res.entries }
+        await listConnectedPanes(paneListingDeps, targetPanes, connect, homePath, answer, notifyRestoreFallback)
 
         if (!opts?.silent) {
           notify(t('app.connection.connected', { host: res.hostState.hostName }))
@@ -610,12 +598,7 @@ function App() {
             error: msg
           }
         }))
-        for (const paneId of ['left', 'right'] as PaneId[]) {
-          const ep = getPane(paneId).endpoint
-          if (ep?.kind === 'remote' && ep.hostId === hostId) {
-            patchPane(paneId, { loading: false, error: msg })
-          }
-        }
+        failConnectedPanes(paneListingDeps, connect, msg)
         if (!opts?.silent) {
           notify(msg, true)
           // Raw ssh2/OpenSSH auth errors are English; the worker's own "no password" error is
@@ -629,18 +612,7 @@ function App() {
         }
       }
     },
-    [
-      claimPane,
-      commitPaneListing,
-      getPane,
-      isEndpointConnected,
-      listPaneDirectory,
-      nextListingToken,
-      notify,
-      patchPane,
-      restorePaneDirectory,
-      savePane
-    ]
+    [claimPane, isEndpointConnected, notify, notifyRestoreFallback, paneListingDeps, patchPane, savePane]
   )
 
   const disconnectHostById = useCallback(
@@ -755,16 +727,9 @@ function App() {
     const hubSub = orca.plugin.on('quickHub.toggle', (ev) => {
       setHubOpen((prev) => (typeof ev?.open === 'boolean' ? ev.open : !prev))
     })
-    // Agent navigation that arrives before the bootstrap answered waits for it (newest only).
-    let booted = false
-    let pendingNav: AgentNavigationEvent | null = null
-    const navSub = orca.plugin.on('panes.navigate', (event) => {
-      if (!booted) {
-        if (!pendingNav || event.revision > pendingNav.revision) pendingNav = event
-        return
-      }
-      void applyAgentNavigation(event)
-    })
+    // Agent navigation that arrives before the bootstrap answered waits for it.
+    const navInbox = createNavigationInbox((event) => void applyAgentNavigation(event))
+    const navSub = orca.plugin.on('panes.navigate', navInbox.receive)
 
     void (async () => {
       try {
@@ -871,10 +836,7 @@ function App() {
         // Both panes take their navigation tokens synchronously here; an agent navigation that came
         // in meanwhile runs after, so it takes newer ones and wins.
         const inits = Promise.all([initPane('left', initialLeftEp), initPane('right', initialRightEp)])
-        booted = true
-        const pending = pendingNav
-        pendingNav = null
-        if (pending) void applyAgentNavigation(pending)
+        navInbox.start()
         await inits
         for (const paneId of ['left', 'right'] as const) {
           const marks = boot.pendingMarks?.[paneId]
@@ -883,10 +845,7 @@ function App() {
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err), true)
       } finally {
-        booted = true
-        const pending = pendingNav
-        pendingNav = null
-        if (pending) void applyAgentNavigation(pending)
+        navInbox.start()
       }
     })()
 
@@ -1326,10 +1285,8 @@ function App() {
       },
       onChange: setPanelUploads,
       checkRetry: (upload, restart) => checkPanelUploadRetryRef.current(upload, restart),
-      onSettled: (upload, remaining) => {
-        if (remaining === 0 && upload.status === 'completed') {
-          refreshPanesShowingRef.current(upload.hostId, upload.targetDir)
-        }
+      onSettled: (_upload, _remaining, written) => {
+        for (const folder of written) refreshPanesShowingRef.current(folder.hostId, folder.targetDir)
       }
     })
   }
@@ -1661,7 +1618,10 @@ function App() {
     const fresh = current.filter((id) => !seen.has(id))
     seenErrorIdsRef.current = new Set(current)
     // Opening the drawer moves no focus: typing in a dialog or the path field goes on undisturbed.
-    if (fresh.length && effectiveLayout === 'split') setDrawerOpen(true)
+    if (fresh.length && effectiveLayout === 'split') {
+      setTransferFilter(filterForNewError)
+      setDrawerOpen(true)
+    }
   }, [transferRows, effectiveLayout])
 
   // Toasts and archive jobs float above the bottom chrome (pane footers, transfer strip or drawer,

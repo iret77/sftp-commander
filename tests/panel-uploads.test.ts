@@ -237,3 +237,23 @@ test('panel uploads: a Retry the user skips or cancels in the conflict dialog le
   assert.equal(queue.list()[0].status, 'error')
   assert.equal(fake.calls.filter((c) => c.kind === 'init').length, 1, 'the upload did not start again')
 })
+
+test('panel uploads: with the last upload, every folder that got a file is named once, also when that one fails', async () => {
+  const fake = fakeApi({ failWriteAt: UPLOAD_CHUNK_BYTES })
+  const written: unknown[] = []
+  const queue = new PanelUploadQueue({
+    api: fake.api,
+    onChange: () => {},
+    onSettled: (_upload, _remaining, folders) => written.push(folders.map((f) => `${f.hostId}:${f.targetDir}`)),
+    checkRetry: noConflict
+  })
+  queue.add([{ source: source(10), name: 'a' }, { source: source(10), name: 'b' }], target)
+  queue.add([{ source: source(10), name: 'a' }], { ...target, hostId: 'h2' })
+  queue.add([{ source: source(UPLOAD_CHUNK_BYTES * 2), name: 'bad' }], { ...target, targetDir: '/srv/bad' })
+  await waitFor(() => written.length === 4)
+  assert.deepEqual(written, [[], [], [], ['h1:/srv/drop', 'h2:/srv/drop']])
+
+  queue.add([{ source: source(10), name: 'c' }], { ...target, targetDir: '/srv/later' })
+  await waitFor(() => written.length === 5)
+  assert.deepEqual(written[4], ['h1:/srv/later'], 'folders reported before are not named again')
+})

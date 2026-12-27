@@ -295,6 +295,11 @@ export function errorIds(rows: readonly TransferRow[]): string[] {
   return rows.filter((r) => r.status === 'error').map((r) => r.id)
 }
 
+/** The filter to show a transfer that has just failed under: the current one if it lists errors, else the errors. */
+export function filterForNewError(filter: TransferFilter): TransferFilter {
+  return filter === 'all' ? filter : 'errors'
+}
+
 /** What the pane footer shows for a selection: the count, and the total size when it is known. */
 export function selectionSummary(entries: readonly Pick<FileEntry, 'isDirectory' | 'size'>[]): {
   count: number

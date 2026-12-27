@@ -36,7 +36,7 @@ export interface HandoffInfo {
   size: number
   /** Orca's limit for a prompt, in characters. */
   promptLimit: number
-  /** The prefilled task: names the file once, quoted on one line (host, path and content follow as data). */
+  /** The prefilled task; it names nothing of the file (host, path and content follow as data at launch). */
   defaultPrompt: string
 }
 
@@ -66,9 +66,13 @@ declare module 'orca' {
       input: { side: Side; path: string; isDirectory: boolean; hostId?: string }
       output: { terminalId: string; workspaceName: string }
     }
+    /**
+     * Answers within 20 s. `info` is null while the host is still connecting: ask again with `jobId`,
+     * or give up with `agent.handoffCancel`.
+     */
     'agent.handoffInfo': {
-      input: { side: Side; path: string; hostId?: string }
-      output: HandoffInfo
+      input: { side: Side; path: string; hostId?: string; jobId?: string }
+      output: { jobId: string; info: HandoffInfo | null }
     }
     /** Starts a handoff job and answers at once; `agent.handoffStatus` reports its progress. */
     'agent.handoffStart': {

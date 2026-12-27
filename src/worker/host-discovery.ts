@@ -134,16 +134,20 @@ function parseOrcaStatus(item?: OrcaHostListItem): 'connected' | 'connecting' | 
   return 'disconnected'
 }
 
-function orcaCliCandidates(): string[] {
-  return [process.env.ORCA_CLI_COMMAND, '/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'].filter(
-    Boolean
-  ) as string[]
+/** On Linux Orca installs its command as `orca-ide`; an `orca` there may be the GNOME screen reader. */
+export function orcaCliCandidates(platform: NodeJS.Platform = process.platform): string[] {
+  const names =
+    platform === 'linux' ? ['orca-ide', 'orca'] : ['/Applications/Orca.app/Contents/Resources/bin/orca', 'orca']
+  return [process.env.ORCA_CLI_COMMAND, ...names].filter((name): name is string => Boolean(name))
 }
+
+/** Orca's command ended or was stopped without an answer: what it was asked for may have happened. */
+export class OrcaCommandUnansweredError extends Error {}
 
 /**
  * Runs an Orca command that changes something, exactly once: the next candidate is tried only when
  * the one before does not exist, never after a failure or a timeout, which may have had its effect.
- * Rejects with Orca's own message.
+ * Rejects with Orca's own message, or with OrcaCommandUnansweredError.
  */
 export async function runOrcaCliAction<T>(args: string[], candidates = orcaCliCandidates()): Promise<T> {
   for (const bin of candidates) {
@@ -154,7 +158,9 @@ export async function runOrcaCliAction<T>(args: string[], candidates = orcaCliCa
       const failed = err as { code?: unknown; killed?: boolean; stdout?: string }
       if (failed.code === 'ENOENT') continue
       // Never the error's own text: it repeats the whole command line, prompt included.
-      if (failed.killed || !failed.stdout) throw new Error(t('worker.error.orcaCommand', { detail: String(failed.code ?? 'timeout') }))
+      if (failed.killed || !failed.stdout) {
+        throw new OrcaCommandUnansweredError(t('worker.error.orcaCommand', { detail: String(failed.code ?? 'timeout') }))
+      }
       stdout = failed.stdout
     }
     type Answer = { ok?: boolean; result?: T; error?: { message?: string } }
@@ -165,7 +171,9 @@ export async function runOrcaCliAction<T>(args: string[], candidates = orcaCliCa
       // Not an answer of this command; reported below
     }
     if (parsed?.ok && parsed.result) return parsed.result
-    throw new Error(t('worker.error.orcaCommand', { detail: parsed?.error?.message ?? 'no answer' }))
+    const refusal = parsed?.error?.message
+    if (refusal) throw new Error(t('worker.error.orcaCommand', { detail: refusal }))
+    throw new OrcaCommandUnansweredError(t('worker.error.orcaCommand', { detail: 'no answer' }))
   }
   throw new Error(t('worker.error.orcaCommandMissing'))
 }

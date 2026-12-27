@@ -3157,7 +3157,16 @@ textarea {
 .path-trail .crumbs button { padding: 0; color: var(--fg); }
 .path-trail .crumbs button span { flex: none; white-space: pre; }
 .path-trail .crumbs button:first-of-type span { padding-left: 5px; }
-.path-trail .crumbs button:last-child { flex-shrink: 1; overflow-x: auto; scrollbar-width: none; font-weight: 600; }
+/* A name too long for the pane loses its beginning: long names often differ only at the end */
+.path-trail .crumbs button:last-child {
+  display: block;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  font-weight: 600;
+}
+.path-trail .crumbs button:last-child span { direction: ltr; unicode-bidi: isolate; }
 .path-trail .crumbs .offscreen-crumb { position: absolute; visibility: hidden; }
 .crumbs button:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .path-trail button, .path-trail label {

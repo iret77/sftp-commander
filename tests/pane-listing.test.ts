@@ -1,9 +1,16 @@
 import { assert, test } from 'orca/testing'
 import { type AgentNavigationDeps, runAgentNavigation } from '../src/panel/agent-navigation.ts'
-import { createPaneNavTokens } from '../src/panel/follow-navigation.ts'
-import { loadPaneDirectory, type PaneListingDeps, refreshPane, restorePaneDirectory } from '../src/panel/pane-listing.ts'
+import { beginPaneNavigation, createPaneNavTokens, runFollowJump } from '../src/panel/follow-navigation.ts'
+import {
+  failConnectedPanes,
+  listConnectedPanes,
+  loadPaneDirectory,
+  type PaneListingDeps,
+  refreshPane,
+  restorePaneDirectory
+} from '../src/panel/pane-listing.ts'
 import { EMPTY_PANE, type PaneState } from '../src/panel/pane-state.ts'
-import type { FileEntry, PaneEndpoint, PaneId } from '../src/shared/types.ts'
+import type { FileEntry, HostProfile, PaneEndpoint, PaneId } from '../src/shared/types.ts'
 
 const X: PaneEndpoint = { kind: 'remote', hostId: 'x' }
 const Y: PaneEndpoint = { kind: 'remote', hostId: 'y' }
@@ -25,7 +32,7 @@ function harness() {
   const navTokens = createPaneNavTokens()
   const revision = { applied: 0 }
   const connected = new Set(['x', 'y'])
-  const lists: Array<{ host: string; path: string | undefined; answer: (names: string[]) => void }> = []
+  const lists: Array<{ host: string; path: string | undefined; answer: (names: string[]) => void; fail: (reason: string) => void }> = []
   const saves: Array<{ paneId: PaneId; host: string; path: string; revision: number }> = []
   const connects = new Map<string, () => void>()
   let listingToken = 0
@@ -36,10 +43,11 @@ function harness() {
     patchPane: (paneId, updater) => (panes[paneId] = updater(panes[paneId])),
     nextListingToken: () => ++listingToken,
     list: (endpoint, path) =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         lists.push({
           host: hostOf(endpoint),
           path,
+          fail: (reason) => reject(new Error(reason)),
           answer: (names) => resolve({ path: path ?? '(home)', entries: names.map(entry) })
         })
       }),
@@ -67,10 +75,32 @@ function harness() {
   }
   const isConnected = (ep: PaneEndpoint) => ep.kind === 'local' || connected.has(ep.hostId)
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+  // Follow workspace on the same panes: `focused` counts the jumps, `follow` is its setting
+  const follow = { left: true, right: true }
+  const endpoints: Array<[PaneId, PaneEndpoint | null, string | undefined]> = []
+  let focused = 0
   return {
+    d,
     panes,
     lists,
     saves,
+    follow,
+    endpoints,
+    followJump: (endpoint: PaneEndpoint, path: string) => {
+      const host = endpoint.kind === 'remote' ? endpoint.hostId : null
+      return runFollowJump(
+        { key: path, name: path, kind: endpoint.kind, path, hostId: host, hostName: host, orcaHostId: host ?? 'local' },
+        ++focused,
+        {
+          ...navDeps,
+          follow: () => follow,
+          claimPane: () => undefined,
+          isLatestJump: (seq) => seq === focused,
+          hosts: () => ['x', 'y', 'z'].map((id) => ({ id, name: id }) as HostProfile),
+          saveEndpoint: (paneId, ep, savedPath) => endpoints.push([paneId, ep, savedPath])
+        }
+      )
+    },
     navigate: (rev: number, paneId: PaneId, endpoint: PaneEndpoint, path: string) =>
       runAgentNavigation({ revision: rev, [paneId]: { host: hostOf(endpoint), endpoint, path } }, navDeps),
     /** What a finished transfer does (`refreshPane` on both panes). */
@@ -237,4 +267,93 @@ test('a navigation that starts while the saved folder is listed keeps the pane: 
   assert.ok(!h.listed.includes('/home/x'), `home must not be listed: ${h.listed.join(', ')}`)
   assert.equal(h.panes.right.path, '/srv/agent-target')
   assert.deepEqual(h.fallbacks, [])
+})
+
+test('a navigation that still waits for its connect keeps the pane when the saved folder fails: no fallback to home', async () => {
+  let h: ReturnType<typeof restoreHarness>
+  h = restoreHarness({ '/srv/gone': 'Folder does not exist: /srv/gone' }, () => {
+    beginPaneNavigation(h.d.navTokens, 'right')
+  })
+  assert.equal(await h.restore('/srv/gone', '/home/x'), 'stale')
+  assert.deepEqual(h.listed, ['/srv/gone'])
+  assert.deepEqual(h.saves, [])
+  assert.deepEqual(h.fallbacks, [])
+})
+
+test('a listing that fails after a newer navigation started in the pane leaves no error there', async () => {
+  const h = harness()
+  const old = loadPaneDirectory(h.d, 'right', X, '/srv/slow')
+  await h.settle()
+  const nav = h.navigate(1, 'right', Z, '/z')
+  await h.settle()
+  h.lists[0].fail('Permission denied')
+  assert.equal(await old, 'stale')
+  assert.equal(h.panes.right.error, null)
+  assert.equal(h.panes.right.loading, false)
+  await h.connect('z')
+  h.lists[1].answer(['z1'])
+  await nav
+  assert.equal(h.panes.right.path, '/z')
+})
+
+test('a reconnect refreshes the other pane on the host only when no folder is being opened there', async () => {
+  const h = harness()
+  h.panes.left = { ...h.panes.right, path: '/srv/left' }
+  const connect = { endpoint: X, navAtStart: { left: 0, right: 0 } }
+  const done = () => listConnectedPanes(h.d, ['left', 'right'], connect, '/home/x', { path: '/home/x', entries: [] }, () => undefined)
+
+  // The user opened a folder in the left pane before the reconnect; its listing has not answered yet.
+  const manual = loadPaneDirectory(h.d, 'left', X, '/srv/manual')
+  connect.navAtStart = { ...h.d.navTokens }
+  const listed = done()
+  await h.settle()
+  assert.deepEqual(h.lists.map((l) => l.path), ['/srv/manual', '/srv/old'], 'the old folder of the left pane is not listed again')
+  h.lists[1].answer(['r'])
+  h.lists[0].answer(['m'])
+  assert.equal(await manual, 'ok')
+  await listed
+  assert.equal(h.panes.left.path, '/srv/manual')
+  assert.deepEqual(h.panes.right.entries.map((e) => e.name), ['r'])
+})
+
+test('a failed connect shows its error only in panes that are not on their way elsewhere', () => {
+  const h = harness()
+  h.panes.left = { ...h.panes.right, loading: true }
+  h.panes.right = { ...h.panes.right, loading: true }
+  const connect = { endpoint: X, navAtStart: { ...h.d.navTokens } }
+  beginPaneNavigation(h.d.navTokens, 'left')
+  failConnectedPanes(h.d, connect, 'refused')
+  assert.deepEqual([h.panes.left.error, h.panes.left.loading], [null, false])
+  assert.deepEqual([h.panes.right.error, h.panes.right.loading], ['refused', false])
+})
+
+test('a followed folder that answers after the focus moved on or Follow was turned off is not shown', async () => {
+  const run = async (endpoint: PaneEndpoint, cancel: (h: ReturnType<typeof harness>) => void) => {
+    const h = harness()
+    const before = { ...h.panes.right }
+    const jump = h.followJump(endpoint, '/srv/followed')
+    await h.settle()
+    cancel(h)
+    h.lists.find((l) => l.path === '/srv/followed')!.answer(['f'])
+    await jump
+    assert.deepEqual(h.panes.right, before, `${hostOf(endpoint)}: the pane is where it was`)
+    assert.deepEqual(h.saves, [])
+    return h.endpoints.filter(([paneId]) => paneId === 'right')
+  }
+  const focusMoves = (h: ReturnType<typeof harness>) => void h.followJump({ kind: 'local' }, '/Users/me/other')
+  const followOff = (h: ReturnType<typeof harness>) => void (h.follow.right = false)
+  for (const cancel of [focusMoves, followOff]) {
+    assert.deepEqual(await run(X, cancel), [])
+    assert.deepEqual(await run(Y, cancel), [['right', Y, undefined], ['right', X, '/srv/old']], 'saved where it was, too')
+  }
+})
+
+test('a followed folder that answers in time is shown', async () => {
+  const h = harness()
+  const jump = h.followJump(Y, '/srv/followed')
+  await h.settle()
+  h.lists[0].answer(['f'])
+  await jump
+  assert.equal(h.panes.right.path, '/srv/followed')
+  assert.deepEqual(h.saves, [{ paneId: 'right', host: 'y', path: '/srv/followed', revision: 0 }])
 })

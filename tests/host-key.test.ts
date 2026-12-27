@@ -1,6 +1,7 @@
 import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
@@ -553,8 +554,10 @@ test('non-default port: a key @revoked under the plain host passes only under St
     // authentication is disabled.
     assert.deepEqual(hostKeyDecision(verdict, 'no', false), { accept: true, record: false })
     assert.deepEqual(hostKeyDecision(verdict, 'no', true), { accept: false, reason: 'revoked' })
-    // `yes` / `accept-new`: the retry fails, and the host is handled as new under [host]:port.
-    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'unknown' })
+    // `yes` / `accept-new`: the retry fails, and the host is handled as new under [host]:port; where
+    // that refuses it, the revocation is the reason.
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'revoked' })
+    assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false, false), { accept: false, reason: 'revoked' })
     assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: true, record: true })
     assert.equal(check.verify(ED_B).status, 'unknown', 'another key is not affected by the revocation')
     assert.deepEqual(hostKeyDecision(check.verify(ED_B), 'no', false), { accept: true, record: true })
@@ -632,7 +635,7 @@ test('CheckHostIP (#8): the port-less retry fails on a plain IP listed with anot
     const check = await prepareHostKeyCheck('retry.example', 2222, ['ssh-ed25519'], files, { checkHostIp: true })
     const verdict = check.verify(ED_A, '192.0.2.24')
     assert.equal(verdict.status, 'unknown', 'the plain host matches, but the retry fails on the IP')
-    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'unknown' })
+    assert.deepEqual(hostKeyDecision(verdict, 'yes', false), { accept: false, reason: 'ipChanged' })
     assert.deepEqual(hostKeyDecision(verdict, 'accept-new', false), { accept: true, record: true, recordIp: true })
     assert.deepEqual(hostKeyDecision(verdict, 'no', true), { accept: true, record: false })
 
@@ -643,4 +646,54 @@ test('CheckHostIP (#8): the port-less retry fails on a plain IP listed with anot
     assert.equal(cv.status, 'match')
     assert.deepEqual(hostKeyDecision(cv, 'yes', false), { accept: true, record: false })
   })
+})
+
+test('E2E ssh2: CheckHostIP checks and records the address of the socket the connection runs on (#16)', async () => {
+  // CheckHostIP is off for a loopback peer, and tests listen on nothing else: only the address the
+  // client's socket reports is replaced; everything from there on is the production path.
+  // `remoteAddress` itself cannot be redefined; it reads this method.
+  type Peer = { address?: string; port?: number }
+  const proto = Socket.prototype as unknown as { _getpeername: (this: Socket) => Peer }
+  const real = proto._getpeername
+  assert.equal(typeof real, 'function')
+  const srv = await startServer('password')
+  proto._getpeername = function () {
+    const peer = real.call(this)
+    return peer.port === srv.port ? { ...peer, address: '192.0.2.20' } : peer
+  }
+  try {
+    await withTempHome(async (home) => {
+      const kh = join(home, '.ssh', 'known_hosts')
+      await mkdir(join(home, '.ssh'), { mode: 0o700 })
+      const host = `[127.0.0.1]:${srv.port}`
+      const ip = `[192.0.2.20]:${srv.port}`
+      await fakeSsh.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', 'checkhostip yes', `userknownhostsfile ${kh}`])
+      await withWorker(async (worker) => {
+        const hostId = await savePasswordHost(worker, srv.port, srv.password)
+        const other = newRsaKey().publicBlob
+        await writeFile(kh, `${line(host, srv.hostKey)}\n${line(ip, other)}\n`)
+        await assert.rejects(
+          () => worker.request('connection.connect', { hostId }),
+          (err: unknown) => err instanceof Error && err.message.includes(ip)
+        )
+        // The port-less retry finds the host, but the plain address lists another key.
+        await fakeSsh.setConfig('default', ['user tester', 'stricthostkeychecking true', 'checkhostip yes', `userknownhostsfile ${kh}`])
+        await writeFile(kh, `${line('127.0.0.1', srv.hostKey)}\n${line('192.0.2.20', other)}\n`)
+        await assert.rejects(
+          () => worker.request('connection.connect', { hostId }),
+          (err: unknown) => err instanceof Error && err.message.includes('192.0.2.20') && !err.message.includes(ip)
+        )
+        assert.equal(srv.authAttempts(), 0, 'no password for a refused host')
+
+        await fakeSsh.setConfig('default', ['user tester', 'stricthostkeychecking accept-new', 'checkhostip yes', `userknownhostsfile ${kh}`])
+        await writeFile(kh, '')
+        await worker.request('connection.connect', { hostId })
+        assert.equal(await readFile(kh, 'utf8'), `${line(`${host},${ip}`, srv.hostKey)}\n`)
+      })
+    })
+  } finally {
+    proto._getpeername = real
+    await fakeSsh.clearConfig('default')
+    await srv.close()
+  }
 })

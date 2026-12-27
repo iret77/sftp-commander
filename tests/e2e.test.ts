@@ -876,7 +876,9 @@ test('E2E: finalizing an upload deletes the existing target only when it really 
     // The temporary .part vanishes before the final rename: that failure must not delete the target
     const up = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: 'target.txt', allowOverwrite: true })
     await worker.request('fs.uploadChunkWrite', { uploadId: up.uploadId, offset: 0, dataBase64: Buffer.from('incoming').toString('base64') })
-    srv.files.delete('/root/target.txt.orca-sftp.part')
+    const part = [...srv.files.keys()].filter((p) => p.startsWith('/root/target.txt.') && p.endsWith('.orca-sftp.part'))
+    assert.equal(part.length, 1)
+    srv.files.delete(part[0])
     await assert.rejects(() => worker.request('fs.uploadChunkFinish', { uploadId: up.uploadId }))
     assert.equal(srv.files.get('/root/target.txt')?.data.toString('utf8'), 'keep-me')
     })
@@ -910,7 +912,6 @@ test('E2E: a chunked upload without approved overwrite never replaces a file tha
       // No approval: refused, the target is kept and the part file is gone
       await assert.rejects(() => upload('race.txt', 'incoming'))
       assert.equal(srv.files.get('/root/race.txt')?.data.toString('utf8'), 'appeared-meanwhile')
-      assert.equal(srv.files.has('/root/race.txt.orca-sftp.part'), false)
       assert.equal([...srv.files.keys()].some((p) => p.startsWith('/root/race.txt.')), false, 'no backup or leftover')
 
       // Approved overwrite replaces it

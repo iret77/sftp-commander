@@ -24,9 +24,14 @@ export async function newWorker(): Promise<Worker> {
 export async function withRemote(
   setsid: boolean,
   home: string,
-  fn: (worker: Worker, remote: { side: 'remote'; hostId: string }) => Promise<void>
+  fn: (worker: Worker, remote: { side: 'remote'; hostId: string }) => Promise<void>,
+  options: { writable?: boolean; failFileClose?: () => boolean } = {}
 ): Promise<void> {
-  const srv = await startExecSshServer({ setsid })
+  const srv = await startExecSshServer({
+    setsid,
+    failFileClose: options.failFileClose,
+    ...(options.writable ? { writableHome: home } : {})
+  })
   const worker = await newWorker()
   try {
     const saved = await worker.request('hosts.save', {

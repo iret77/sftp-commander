@@ -144,19 +144,23 @@ export async function suggestFreeArchiveName(
  * BusyBox and BSD userlands; `tempBaseName` is the temp file's own name, `outPath` the full path of
  * "$sftpb_out" (for messages), `nonce` the job's random token.
  * 1. `link` (link(2) without the directory or symlink handling of `ln`) creates a hard link and fails
- *    atomically when the name is taken. Where no `link` utility exists, `ln -n` is used and a link that
- *    landed inside a folder at the name is removed again.
+ *    atomically when the name is taken. Where no `link` utility exists, `ln -n` is used, with `-T` where
+ *    ln has it (GNU, BusyBox) so it never links into a folder; elsewhere a link that landed inside a
+ *    folder at the name is removed again.
  * 2. Without hard links (some FUSE or network mounts), the name is claimed with a dangling symlink whose
  *    target names this job (inside a folder that does not exist, so nothing can be created through it);
  *    creating it is atomic. The temp file then replaces that claim with
  *    `mv -f -T` where mv has `-T` (GNU, BusyBox), so it never moves into a folder. Remaining window: a
- *    process that deletes the claim and creates its own entry before the `mv` has that entry replaced
- *    (and, where mv has no `-T`, a folder there receives the archive, which is then reported).
+ *    process that deletes the claim and creates its own entry before the `mv` has that entry replaced.
+ *    Where mv has no `-T` (macOS), a folder there receives the archive, which is then removed from it.
  * 3. Without symlinks either, `mv -n` does the move; GNU mv uses renameat2(RENAME_NOREPLACE) for it where
- *    the file system supports that (coreutils >= 8.30), others check first.
+ *    the file system supports that (coreutils >= 8.30). Others (BusyBox) look first and then rename: an
+ *    entry created between those two system calls is replaced; no shell tool offers more there.
  * The claim is tracked: the EXIT trap removes it while it is still this job's symlink, so an
  * interrupted or failed move never leaves anything under the final name; when the job is killed
- * before its trap runs, cancel does the same (the plan's `claims`).
+ * before its trap runs, cancel does the same (the plan's `claims`). The trap moves the claim to a
+ * private name before it looks and deletes, so an entry that replaces it at that moment is put back.
+ * `readlink` gets no `--` (small BusyBox builds do not take it): "$sftpb_out" starts with "/" or "./".
  */
 /** Target of the symlink that claims a final name for the job with this nonce (see moveIntoPlaceNoClobber). */
 function claimTarget(nonce: string): string {
@@ -172,14 +176,24 @@ function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath
   const keptLine = stderrLine(
     t('worker.archive.keptInFolder', { name: finalName, path: posixJoin(outPath, tempBaseName) })
   )
+  // Finds -T in the usage text: an option line (GNU, BusyBox ln) or "[-finT]" (BusyBox mv)
+  const optionT = (tool: string): string => `LC_ALL=C ${tool} --help 2>&1 | grep -e '[[:space:]]-T' -e 'T]' >/dev/null 2>&1`
   return [
-    `sftpb_ph=`,
-    `sftpb_own() { [ -n "$sftpb_ph" ] && [ -L "$1" ] && [ "$(readlink -- "$1" 2>/dev/null)" = "$sftpb_ph" ]; }`,
-    `trap 'rm -f -- "$sftpb_tmp"; if sftpb_own "$sftpb_out"; then rm -f -- "$sftpb_out"; fi' EXIT`,
+    `sftpb_ph=; sftpb_T=; sftpb_lT=`,
+    `sftpb_own() { [ -n "$sftpb_ph" ] && [ -L "$1" ] && [ "$(readlink "$1" 2>/dev/null)" = "$sftpb_ph" ]; }`,
+    `sftpb_drop() {`,
+    `  sftpb_own "$sftpb_out" || return 0`,
+    `  sftpb_aside="\${sftpb_out%/*}"/.${claimBase}`,
+    `  command mv -f $sftpb_T -- "$sftpb_out" "$sftpb_aside" 2>/dev/null || return 0`,
+    `  if sftpb_own "$sftpb_aside"; then rm -f -- "$sftpb_aside"`,
+    `  else command mv -n $sftpb_T -- "$sftpb_aside" "$sftpb_out" 2>/dev/null; fi`,
+    `}`,
+    `trap 'rm -f -- "$sftpb_tmp"; sftpb_drop' EXIT`,
+    `if ${optionT('ln')}; then sftpb_lT=-T; fi`,
     `sftpb_ln=`,
     `if command -v link >/dev/null 2>&1; then`,
     `  if link "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then sftpb_ln=1; fi`,
-    `elif ln -n -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then`,
+    `elif ln -n $sftpb_lT -- "$sftpb_tmp" "$sftpb_out" 2>/dev/null; then`,
     `  if [ "$sftpb_out" -ef "$sftpb_tmp" ]; then sftpb_ln=1`,
     `  else rm -f -- "$sftpb_out"/${shellQuotePosix(tempBaseName)}; ${folderLine}; exit 1`,
     `  fi`,
@@ -189,10 +203,9 @@ function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath
     `elif ${existsTest}; then`,
     `  if ${isFolder}; then ${folderLine}; else ${existsLine}; fi; exit 1`,
     `else`,
-    `  sftpb_T=`,
-    `  if LC_ALL=C mv --help 2>&1 | grep -e ' -T' -e 'T]' >/dev/null 2>&1; then sftpb_T=-T; fi`,
+    `  if ${optionT('mv')}; then sftpb_T=-T; fi`,
     `  sftpb_ph=${claimTarget(nonce)}`,
-    `  if command -v readlink >/dev/null 2>&1 && ln -s "$sftpb_ph" "$sftpb_out" 2>/dev/null; then`,
+    `  if command -v readlink >/dev/null 2>&1 && ln -s $sftpb_lT "$sftpb_ph" "$sftpb_out" 2>/dev/null; then`,
     `    if ! sftpb_own "$sftpb_out"; then`,
     // ln put the claim into a folder that took the name meanwhile: remove that link of ours again
     `      if sftpb_own "$sftpb_out"/${claimBase}; then rm -f -- "$sftpb_out"/${claimBase}; fi`,
@@ -210,7 +223,9 @@ function moveIntoPlaceNoClobber(finalName: string, tempBaseName: string, outPath
     `    if ${isFolder}; then ${folderLine}; elif ${existsTest} && ! sftpb_own "$sftpb_out"; then ${existsLine}; fi`,
     `    exit 1`,
     `  fi`,
-    `  if ${isFolder}; then ${keptLine}; exit 1; fi`,
+    `  if ${isFolder}; then`,
+    `    if rm -f -- "$sftpb_out"/${shellQuotePosix(tempBaseName)}; then ${folderLine}; else ${keptLine}; fi; exit 1`,
+    `  fi`,
     `  sftpb_ph=`,
     `fi`
   ].join('\n')
@@ -410,7 +425,8 @@ export function buildExtractCommand(
       tempPaths.push(tempFile)
       if (keep) claims.push({ path: outFile, target: claimTarget(nonce) })
       extractCmd = [
-        `sftpb_out=${shellQuotePosix(outFile)}`,
+        // "./" keeps a relative path that starts with "-" from being read as an option
+        `sftpb_out=${shellQuotePosix(outFile.startsWith('/') ? outFile : `./${outFile}`)}`,
         `sftpb_tmp=${shellQuotePosix(tempFile)}`,
         `if [ -d "$sftpb_out" ]; then ${stderrLine(t('worker.archive.targetIsFolder', { name: outName }))}; exit 1; fi`,
         keep ? `if [ -e "$sftpb_out" ] || [ -L "$sftpb_out" ]; then exit 0; fi` : ':',

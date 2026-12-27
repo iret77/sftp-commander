@@ -15,13 +15,13 @@ export interface SyncPair {
 }
 
 /**
- * new: only in the source; changed: in both, differs by size or the source is newer;
+ * new: only in the source; changed: in both, differs by size or modification time;
  * targetOnly: only in the target (stays unless deleting is on); skipped: only in the target, but
  * never deleted (see `skipReason`).
  */
 export type SyncChangeKind = 'new' | 'changed' | 'targetOnly' | 'skipped'
 
-/** caseCollision: the name differs only in case from another entry of the folder on either side. */
+/** caseCollision: the name differs only in case from another (or an excluded) entry of the folder on either side. */
 export type SyncSkipReason = 'caseCollision'
 
 export interface SyncChange {
@@ -68,7 +68,8 @@ export type SyncJobPhase = 'scanning' | 'waitingForTransfers' | 'deleting'
 
 export type SyncJobState =
   | { status: 'running'; phase: SyncJobPhase; scanned: number }
-  | { status: 'done'; preview?: SyncPreview; deleted?: number }
+  /** kept: entries that were not deleted because they, or the source, changed since the preview. */
+  | { status: 'done'; preview?: SyncPreview; deleted?: number; kept?: number }
   /** Deleting was skipped because a transfer of this sync did not complete. */
   | { status: 'deleteSkipped'; reason: string }
   | { status: 'failed'; error: string }

@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, open, readdir, rm, stat } from 'node:fs/promises'
+import { mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path'
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
-import { looksBinary, posixBasename, posixDirname, shellQuotePosix } from '../shared/file-utils.ts'
+import { looksBinary, posixBasename, posixDirname, posixJoin, shellQuotePosix } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
 import type { HostProfile, Side } from '../shared/types.ts'
 import type {
@@ -15,7 +15,8 @@ import type {
   HandoffWorkspaceOption
 } from '../terminal-agent-protocol.ts'
 import { findFocusedWorkspace, mapOrcaHostId, matchesByFolderOnly, type OrcaWorkspaceRow } from '../shared/workspace-follow.ts'
-import { findPairedWorkspace, runOrcaCliAction } from './host-discovery.ts'
+import { findPairedWorkspace, OrcaCommandUnansweredError, runOrcaCliAction } from './host-discovery.ts'
+import { shellWord } from './ssh-config.ts'
 import type { OpenSshTarget } from './ssh-sftp-client.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -26,10 +27,16 @@ export const TAIL_READ_CAP = 200 * 1024
 /** Local copies handed to an agent are removed after this long, or when the plugin stops. */
 export const HANDOFF_COPY_MAX_AGE_MS = 24 * 60 * 60 * 1000
 export const HANDOFF_DIR_PREFIX = 'sftp-commander-handoff-'
+/** Private folders with an excerpt on an agent's server, in the home folder of the SFTP user there. */
+const EXCERPT_BASE = '.cache/sftp-commander'
+const EXCERPT_DIR_RE = /^handoff-[0-9a-f]{32}$/
+const EXCERPT_FILE = 'excerpt.txt'
 const LAST_AGENT_KEY = 'sftp.lastAgent.v1'
 const COPY_CHUNK = 256 * 1024
 /** A running job nobody polls for this long is cancelled (its panel closed). */
 const JOB_LEASE_MS = 30_000
+/** Longest a single `agent.handoffInfo` request stays open, well below Orca's 30 s panel limit. */
+const INFO_SLICE_MS = 20_000
 /** Finished jobs are kept this long for a late status poll. */
 const JOB_KEEP_MS = 5 * 60_000
 
@@ -75,7 +82,11 @@ interface Job {
 }
 
 const jobs = new Map<string, Job>()
+/** Handoff data being prepared, until it is delivered, cancelled or no longer asked for. */
+const infoJobs = new Map<string, { info: Promise<HandoffInfo>; waiting: number; lastPoll: number }>()
 const copyDirs = new Map<string, ReturnType<typeof setTimeout>>()
+/** Excerpts on agents' servers, by host and folder; `remove` is best effort. */
+const excerptDirs = new Map<string, { timer: ReturnType<typeof setTimeout>; remove: () => Promise<void> }>()
 let leaseTimer: ReturnType<typeof setInterval> | null = null
 
 function coded(message: string, code: string): Error {
@@ -87,11 +98,6 @@ function errorMessage(err: unknown): string {
 }
 
 // ------------------------------------------------------------------ terminal commands
-
-/** A word for a POSIX shell command line, quoted only when needed. */
-function posixWord(word: string): string {
-  return /^[\w@%+=:,./[\]-]+$/.test(word) ? word : shellQuotePosix(word)
-}
 
 /**
  * A PowerShell string literal, as Orca quotes one (quotePowerShellLiteral in its
@@ -144,13 +150,14 @@ export function interactiveSshArgv(route: OpenSshTarget, remoteCommand: string):
     }
     args.push(arg)
   }
-  return ['ssh', ...args, '-t', route.target, remoteCommand]
+  // `--`: an alias that starts with `-` is no option.
+  return ['ssh', ...args, '-t', '--', route.target, remoteCommand]
 }
 
 /** The local command line that opens an interactive ssh session in `dir` on the host. */
 export function remoteTerminalCommand(argv: string[], platform: NodeJS.Platform = process.platform): string {
   if (platform === 'win32') return argv.map((w, i) => (i === 0 ? w : powerShellQuote(w))).join(' ')
-  return argv.map(posixWord).join(' ')
+  return argv.map(shellWord).join(' ')
 }
 
 // ------------------------------------------------------------------ workspaces
@@ -167,10 +174,13 @@ async function focusedWorkspace(orca: OrcaWorkerApi): Promise<FocusedWorkspace> 
   return { id: ctx.workspaceId, name: ctx.displayName || ctx.branch || ctx.workspaceId, branch: ctx.branch }
 }
 
-async function listWorkspaces(orca: OrcaWorkerApi): Promise<OrcaWorkspaceRow[] | null> {
+async function readWorkspaceList(orca: OrcaWorkerApi): Promise<{ workspaces: OrcaWorkspaceRow[]; truncated: boolean } | null> {
   if (!orca.host.has('workspace.list')) return null
-  const res = await orca.host.call('workspace.list', {}).catch(() => null)
-  return res?.workspaces ?? null
+  return orca.host.call('workspace.list', {}).catch(() => null)
+}
+
+async function listWorkspaces(orca: OrcaWorkerApi): Promise<OrcaWorkspaceRow[] | null> {
+  return (await readWorkspaceList(orca))?.workspaces ?? null
 }
 
 /**
@@ -205,6 +215,18 @@ async function locateWorkspace(
 }
 
 const isLocalHostId = (hostId: string | null): boolean => !hostId || hostId === 'local'
+
+/**
+ * Whether two host profiles are the same machine: a Remote Orca Server that Orca runs over one of its
+ * SSH hosts has a profile of its own, linked to that host by Orca's id for the SSH target.
+ */
+function isSameHost(hosts: readonly HostProfile[], a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const targetOf = (id: string) => hosts.find((h) => h.id === id)?.orcaSshTargetId
+  const target = targetOf(a)
+  return target !== undefined && target === targetOf(b)
+}
 
 function requireHostMethod(orca: OrcaWorkerApi, method: string): void {
   if (!orca.host.has(method)) throw coded(t('handoff.error.unsupported', { method }), 'unavailable')
@@ -325,26 +347,50 @@ export function composeCopyPrompt(task: string, path: string, host: string, copy
 
 /** The task followed by as many of the file's last lines as Orca's prompt limit allows. */
 export function composeTailPrompt(task: string, lines: string[], path: string, host: string, limit = HOST_TEXT_LIMIT): string {
+  return fitTail(task, lines, path, host, limit).prompt
+}
+
+/** The tail prompt, and the excerpt it holds. */
+function fitTail(
+  task: string,
+  lines: string[],
+  path: string,
+  host: string,
+  limit = HOST_TEXT_LIMIT
+): { prompt: string; excerpt: string; count: number } {
   const head = `${task}\n\n${fileDataLines(path, host)}\n`
-  const build = (body: string[], count: number) => {
-    const text = body.join('\n')
-    const fence = fenceFor(text)
-    return `${head}${t('handoff.prompt.tailHeader', { count })}\n${fence}\n${text}\n${fence}`
+  const build = (excerpt: string, count: number) => {
+    const fence = fenceFor(excerpt)
+    return { prompt: `${head}${t('handoff.prompt.tailHeader', { count })}\n${fence}\n${excerpt}\n${fence}`, excerpt, count }
   }
-  if (build([], 0).length > limit) throw coded(t('handoff.error.promptTooLong', { limit }), 'invalid_params')
+  const fits = (excerpt: string, count: number) => build(excerpt, count).prompt.length <= limit
+  if (!fits('', 0)) throw coded(t('handoff.error.promptTooLong', { limit }), 'invalid_params')
+  const lastLines = (count: number) => lines.slice(lines.length - count).join('\n')
   let count = 0
-  while (count < lines.length && build(lines.slice(lines.length - count - 1), count + 1).length <= limit) count++
+  while (count < lines.length && fits(lastLines(count + 1), count + 1)) count++
   if (count === 0 && lines.length > 0) {
-    // Not even the last line fits whole: give its end (a longer fence it needs shortens it further).
+    // Not even the last line fits whole: give the longest end that does. A longer end never needs a
+    // shorter fence, so the prompt only grows with it.
     const last = lines[lines.length - 1]
-    let room = limit - build([''], 1).length - 1
-    while (room > 0) {
-      const prompt = build([`…${last.slice(-room)}`], 1)
-      if (prompt.length <= limit) return prompt
-      room -= prompt.length - limit
+    // (never half of a character made of two UTF-16 units)
+    const end = (length: number) => `…${last.slice(last.length - length).replace(/^[\udc00-\udfff]/, '')}`
+    let low = 0
+    let high = Math.min(last.length, limit)
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      if (fits(end(mid), 1)) low = mid
+      else high = mid - 1
     }
+    if (low > 0) return build(end(low), 1)
   }
-  return build(lines.slice(lines.length - count), count)
+  return build(lastLines(count), count)
+}
+
+/** The task followed by host, path and where the excerpt lies on the agent's server. */
+function composeExcerptPrompt(task: string, path: string, host: string, excerptPath: string, count: number): string {
+  return finishPrompt(
+    `${task}\n\n${fileDataLines(path, host)}\n${t('handoff.prompt.tailFile', { count, excerptPath: promptQuote(excerptPath) })}`
+  )
 }
 
 function finishPrompt(text: string, limit = HOST_TEXT_LIMIT): string {
@@ -382,9 +428,11 @@ export async function sweepOldCopies(now = Date.now()): Promise<void> {
   }
 }
 
-function isInside(child: string, parent: string): boolean {
-  const rel = relative(resolve(parent), resolve(child))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+/** Whether `child` is `parent` or lies in it, with symbolic links resolved. */
+async function isInside(child: string, parent: string): Promise<boolean> {
+  const [from, to] = await Promise.all([parent, child].map((p) => realpath(p).catch(() => p)))
+  const rel = relative(from, to)
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /** A file name for the copy: the source's name, without anything a path could make of it. */
@@ -403,8 +451,8 @@ async function copyToPrivateFolder(
   const dir = await mkdtemp(join(tmpdir(), HANDOFF_DIR_PREFIX))
   trackCopyDir(dir)
   try {
-    if (workspacePaths.some((p) => isInside(dir, p))) {
-      throw coded(t('handoff.error.copyInsideWorkspace', { path: dir }), 'action_failed')
+    for (const workspace of workspacePaths) {
+      if (await isInside(dir, workspace)) throw coded(t('handoff.error.copyInsideWorkspace', { path: dir }), 'action_failed')
     }
     const target = join(dir, copyFileName(sourcePath, side))
     const out = await open(target, 'wx', 0o600)
@@ -429,6 +477,95 @@ async function copyToPrivateFolder(
   }
 }
 
+// ------------------------------------------------------------------ excerpts on an agent's server
+
+const isInsidePosix = (child: string, parent: string): boolean => {
+  const rel = posix.relative(parent, child)
+  return rel !== '..' && !rel.startsWith('../')
+}
+
+async function removeExcerptDir(remote: RemoteTransport, dir: string): Promise<void> {
+  await remote.unlink(posixJoin(dir, EXCERPT_FILE)).catch(() => undefined)
+  await remote.rmdir(dir).catch(() => undefined)
+}
+
+/** Removes excerpts older than 24 h, also those an earlier run could not remove (no connection, a crash). */
+async function sweepOldExcerpts(remote: RemoteTransport, base: string): Promise<void> {
+  const { entries } = await remote.listDir(base).catch(() => ({ entries: [] }))
+  for (const entry of entries) {
+    if (!entry.isDirectory || entry.isSymlink || !EXCERPT_DIR_RE.test(entry.name)) continue
+    if (Date.now() - entry.mtimeMs > HANDOFF_COPY_MAX_AGE_MS) await removeExcerptDir(remote, posixJoin(base, entry.name))
+  }
+}
+
+/**
+ * Writes the excerpt to a new private file on the agent's server and returns its path: `orca` takes a
+ * prompt only as an argument, which other users of this computer can read, so no file content goes
+ * there. The folder has an unpredictable name and is closed to other users before the file exists.
+ * It is removed after 24 h or when the plugin stops, over the connection open then, else by the next
+ * handoff to that server.
+ */
+async function writeExcerpt(deps: TerminalAgentDeps, hostId: string, workspace: OrcaWorkspaceRow, excerpt: string): Promise<{
+  path: string
+  remove: () => Promise<void>
+}> {
+  const hosts = await deps.getHosts(false).catch(() => [] as HostProfile[])
+  const name = hosts.find((h) => h.id === hostId)?.name ?? hostId
+  const refuse = (cause: unknown) =>
+    coded(t('handoff.error.excerptNotWritten', { host: name, detail: errorMessage(cause) }), 'action_failed')
+  let remote: RemoteTransport
+  let base: string
+  try {
+    remote = await deps.resolveTransport(hostId)
+    // The connection must show the agent's file system: another machine or a restricted SFTP root would not have its workspace.
+    const folder = await remote.realpath(workspace.path)
+    if (!(await remote.stat(folder)).isDirectory) throw new Error(workspace.path)
+    const home = await remote.realpath('.')
+    await remote.mkdirRecursive(posixJoin(home, EXCERPT_BASE))
+    base = await remote.realpath(posixJoin(home, EXCERPT_BASE))
+    if (isInsidePosix(base, folder)) throw new Error(t('handoff.error.copyInsideWorkspace', { path: base }))
+  } catch (err) {
+    throw refuse(err)
+  }
+  await sweepOldExcerpts(remote, base)
+  let dir: string
+  try {
+    // Fails when the name exists.
+    dir = await remote.mkdir(base, `handoff-${randomBytes(16).toString('hex')}`)
+  } catch (err) {
+    throw refuse(err)
+  }
+  const key = `${hostId}\n${dir}`
+  const remove = async (): Promise<void> => {
+    clearTimeout(excerptDirs.get(key)?.timer)
+    excerptDirs.delete(key)
+    const live = remote.isAlive ? remote : deps.liveTransport(hostId)
+    if (live) await removeExcerptDir(live, dir)
+  }
+  const timer = setTimeout(() => void remove(), HANDOFF_COPY_MAX_AGE_MS)
+  timer.unref?.()
+  excerptDirs.set(key, { timer, remove })
+  try {
+    const path = posixJoin(dir, EXCERPT_FILE)
+    await remote.chmod(dir, '700')
+    if (((await remote.stat(dir)).mode & 0o777) !== 0o700) throw new Error(`chmod 700 ${dir}`)
+    const handle = await remote.openHandle(path, SFTP_OPEN_FLAGS.WRITE_CREATE_EXCL)
+    try {
+      await remote.chmod(path, '600')
+      const bytes = Buffer.from(excerpt, 'utf8')
+      await remote.writeChunk(handle, bytes, 0, bytes.length, 0)
+    } catch (err) {
+      await remote.closeHandle(handle).catch(() => undefined)
+      throw err
+    }
+    await remote.closeHandle(handle)
+    return { path, remove }
+  } catch (err) {
+    await remove()
+    throw refuse(err)
+  }
+}
+
 // ------------------------------------------------------------------ registration
 
 export function registerTerminalAgent(deps: TerminalAgentDeps): void {
@@ -442,6 +579,7 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
         if (job.state.status === 'running' && now - job.lastPoll > JOB_LEASE_MS) job.abort.abort()
         if (job.endedAt !== null && now - job.endedAt > JOB_KEEP_MS) jobs.delete(id)
       }
+      for (const [id, job] of infoJobs) if (!job.waiting && now - job.lastPoll > JOB_LEASE_MS) infoJobs.delete(id)
     }, 5_000)
     leaseTimer.unref?.()
   }
@@ -491,7 +629,11 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
         command = remoteTerminalCommand(interactiveSshArgv(route, remoteCommand))
         title = `${profile.name}: ${dir}`
       }
-    } else if (input.side === 'remote' && input.hostId && workspaceHost === input.hostId) {
+    } else if (
+      input.side === 'remote' &&
+      input.hostId &&
+      isSameHost(await deps.getHosts(false).catch(() => []), workspaceHost, input.hostId)
+    ) {
       // The workspace runs on the shown host: its terminal is already there, no ssh.
       const dir = input.isDirectory ? input.path : posixDirname(input.path)
       command = remoteShellCommand(dir)
@@ -520,7 +662,7 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
     return { terminalId, workspaceName: workspace.name }
   })
 
-  handle('agent.handoffInfo', async (input) => {
+  async function handoffInfo(input: { side: Side; path: string; hostId?: string }): Promise<HandoffInfo> {
     const label = await hostLabel(input.side, input.hostId)
     let size: number
     if (input.side === 'local') {
@@ -583,11 +725,39 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
       path: input.path,
       size,
       promptLimit: HOST_TEXT_LIMIT,
-      // Names the file once, quoted on one line; host, path and content follow as data at launch.
-      defaultPrompt: t('handoff.dialog.defaultPrompt', {
-        name: promptQuote(input.side === 'local' ? basename(input.path) : posixBasename(input.path))
-      })
-    } satisfies HandoffInfo
+      defaultPrompt: t('handoff.dialog.defaultPrompt')
+    }
+  }
+
+  // Opening the host's connection may take longer than Orca lets a panel request wait.
+  handle('agent.handoffInfo', async (input) => {
+    const jobId = input.jobId ?? randomBytes(8).toString('hex')
+    let job = infoJobs.get(jobId)
+    if (!job) {
+      if (input.jobId) throw coded(t('handoff.error.jobNotFound'), 'invalid_params')
+      job = { info: handoffInfo(input), waiting: 0, lastPoll: Date.now() }
+      job.info.catch(() => undefined)
+      infoJobs.set(jobId, job)
+    }
+    job.waiting++
+    let slice: ReturnType<typeof setTimeout> | undefined
+    try {
+      const info = await Promise.race([
+        job.info,
+        new Promise<null>((resolve) => {
+          slice = setTimeout(() => resolve(null), INFO_SLICE_MS)
+        })
+      ])
+      if (info) infoJobs.delete(jobId)
+      return { jobId, info }
+    } catch (err) {
+      infoJobs.delete(jobId)
+      throw err
+    } finally {
+      clearTimeout(slice)
+      job.waiting--
+      job.lastPoll = Date.now()
+    }
   })
 
   handle('agent.handoffStart', async (input) => {
@@ -623,6 +793,7 @@ export function registerTerminalAgent(deps: TerminalAgentDeps): void {
   })
 
   handle('agent.handoffCancel', (input) => {
+    if (infoJobs.delete(input.jobId)) return { found: true }
     const job = jobs.get(input.jobId)
     if (!job) return { found: false }
     job.abort.abort()
@@ -644,13 +815,18 @@ async function runHandoff(
     job.endedAt = Date.now()
   }
   let copyPath: string | undefined
+  let excerpt: { path: string; remove: () => Promise<void> } | undefined
   try {
     let prompt: string
-    const rows = await listWorkspaces(orca)
+    const list = await readWorkspaceList(orca)
+    const rows = list?.workspaces ?? null
     const { row: target, environmentId } = await locateWorkspace(deps, rows, { id: input.workspaceId })
+    const agentHost = environmentId ? `orca-env:${environmentId}` : undefined
+    const fileIsThere =
+      input.side === 'remote' && isSameHost(await deps.getHosts(false).catch(() => []), agentHost, input.hostId)
     if (mode === 'path') {
       prompt = composePathPrompt(task, input.path, host)
-    } else if (mode === 'tail' && environmentId && input.side === 'remote' && input.hostId === `orca-env:${environmentId}`) {
+    } else if (mode === 'tail' && fileIsThere) {
       // The agent runs where the file is and reads it itself: `orca` takes a prompt only as an
       // argument, which other users of this computer can read, so no file content goes there.
       prompt = composePathPrompt(`${task}\n\n${t('handoff.prompt.readTail')}`, input.path, host)
@@ -660,6 +836,8 @@ async function runHandoff(
         if (target && !isLocalHostId(target.hostId)) {
           throw coded(t('handoff.error.copyNeedsLocalWorkspace', { name: target.name }), 'invalid_params')
         }
+        // Only the complete list tells that the copy lies outside every workspace.
+        if (!list || list.truncated) throw coded(t('handoff.error.copyUnverified'), 'unavailable')
       }
       const reader = await openReader(deps, input.side, input.path, input.hostId)
       try {
@@ -667,7 +845,12 @@ async function runHandoff(
         if (mode === 'tail') {
           const lines = await readTailLines(reader)
           job.state.bytesDone = job.state.bytesTotal
-          prompt = composeTailPrompt(task, lines, input.path, host)
+          const tail = fitTail(task, lines, input.path, host)
+          prompt = tail.prompt
+          if (agentHost && target) {
+            excerpt = await writeExcerpt(deps, agentHost, target, `${tail.excerpt}\n`)
+            prompt = composeExcerptPrompt(task, input.path, host, excerpt.path, tail.count)
+          }
         } else {
           const workspacePaths = (rows ?? []).filter((w) => isLocalHostId(w.hostId)).map((w) => w.path)
           copyPath = await copyToPrivateFolder(reader, input.path, input.side, job, workspacePaths)
@@ -697,12 +880,14 @@ async function runHandoff(
     end({ status: 'done', terminalId, copyPath })
   } catch (err) {
     if (copyPath) await removeCopyDir(dirname(copyPath))
+    // Without an answer the agent may be starting with this path in its task: the excerpt then stays its 24 h.
+    if (!(err instanceof OrcaCommandUnansweredError)) await excerpt?.remove()
     if (job.abort.signal.aborted) end({ status: 'cancelled', copyPath: undefined })
     else end({ status: 'error', message: errorMessage(err), copyPath: undefined })
   }
 }
 
-/** Stops running handoffs and removes every local copy this run made. */
+/** Stops running handoffs and removes every copy and excerpt this run made. */
 export async function deactivateTerminalAgent(): Promise<void> {
   if (leaseTimer) {
     clearInterval(leaseTimer)
@@ -710,5 +895,11 @@ export async function deactivateTerminalAgent(): Promise<void> {
   }
   for (const job of jobs.values()) job.abort.abort()
   jobs.clear()
-  await Promise.all([...copyDirs.keys()].map((dir) => removeCopyDir(dir)))
+  infoJobs.clear()
+  // A server that no longer answers must not hold up the shutdown.
+  const removed = Promise.all([...excerptDirs.values()].map((e) => e.remove().catch(() => undefined)))
+  await Promise.all([
+    ...[...copyDirs.keys()].map((dir) => removeCopyDir(dir)),
+    Promise.race([removed, new Promise((resolve) => setTimeout(resolve, 3000).unref?.())])
+  ])
 }

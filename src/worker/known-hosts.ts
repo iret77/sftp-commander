@@ -21,7 +21,8 @@ import type { HostKeyPolicy } from './ssh-config.ts'
  *   under the plain `host` before treating the host as new (sshconnect.c check_host_key, `HOST_NEW`:
  *   "checking without port identifier", a read-only `ROQUIET` call with `clobber_port`). A key listed
  *   there is accepted and nothing is recorded; a key `@revoked` there is accepted only under `no`
- *   (as above); another key there (`ROQUIET` fails quietly) or no entry leaves the host new.
+ *   (as above) and leaves the host new otherwise, which `yes` refuses; another key there (`ROQUIET`
+ *   fails quietly) or no entry leaves the host new.
  * - `CheckHostIP yes` (#8): the key is also looked up under the peer's IP address (`ip`, or
  *   `[ip]:port` for another port); see `prepareHostKeyCheck` and `hostKeyDecision`.
  *
@@ -66,10 +67,10 @@ export type HostKeyVerdict =
       /** The key is `@revoked` under the plain host name (port fallback, see the header comment). */
       revokedWithoutPort?: { line: number }
       /**
-       * The key matches under the plain host name, but the plain IP address lists another key: the
+       * The key matches under the plain host name, but the plain IP address (`ip`) lists another key: the
        * port-less retry succeeds only under `StrictHostKeyChecking no` (sshconnect.c 1429–1456 in the retry).
        */
-      ipChangedWithoutPort?: { line: number }
+      ipChangedWithoutPort?: { line: number; ip: string }
       ip?: IpVerdict
     }
 
@@ -285,6 +286,12 @@ export function hostKeyDecision(
       if (verdict.revokedWithoutPort && policy === 'no') {
         return passwordAuth ? { accept: false, reason: 'revoked' } : { accept: true, record: false }
       }
+      // Where the retry's failure ends the connection (a new host is refused), name the conflict it
+      // found, as OpenSSH's messages do: a match under another identity must not override it (#16).
+      if (policy === 'yes' || !canRecord) {
+        if (verdict.revokedWithoutPort) return { accept: false, reason: 'revoked' }
+        if (verdict.ipChangedWithoutPort) return { accept: false, reason: 'ipChanged' }
+      }
       if (!canRecord) return { accept: false, reason: 'unknownNoUserFile' }
       if (policy === 'yes') return { accept: false, reason: 'unknown' }
       if (ipRefuses) return { accept: false, reason: 'ipChanged' }
@@ -439,6 +446,30 @@ function numericAddress(address: string): string {
   return (address.startsWith('::ffff:') && address.includes('.') ? address.slice(7) : address).toLowerCase()
 }
 
+/**
+ * Whether only the plain host, not `[host]:port`, is pinned: OpenSSH's port-less retry (see the
+ * header comment) then decides. `@cert-authority` lines count as pins here. A line for `[host]:port`
+ * itself rules it out, unless it is a CA or a revocation that covers the plain host as well.
+ */
+export async function pinnedWithoutPortOnly(host: string, port: number, files: KnownHostsFiles): Promise<boolean> {
+  const name = knownHostsName(host, port)
+  const plain = knownHostsName(host)
+  if (name === plain) return false
+  let pinned = false
+  for (const file of [...files.user, ...files.global]) {
+    const text = await readKnownHosts(file).catch(() => '')
+    const authorities = text.split(/\r?\n/).flatMap((l) => /^\s*@cert-authority\s+(.*)$/.exec(l)?.[1] ?? [])
+    const pins = parseKnownHosts(text)
+    for (const entry of [...pins, ...parseKnownHosts(authorities.join('\n'))]) {
+      const isPin = pins.includes(entry) && entry.marker !== 'revoked'
+      const coversPlain = hostMatches(plain, entry.hosts)
+      if (hostMatches(name, entry.hosts) && (isPin || !coversPlain)) return false
+      if (coversPlain && entry.marker !== 'revoked') pinned = true
+    }
+  }
+  return pinned
+}
+
 /** The known_hosts files of one connection, as `ssh -G` reports them. */
 export interface KnownHostsFiles {
   /** `UserKnownHostsFile` entries; new keys go to the first. Empty for `none`: nothing is recorded. */
@@ -519,7 +550,7 @@ export async function prepareHostKeyCheck(
       const withoutPort = checkHostKey(entries, nameWithoutPort, keyBlob)
       if (withoutPort.status === 'match') {
         if (checkIp && ipStatus(plainIp, keyBlob) === 'changed') {
-          return withIp({ status: 'unknown', ipChangedWithoutPort: { line: withoutPort.line } })
+          return withIp({ status: 'unknown', ipChangedWithoutPort: { line: withoutPort.line, ip: plainIp } })
         }
         return withIp({ status: 'match', line: withoutPort.line, withoutPort: true })
       }

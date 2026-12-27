@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { after } from 'node:test'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import '../src/protocol.ts'
-import { normalizeBookmarkPath } from '../src/shared/bookmarks.ts'
+import { addBookmark, findBookmark, normalizeBookmarkPath } from '../src/shared/bookmarks.ts'
 import type { HostProfile } from '../src/shared/types.ts'
 import {
   findFocusedWorkspace,
@@ -309,4 +309,12 @@ test('normalizeBookmarkPath drops trailing separators but keeps roots', () => {
   assert.equal(normalizeBookmarkPath('/'), '/')
   assert.equal(normalizeBookmarkPath('C:\\Users\\me\\'), 'C:\\Users\\me')
   assert.equal(normalizeBookmarkPath('C:\\'), 'C:\\')
+})
+
+test('a bookmark keeps the path as listed: spaces at the end and, outside Windows, a backslash', () => {
+  for (const path of ['/srv/kunde ', '/srv/odd\\', ' ']) {
+    assert.equal(addBookmark([], { side: 'local', path }, () => 'id').entry.path, path)
+  }
+  const { list } = addBookmark([], { side: 'local', path: '/srv/kunde ' }, () => 'id')
+  assert.equal(findBookmark(list, 'local', null, '/srv/kunde'), undefined, 'another folder')
 })

@@ -75,9 +75,26 @@ export function AgentHandoffDialog({
 
   useEffect(() => {
     let alive = true
-    requestTerminalAgent('agent.handoffInfo', { side: target.endpoint.kind, path: target.path, hostId })
+    let setupId: string | null = null
+    const load = async (): Promise<HandoffInfo | null> => {
+      for (;;) {
+        const res = await requestTerminalAgent('agent.handoffInfo', {
+          side: target.endpoint.kind,
+          path: target.path,
+          hostId,
+          jobId: setupId ?? undefined
+        })
+        if (res.info) return res.info
+        if (!alive) {
+          void requestTerminalAgent('agent.handoffCancel', { jobId: res.jobId }).catch(() => undefined)
+          return null
+        }
+        setupId = res.jobId
+      }
+    }
+    load()
       .then((res) => {
-        if (!alive) return
+        if (!alive || !res) return
         setInfo(res)
         setAgent(res.defaultAgent)
         setWorkspaceId(res.focusedWorkspaceId ?? res.workspaces[0]?.id ?? '')
@@ -86,8 +103,8 @@ export function AgentHandoffDialog({
       .catch((err) => alive && setError(errorText(err)))
     return () => {
       alive = false
-      // Closing the dialog while the file is read stops the handover.
-      const running = jobRef.current
+      // Closing the dialog while the host connects or the file is read stops the handover.
+      const running = jobRef.current ?? setupId
       if (running) void requestTerminalAgent('agent.handoffCancel', { jobId: running }).catch(() => undefined)
     }
   }, [target.endpoint.kind, target.path, hostId])

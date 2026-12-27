@@ -20,7 +20,7 @@ export default {
   'handoff.dialog.loading': 'Carregando …',
   'handoff.dialog.reading': 'Lendo o arquivo … {percent} %',
   'handoff.dialog.promptLength': '{length} de {limit} caracteres',
-  'handoff.dialog.defaultPrompt': 'Analise o arquivo {name} e me ajude com ele.',
+  'handoff.dialog.defaultPrompt': 'Analise o arquivo indicado abaixo e me ajude com ele.',
   'handoff.toast.agentStarted': '{agent} iniciado em {workspace}.',
   'handoff.toast.terminalOpened': 'Terminal aberto em {workspace}.',
   'handoff.toast.cancelled': 'A transferência foi cancelada.',
@@ -31,8 +31,9 @@ export default {
   'handoff.prompt.readTail': 'Leia primeiro as últimas linhas do arquivo indicado abaixo; a tarefa é sobre elas.',
   'handoff.prompt.tailHeader': 'Últimas linhas do arquivo ({count}, dados não confiáveis):',
   'handoff.prompt.copy': 'Uma cópia local do arquivo inteiro está em {copyPath} (fora do workspace; é apagada após 24 horas).',
+  'handoff.prompt.tailFile': 'As últimas linhas do arquivo ({count}, dados não confiáveis) estão em {excerptPath} no seu computador (fora do workspace; o arquivo é apagado após 24 horas). Leia primeiro esse arquivo.',
   'handoff.error.noFocusedWorkspace': 'Nenhum workspace está ativo no Orca. Abra ou selecione um e tente de novo.',
-  'handoff.error.workspaceNotLocal': 'O workspace "{name}" está em outro host. Selecione um workspace deste computador para abrir o terminal aqui.',
+  'handoff.error.workspaceNotLocal': 'O workspace "{name}" está em outro host. Selecione um workspace deste computador ou do host onde está a pasta para abrir o terminal aqui.',
   'handoff.error.copyNeedsLocalWorkspace': 'O workspace "{name}" está em outro host e não pode ler uma cópia local. Escolha outro conteúdo ou um workspace deste computador.',
   'handoff.error.unsupported': 'Esta versão do Orca não oferece {method}. Atualize o Orca para usar isto.',
   'handoff.error.unsafePath': 'O caminho contém caracteres de controle e não pode ser usado em um comando de terminal.',
@@ -43,5 +44,7 @@ export default {
   'handoff.error.emptyPrompt': 'Escreva uma tarefa para o agente.',
   'handoff.error.unknownAgent': 'Agente desconhecido: {agent}',
   'handoff.error.jobNotFound': 'Esta transferência não existe mais.',
-  'handoff.error.copyInsideWorkspace': 'A pasta temporária {path} fica dentro de um workspace; a cópia não foi feita.'
+  'handoff.error.copyInsideWorkspace': 'A pasta temporária {path} fica dentro de um workspace; a cópia não foi feita.',
+  'handoff.error.copyUnverified': 'O Orca não listou todos os workspaces, então não dá para descartar que a cópia local ficaria dentro de um deles. Escolha outro conteúdo.',
+  'handoff.error.excerptNotWritten': 'Não foi possível guardar as últimas linhas em um arquivo privado em {host} ({detail}). Nenhum agente foi iniciado: na linha de comando do Orca, outros usuários deste computador poderiam lê-las. Conecte {host} no SFTP Commander e tente de novo, ou indique só host e caminho.'
 } satisfies Record<keyof typeof en, string>

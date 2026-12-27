@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -43,6 +43,9 @@ function createMemoryTransport(delayMs = 5, hostId = 'test-host'): MemoryTranspo
       const buf = files.get(p)
       if (!buf) throw new Error(`ENOENT: ${p}`)
       return { size: buf.length, mtimeMs: 0, mode: 0o100644, isDirectory: false, isSymlink: false }
+    },
+    async lstat(p) {
+      return files.has(p) ? this.stat(p) : null
     },
     async mkdir() {
       return ''
@@ -124,6 +127,7 @@ function createMemoryTransport(delayMs = 5, hostId = 'test-host'): MemoryTranspo
       buffer.copy(next, position, offset, offset + length)
       files.set(remotePath, next)
     },
+    async setMtime() {},
     async closeHandle(handle) {
       await wait()
       const key = handle.toString()
@@ -219,7 +223,7 @@ test('restarting a cancelled upload writes the whole file, not a zero-filled hol
     await waitFor(() => item(manager, id).bytesTransferred >= 256 * 1024, 5000, 'upload progress')
     manager.cancel(id)
     // Let the cancelled run finish and remove its part file before restarting.
-    await waitFor(() => !transport.files.has(`/out/up.bin${PART}`), 5000, 'part cleanup')
+    await waitFor(() => ![...transport.files.keys()].some((p) => p.endsWith(PART)), 5000, 'part cleanup')
     await new Promise((r) => setTimeout(r, 50))
 
     manager.resume(id)
@@ -250,7 +254,7 @@ test('restarting a cancelled download starts over instead of failing on the dele
 
     await waitFor(() => item(manager, id).bytesTransferred >= 256 * 1024, 5000, 'download progress')
     manager.cancel(id)
-    await waitFor(async () => !(await exists(join(dir, `down.bin${PART}`))), 5000, 'part cleanup')
+    await waitFor(async () => !(await readdir(dir)).some((name) => name.endsWith(PART)), 5000, 'part cleanup')
     await new Promise((r) => setTimeout(r, 50))
 
     manager.resume(id)
@@ -294,7 +298,7 @@ test('pause followed by an immediate resume never runs two copies of one transfe
     assert.equal(transport.maxOpenPerPath, 1, 'only one run may have the part file open at a time')
     const uploaded = transport.files.get('/out/race.bin')
     assert.ok(uploaded && uploaded.equals(payload), 'uploaded bytes equal the source')
-    assert.equal(transport.files.has(`/out/race.bin${PART}`), false)
+    assert.equal([...transport.files.keys()].some((p) => p.endsWith(PART)), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
+import { shellQuotePosix } from '../shared/file-utils.ts'
 
 /**
  * The user's effective OpenSSH client configuration for a target, as printed by `ssh -G`.
@@ -79,23 +81,40 @@ function expandTilde(path: string): string {
 /**
  * `ssh -G` prints a file list space-separated without quotes (readconf.c dump_cfg_strarray_oneline,
  * V_10_6_P2 3688–3698, unchanged since 9.x), so a path containing a space is not delimited and no
- * output of OpenSSH keeps the boundaries. A word that does not start a path (`/` or `~`) continues
- * the previous one, which restores such paths unless a word after a space itself starts with `/` or
- * `~`.
+ * output of OpenSSH keeps the boundaries. The files on disk tell them: from each word on, the longest
+ * run of words that names an existing file is one entry (relative paths count from the working
+ * directory, which `ssh` shares). So a file that holds pins or revocations is found under its real
+ * name. Where no file exists, a word that does not start a path (`/` or `~`) continues the previous one.
  */
-function fileList(value: string | undefined): string[] {
+function fileList(value: string | undefined, exists: (path: string) => boolean): string[] {
   if (!value) return []
+  const words = value.split(' ')
   const files: string[] = []
-  for (const word of value.split(' ')) {
-    if (!word) continue
-    if (files.length && !/^[/~]/.test(word)) files[files.length - 1] += ` ${word}`
-    else files.push(word)
+  let open = false
+  for (let i = 0; i < words.length; ) {
+    let end = words.length
+    while (end > i && !(words[i] && exists(expandTilde(words.slice(i, end).join(' '))))) end--
+    if (end > i) {
+      files.push(words.slice(i, end).join(' '))
+      open = false
+      i = end
+      continue
+    }
+    if (open && !/^[/~]/.test(words[i])) files[files.length - 1] += ` ${words[i]}`
+    else if (words[i]) {
+      files.push(words[i])
+      open = true
+    }
+    i++
   }
-  return files.filter((f) => f.toLowerCase() !== 'none').map(expandTilde)
+  return files
+    .map((f) => f.trimEnd())
+    .filter((f) => f.toLowerCase() !== 'none')
+    .map(expandTilde)
 }
 
 /** Parses `ssh -G` output (`keyword value` per line, keywords in lower case). */
-export function parseSshG(output: string): EffectiveSshConfig {
+export function parseSshG(output: string, exists: (path: string) => boolean = existsSync): EffectiveSshConfig {
   const values = new Map<string, string>()
   for (const raw of output.split(/\r?\n/)) {
     const line = raw.trim()
@@ -111,8 +130,8 @@ export function parseSshG(output: string): EffectiveSshConfig {
     hostname: values.get('hostname') || undefined,
     port: Number(values.get('port')) > 0 ? Number(values.get('port')) : undefined,
     strictHostKeyChecking: parseStrictHostKeyChecking(values.get('stricthostkeychecking')),
-    userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile')) : undefined,
-    globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile')) : undefined,
+    userKnownHostsFiles: values.has('userknownhostsfile') ? fileList(values.get('userknownhostsfile'), exists) : undefined,
+    globalKnownHostsFiles: values.has('globalknownhostsfile') ? fileList(values.get('globalknownhostsfile'), exists) : undefined,
     hashKnownHosts: values.get('hashknownhosts')?.toLowerCase() === 'yes',
     // Printed only when set. OpenSSH lower-cases it (ssh.c) and has no "none" value for it.
     hostKeyAlias: values.get('hostkeyalias')?.toLowerCase() || undefined,
@@ -120,7 +139,7 @@ export function parseSshG(output: string): EffectiveSshConfig {
     // when the files are passed explicitly.
     updateHostKeys: values.get('updatehostkeys')?.toLowerCase() || undefined,
     checkHostIp: values.get('checkhostip')?.toLowerCase() === 'yes',
-    revokedHostKeys: values.has('revokedhostkeys') ? fileList(values.get('revokedhostkeys')) : undefined,
+    revokedHostKeys: values.has('revokedhostkeys') ? fileList(values.get('revokedhostkeys'), exists) : undefined,
     knownHostsCommand: values.get('knownhostscommand') || undefined
   }
 }
@@ -145,6 +164,14 @@ export function opensshFileList(files: readonly string[], percent = false): stri
   return files.length ? files.map((f) => opensshOptionArg(f, percent)).join(' ') : 'none'
 }
 
+/**
+ * A word for a POSIX shell command line, quoted only when needed. Brackets are a glob, which zsh
+ * refuses when no file matches, and a leading `=` names a command there.
+ */
+export function shellWord(word: string): string {
+  return /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(word) ? word : shellQuotePosix(word)
+}
+
 const SSH_G_TIMEOUT_MS = 5_000
 const cache = new Map<string, Promise<EffectiveSshConfig | null>>()
 
@@ -152,9 +179,10 @@ const cache = new Map<string, Promise<EffectiveSshConfig | null>>()
  * Runs `ssh -G <args> <target>` once per distinct argument list until clearSshConfigCache (called
  * at the start of every connection attempt).
  * Resolves to `null` when `ssh` is not installed or cannot evaluate the configuration; callers
- * then keep the plugin's defaults.
+ * then keep the plugin's defaults. So does a target ssh would read as an option.
  */
 export function resolveSshConfig(args: readonly string[], target: string): Promise<EffectiveSshConfig | null> {
+  if (target.startsWith('-')) return Promise.resolve(null)
   const key = JSON.stringify([...args, target])
   let pending = cache.get(key)
   if (!pending) {

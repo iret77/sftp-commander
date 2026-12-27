@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { deduplicateHostsForDisplay } from '../src/shared/host-display.ts'
 import type { HostProfile } from '../src/shared/types.ts'
-import { findPairedWorkspace, mergeDiscoveredHosts, parseSshConfig } from '../src/worker/host-discovery.ts'
+import { findPairedWorkspace, mergeDiscoveredHosts, orcaCliCandidates, parseSshConfig } from '../src/worker/host-discovery.ts'
 
 test('parseSshConfig parses aliases, hostnames, ports, users and ignores wildcards', () => {
   const cfg = `
@@ -131,4 +131,15 @@ test('findPairedWorkspace finds a workspace on the one paired server that has it
   assert.equal(await findPairedWorkspace(id, hosts, having()), null)
   // The same id on two servers does not say which one is meant.
   assert.equal(await findPairedWorkspace(id, hosts, having('a', 'b')), null)
+})
+
+test('Orca is asked by the name its package installs: orca-ide on Linux, before any other orca', () => {
+  const saved = process.env.ORCA_CLI_COMMAND
+  delete process.env.ORCA_CLI_COMMAND
+  try {
+    assert.deepEqual(orcaCliCandidates('linux'), ['orca-ide', 'orca'])
+    assert.equal(orcaCliCandidates('darwin').at(-1), 'orca')
+  } finally {
+    if (saved !== undefined) process.env.ORCA_CLI_COMMAND = saved
+  }
 })

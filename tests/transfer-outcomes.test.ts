@@ -1,5 +1,5 @@
 import './helpers/isolated-home.ts'
-import { mkdir, mkdtemp, open, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -7,73 +7,8 @@ import '../src/protocol.ts'
 import type { SyncJobState } from '../src/shared/sync-types.ts'
 import type { HostProfile, TransferSnapshot } from '../src/shared/types.ts'
 import { registerFolderSync, shutdownFolderSync } from '../src/worker/folder-sync.ts'
-import { listLocalDir } from '../src/worker/local-fs.ts'
-import { TransferManager } from '../src/worker/transfer-manager.ts'
-import type { RemoteTransport } from '../src/worker/transport-types.ts'
-
-type FileHandle = Awaited<ReturnType<typeof open>>
-
-/**
- * A "remote" host whose files are a local folder: enough of RemoteTransport for a folder sync that
- * downloads from it (listing, stat, reading) and for transfers that write to it.
- */
-function folderTransport(hostId: string): RemoteTransport {
-  const handles = new Map<string, FileHandle>()
-  let next = 1
-  const unused = (): never => {
-    throw new Error('not used by these tests')
-  }
-  return {
-    hostId,
-    hostName: hostId,
-    mode: 'ssh2-sftp',
-    isAlive: true,
-    realpath: async (p) => p,
-    checkListable: async () => undefined,
-    listDir: (p) => listLocalDir(p, { strict: true }),
-    async stat(p) {
-      const st = await stat(p)
-      return { size: st.size, mtimeMs: st.mtimeMs, mode: st.mode, isDirectory: st.isDirectory(), isSymlink: false }
-    },
-    mkdir: async () => unused(),
-    mkdirRecursive: async (p) => {
-      await mkdir(p, { recursive: true })
-    },
-    createFile: async () => unused(),
-    rename: async () => unused(),
-    renameNoOverwrite: async () => unused(),
-    renameOverwrite: async () => unused(),
-    deletePaths: async () => unused(),
-    chmod: async () => unused(),
-    readText: async () => unused(),
-    readBytes: async () => unused(),
-    writeText: async () => unused(),
-    async openHandle(p) {
-      const key = `h${next++}`
-      handles.set(key, await open(p, 'r'))
-      return Buffer.from(key)
-    },
-    async readChunk(handle, buffer, offset, length, position) {
-      const fd = handles.get(handle.toString())!
-      const { bytesRead } = await fd.read(buffer, offset, length, position)
-      return bytesRead
-    },
-    writeChunk: async () => unused(),
-    async closeHandle(handle) {
-      await handles.get(handle.toString())?.close()
-      handles.delete(handle.toString())
-    },
-    unlink: async (p) => unlink(p),
-    rmdir: async () => unused(),
-    startCompress: () => unused(),
-    checkCompress: async () => unused(),
-    startExtract: () => unused(),
-    startCheckExtract: () => unused(),
-    searchRecursive: async () => unused(),
-    startTail: () => unused(),
-    destroy() {}
-  }
-}
+import { TransferManager, TransferOutcomeTracker } from '../src/worker/transfer-manager.ts'
+import { folderTransport } from './helpers/folder-transport.ts'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
   const start = Date.now()
@@ -265,4 +200,16 @@ test('folder sync still deletes target-only entries when completed transfers are
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+// Every outcome used to search all ids and all outcomes so far: minutes of CPU time for a batch like this.
+test('the outcome tracker handles a large batch without slowing down with its size', async () => {
+  const ids = Array.from({ length: 100_000 }, (_, i) => `tx-${i}`)
+  const tracker = new TransferOutcomeTracker(ids, () => undefined)
+  const wait = tracker.waitAllCompleted()
+  const started = performance.now()
+  for (const id of ids) tracker.record(id, 'completed')
+  const elapsed = performance.now() - started
+  assert.equal(await wait, 'completed')
+  assert.ok(elapsed < 2000, `recording ${ids.length} outcomes took ${Math.round(elapsed)} ms`)
 })

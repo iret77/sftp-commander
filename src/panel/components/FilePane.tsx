@@ -15,6 +15,8 @@ import type {
   Side,
   TransferDirection
 } from '../../shared/types.ts'
+import { watchDragEnd } from '../drag-watch.ts'
+import { pathCrumbs } from '../path-crumbs.ts'
 import { selectionSummary } from '../transfer-view.ts'
 import { Icon } from './Icons.tsx'
 
@@ -89,14 +91,7 @@ function dotClass(state: HostConnectionState): string {
 function PathCrumbs({ path, onNavigate }: Pick<FilePaneProps, 'path' | 'onNavigate'>) {
   const bar = useRef<HTMLDivElement>(null)
   const [hidden, setHidden] = useState(0)
-  const parts = useMemo(() => {
-    const names = path.split('/').filter(Boolean)
-    if (path.startsWith('/')) names.unshift('')
-    return names.map((name, i) => ({
-      label: !name ? '/' : i === names.length - 1 ? name : name + '/',
-      target: names.slice(0, i + 1).join('/') || '/'
-    }))
-  }, [path])
+  const parts = useMemo(() => pathCrumbs(path), [path])
 
   useLayoutEffect(() => {
     const node = bar.current!
@@ -124,7 +119,7 @@ function PathCrumbs({ path, onNavigate }: Pick<FilePaneProps, 'path' | 'onNaviga
     <div class="crumbs" ref={bar} title={path}>
       <label class={hidden ? '' : 'offscreen-crumb'}>
         …/
-        <select aria-label={path} value="" onChange={e => {
+        <select aria-label={t('panes.pane.hiddenParents', { path })} value="" onChange={e => {
           const target = e.currentTarget.value
           e.currentTarget.value = ''
           if (target) onNavigate(target)
@@ -198,6 +193,8 @@ export function FilePane(props: FilePaneProps) {
   useLayoutEffect(() => {
     if (editingPath) pathInput.current?.focus()
   }, [props.path, editingPath])
+
+  useEffect(() => (dragOver ? watchDragEnd(window, () => setDragOver(false)) : undefined), [dragOver])
 
   // Close endpoint selector menu on outside click / Escape
   useEffect(() => {

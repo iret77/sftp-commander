@@ -29,6 +29,26 @@ export function acceptNavRevision(state: NavRevisionState, revision: number): bo
   return true
 }
 
+/**
+ * Agent navigations that arrive before the panel has started wait here. All of them count, oldest
+ * first: each may move another pane. A later one for the same pane supersedes the earlier one.
+ */
+export function createNavigationInbox(apply: (event: AgentNavigationEvent) => void) {
+  let started = false
+  const waiting: AgentNavigationEvent[] = []
+  return {
+    receive: (event: AgentNavigationEvent): void => {
+      if (started) apply(event)
+      else waiting.push(event)
+    },
+    /** The panel has started: applies what waits, and from now on every event at once. */
+    start: (): void => {
+      started = true
+      for (const event of waiting.splice(0)) apply(event)
+    }
+  }
+}
+
 export interface AgentNavigationDeps {
   revision: NavRevisionState
   navTokens: PaneNavTokens

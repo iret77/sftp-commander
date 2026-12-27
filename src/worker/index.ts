@@ -79,7 +79,7 @@ import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
 import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
 import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
-import { TransferManager } from './transfer-manager.ts'
+import { stagingPath, TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
 const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
@@ -132,6 +132,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const tailSessions = new TailSessions()
   activeTailSessions = tailSessions
   const hostStates = new Map<string, HostSftpState>()
+  /** Sessions `panes.navigate` opened itself: they do not end with Orca's own connection to the host. */
+  const navigationSessions = new WeakSet<RemoteTransport>()
   const manuallyDisconnected = new Set<string>()
   const activeChunkUploads = new Map<
     string,
@@ -193,8 +195,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     for (const profile of hosts) {
       seenIds.add(profile.id)
       const cur = hostStates.get(profile.id)
+      const live = transports.get(profile.id)
 
-      if (profile.orcaStatus === 'connecting') {
+      if (
+        profile.orcaStatus !== 'connected' &&
+        cur?.state === 'connected' &&
+        live?.isAlive &&
+        (cur.source === 'sftp' || navigationSessions.has(live))
+      ) {
+        // A session opened here, by the user or for a navigation, goes on without Orca's connection
+        if (cur.source !== 'sftp') {
+          hostStates.set(profile.id, { ...cur, source: 'sftp' })
+          changed = true
+        }
+      } else if (profile.orcaStatus === 'connecting') {
         if (cur?.state !== 'connecting') {
           hostStates.set(profile.id, {
             hostId: profile.id,
@@ -385,25 +399,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     return cachedSession
   }
 
-  let sessionWrites: Promise<void> = Promise.resolve()
+  let sessionWrites: Promise<unknown> = Promise.resolve()
 
   /**
    * Changes the session in one step: `update` gets the current session and nothing else can
-   * change it in between, so concurrent updates never lose each other's changes. The store gets
-   * the latest session, in order.
+   * change it in between, so concurrent updates never lose each other's changes. The new session
+   * counts only once it is stored: a write that fails leaves the session as it was.
    */
   async function updateSession(
     update: (cur: PersistedSessionState) => PersistedSessionState
   ): Promise<PersistedSessionState> {
-    await loadSession()
-    const next = update(cachedSession!)
-    cachedSession = next
-    const write = sessionWrites.then(() =>
-      orca.storage.set(STORAGE_SESSION_KEY, toJson(cachedSession) as unknown as import('orca/worker').JsonValue)
-    )
+    const write = sessionWrites.then(async () => {
+      const next = update(await loadSession())
+      await orca.storage.set(STORAGE_SESSION_KEY, toJson(next) as unknown as import('orca/worker').JsonValue)
+      cachedSession = next
+      return next
+    })
     sessionWrites = write.catch(() => undefined)
-    await write
-    return next
+    return write
   }
 
   /** Session fields only `session.savePane` and `panes.navigate` may change. */
@@ -429,10 +442,32 @@ export default function activate(orca: OrcaWorkerApi): void {
     }))
   }
 
+  let publishedHosts = ''
+
+  /** Tells the panels about the hosts when they changed since the last time. */
+  function publishHosts(hosts: HostProfile[]): void {
+    const signature = JSON.stringify(
+      hosts.map((h) => [h.id, h.name, h.orcaStatus, h.hostname, h.orcaVpnHost, h.needsSshBinding])
+    )
+    if (signature === publishedHosts) return
+    publishedHosts = signature
+    post('hosts.updated', { hosts })
+  }
+
+  function publishHostStates(): void {
+    refreshLegacyConnectionStatus()
+    post('hostStates.updated', getHostStatesSnapshot())
+    post('connection.updated', connectionStatus)
+    updateStatusBar(transferManager.getSnapshot())
+  }
+
+  /** Discovers the hosts again. The panels hear of a new one before anything that refers to it. */
   async function refreshHosts(): Promise<HostProfile[]> {
     const bindings = await loadSavedBindings()
     cachedHosts = await discoverAllHosts(bindings)
-    syncOrcaHostStates(cachedHosts)
+    const statesChanged = syncOrcaHostStates(cachedHosts)
+    publishHosts(cachedHosts)
+    if (statesChanged) publishHostStates()
     return cachedHosts
   }
 
@@ -708,10 +743,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     void loadSettings().then((s) => transferManager.setMaxConcurrent(s.maxConcurrentTransfers))
   })
 
+  // The order of everything that moves a pane (see `navigatePanes`), and the latest one per pane.
+  let navigationsAsked = 0
+  const appliedNavigation: Record<PaneId, number> = { left: 0, right: 0 }
+
   const workspaceFollower = new WorkspaceFollower({
     host: orca.host,
     getHosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
     findOnPairedServers: findPairedWorkspace,
+    askMove: () => ++navigationsAsked,
+    movedSince: (paneId, asked) => appliedNavigation[paneId] > asked,
     post: (payload) => post('workspace.follow', payload)
   })
 
@@ -805,12 +846,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!transport || !transport.isAlive) return
     manuallyDisconnected.delete(profile.id)
     const prev = hostStates.get(profile.id)
+    const prevSource = prev?.state === 'connected' ? prev.source : undefined
     const remoteHome = prev?.remoteHome ?? (await transport.realpath('.').catch(() => undefined))
     hostStates.set(profile.id, {
       hostId: profile.id,
       hostName: profile.name,
       state: 'connected',
-      source: prev?.source ?? (profile.orcaStatus === 'connected' ? 'orca' : 'sftp'),
+      source: prevSource ?? (profile.orcaStatus === 'connected' ? 'orca' : 'sftp'),
       transportMode: transport.mode,
       remoteHome
     })
@@ -820,13 +862,14 @@ export default function activate(orca: OrcaWorkerApi): void {
    * Agent navigation: validate everything (see pane-navigation.ts), then move the panes' persisted
    * state in one step under a new revision and tell the open panels. Checking a target can take long
    * (a connect), so requests may finish out of order: a pane keeps the target asked for last, by an
-   * agent, a link or the user in the panel (`session.paneMoved`).
+   * agent, a link, a focused workspace or the user in the panel (`session.paneMoved`).
    */
-  let navigationsAsked = 0
-  const appliedNavigation: Record<PaneId, number> = { left: 0, right: 0 }
-  handle('session.paneMoved', ({ paneId }) => {
+  handle('session.paneMoved', ({ paneId, asked }) => {
     if (paneId !== 'left' && paneId !== 'right') return { ok: false }
-    appliedNavigation[paneId] = ++navigationsAsked
+    const order = typeof asked === 'number' ? asked : ++navigationsAsked
+    // A workspace jump asked for before the pane's latest move changes nothing about that one.
+    if (order < appliedNavigation[paneId]) return { ok: true }
+    appliedNavigation[paneId] = order
     if (recentMarks) delete recentMarks[paneId]
     return { ok: true }
   })
@@ -839,7 +882,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     const validated = await validateNavigation(input, {
       session: loadSession,
       hosts: async (refresh) => (refresh || !cachedHosts.length ? refreshHosts() : cachedHosts),
-      connect: (hostId) => getOrConnectTransport(hostId, false)
+      connect: async (hostId) => {
+        const open = transports.get(hostId)
+        const transport = await getOrConnectTransport(hostId, false)
+        if (transport !== open) navigationSessions.add(transport)
+        return transport
+      }
     })
     for (const profile of validated.profiles.values()) await markNavigatedHostConnected(profile)
     link?.signal?.throwIfAborted()
@@ -852,6 +900,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // unless the other pane was asked for later.
     const newest = asked > Math.max(appliedNavigation.left, appliedNavigation.right)
     const show = link && newest && !(left && right) ? (left ? 'left' : 'right') : undefined
+    const before = { ...appliedNavigation }
     for (const pane of moved) {
       appliedNavigation[pane] = asked
       if (recentMarks) delete recentMarks[pane]
@@ -862,6 +911,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       const result = applyNavigation(cur, validated.targets)
       revision = result.revision
       return show ? { ...result.session, activeTab: show === 'left' ? 'local' : 'remote' } : result.session
+    }).catch((err: unknown) => {
+      // Not stored, so no pane moved: what was asked for earlier still counts
+      for (const pane of moved) {
+        if (appliedNavigation[pane] === asked) appliedNavigation[pane] = before[pane]
+        if (recentMarks) delete recentMarks[pane]
+      }
+      throw err
     })
     if (validated.profiles.size) {
       refreshLegacyConnectionStatus()
@@ -1128,14 +1184,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   handle('fs.list', async ({ side, path, hostId }) => {
     // Listing never writes the session: the panel saves a pane once it shows the listing
     // (`session.savePane`), so a listing that arrives late cannot move a pane an agent moved since.
+    // Opening the session stays outside: a missing key file is no missing folder.
+    const transport = side === 'local' ? null : await resolveActiveTransport(hostId)
     try {
-      if (side === 'local') {
-        const res = await listLocalDir(path)
-        return { side: 'local' as const, path: res.path, entries: res.entries }
-      }
-      const transport = await resolveActiveTransport(hostId)
-      const res = await transport.listDir(path || '.')
-      return { side: 'remote' as const, path: res.path, entries: res.entries }
+      const res = transport ? await transport.listDir(path || '.') : await listLocalDir(path)
+      return { side, path: res.path, entries: res.entries }
     } catch (err) {
       // A missing folder in the user's words, not ssh2's bare "No such file" or Node's ENOENT text
       if (path && isMissingPathError(err)) throw new Error(t('worker.error.folderMissing', { path }))
@@ -1222,8 +1275,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const transport = await resolveActiveTransport(hostId)
     const targetPath = posixJoin(targetDir, cleanName)
-    const tempPath = `${targetPath}.orca-sftp.part`
-    const handleBuf = await transport.openHandle(tempPath, SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC)
+    const tempPath = stagingPath(targetPath)
+    const handleBuf = await transport.openHandle(tempPath, SFTP_OPEN_FLAGS.WRITE_CREATE_EXCL)
     const uploadId = `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
     activeChunkUploads.set(uploadId, {
       transport,
@@ -1248,7 +1301,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     const up = activeChunkUploads.get(uploadId)
     if (!up) throw new Error(t('worker.error.uploadSessionNotFound'))
     activeChunkUploads.delete(uploadId)
-    await up.transport.closeHandle(up.handle).catch(() => undefined)
+    try {
+      await up.transport.closeHandle(up.handle)
+    } catch (err) {
+      // The server may report a failed write only now: never publish that file
+      if (!cancel) {
+        await up.transport.unlink(up.tempPath).catch(() => undefined)
+        throw err
+      }
+    }
     if (cancel) {
       await up.transport.unlink(up.tempPath).catch(() => undefined)
       return { targetPath: up.targetPath, ok: true as const }
@@ -1700,7 +1761,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Background auto-sync with Orca's live hosts (picks up new, connected, reconnecting or disconnected hosts automatically)
   let hostPollBusy = false
-  let lastHostsSignature = ''
   if (activeHostPollTimer) clearInterval(activeHostPollTimer)
   activeHostPollTimer = setInterval(() => {
     if (hostPollBusy || !cachedHosts.length) return
@@ -1710,23 +1770,11 @@ export default function activate(orca: OrcaWorkerApi): void {
         const bindings = await loadSavedBindings()
         const fresh = await discoverAllHosts(bindings)
         const prevStatesSig = JSON.stringify(getHostStatesSnapshot())
-        const sig = JSON.stringify(
-          fresh.map((h) => [h.id, h.name, h.orcaStatus, h.hostname, h.orcaVpnHost, h.needsSshBinding])
-        )
         cachedHosts = fresh
         const stateChanged = syncOrcaHostStates(fresh)
-        const nextStatesSnap = getHostStatesSnapshot()
-        const nextStatesSig = JSON.stringify(nextStatesSnap)
-        if (sig !== lastHostsSignature) {
-          lastHostsSignature = sig
-          post('hosts.updated', { hosts: fresh })
-        }
-        if (stateChanged || nextStatesSig !== prevStatesSig) {
-          refreshLegacyConnectionStatus()
-          post('hostStates.updated', nextStatesSnap)
-          post('connection.updated', connectionStatus)
-          updateStatusBar(transferManager.getSnapshot())
-        }
+        const nextStatesSig = JSON.stringify(getHostStatesSnapshot())
+        publishHosts(fresh)
+        if (stateChanged || nextStatesSig !== prevStatesSig) publishHostStates()
       } catch {
         // Ignore transient Orca CLI poll errors
       } finally {
@@ -1753,7 +1801,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Local control socket for agents on this computer (scripts/sftp-commander-ctl.mjs)
   const socketLocation = resolveControlSocket(process.env, homedir())
   if (socketLocation.enabled) {
-    activeControlServer = startControlServer(socketLocation.path, {
+    activeControlServer = startControlServer(socketLocation, {
       'hosts.list': async () => {
         const hosts = await refreshHosts()
         const states = getHostStatesSnapshot()

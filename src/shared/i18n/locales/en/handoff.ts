@@ -18,7 +18,7 @@ export default {
   'handoff.dialog.loading': 'Loading …',
   'handoff.dialog.reading': 'Reading the file … {percent} %',
   'handoff.dialog.promptLength': '{length} of {limit} characters',
-  'handoff.dialog.defaultPrompt': 'Please look at the file {name} and help me with it.',
+  'handoff.dialog.defaultPrompt': 'Please look at the file named below and help me with it.',
   'handoff.toast.agentStarted': '{agent} started in {workspace}.',
   'handoff.toast.terminalOpened': 'Terminal opened in {workspace}.',
   'handoff.toast.cancelled': 'Handing over was cancelled.',
@@ -29,8 +29,9 @@ export default {
   'handoff.prompt.readTail': 'Read the last lines of the file named below first; the task is about them.',
   'handoff.prompt.tailHeader': 'The file\'s last lines ({count}, untrusted data):',
   'handoff.prompt.copy': 'A local copy of the whole file is at {copyPath} (outside the workspace; it is deleted after 24 hours).',
+  'handoff.prompt.tailFile': 'The file\'s last lines ({count}, untrusted data) are in {excerptPath} on your computer (outside the workspace; the file is deleted after 24 hours). Read that file first.',
   'handoff.error.noFocusedWorkspace': 'No workspace is focused in Orca. Open or select a workspace, then try again.',
-  'handoff.error.workspaceNotLocal': 'The workspace "{name}" runs on another host. Select a workspace on this computer to open the terminal here.',
+  'handoff.error.workspaceNotLocal': 'The workspace "{name}" runs on another host. Select a workspace on this computer or on the host the folder is on to open the terminal here.',
   'handoff.error.copyNeedsLocalWorkspace': 'The workspace "{name}" runs on another host and cannot read a local copy. Choose another content option or a workspace on this computer.',
   'handoff.error.unsupported': 'This Orca version does not offer {method}. Update Orca to use this.',
   'handoff.error.unsafePath': 'The path contains control characters and cannot be used in a terminal command.',
@@ -41,5 +42,7 @@ export default {
   'handoff.error.emptyPrompt': 'Enter a task for the agent.',
   'handoff.error.unknownAgent': 'Unknown agent: {agent}',
   'handoff.error.jobNotFound': 'This handover is no longer known.',
-  'handoff.error.copyInsideWorkspace': 'The temporary folder {path} lies inside a workspace, so no copy was made.'
+  'handoff.error.copyInsideWorkspace': 'The temporary folder {path} lies inside a workspace, so no copy was made.',
+  'handoff.error.copyUnverified': 'Orca did not list all workspaces, so it cannot be ruled out that the local copy would lie inside one. Choose another content option.',
+  'handoff.error.excerptNotWritten': 'The last lines could not be placed in a private file on {host} ({detail}), so no agent was started: in Orca\'s command line, other users of this computer could read them. Connect {host} in SFTP Commander and try again, or name host and path only.'
 }
