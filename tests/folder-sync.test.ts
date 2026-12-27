@@ -73,9 +73,9 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
     // Same size, source newer by 1 s: within the tolerance, equal
     await put(src, 'tolerance.txt', 'abc', BASE_SEC + 1)
     await put(dst, 'tolerance.txt', 'xyz', BASE_SEC)
-    // Same size, target newer (a copy made by the queue): equal
-    await put(src, 'copied.txt', 'abc', BASE_SEC)
-    await put(dst, 'copied.txt', 'abc', BASE_SEC + 600)
+    // Same size, target newer: transfers keep the source's time, so it was changed on the target
+    await put(src, 'edited.txt', 'abc', BASE_SEC)
+    await put(dst, 'edited.txt', 'abd', BASE_SEC + 600)
     // A new folder is one queue entry that names exactly its compared entries
     await put(src, 'fresh/a.txt', 'a')
     await put(src, 'fresh/deep/b.txt', 'bb')
@@ -96,17 +96,17 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
 
     const plan = await planFor(src, dst, ['.git', 'node_modules', '.DS_Store', '*.log', 'assets/tmp'])
 
-    assert.deepEqual(plan.counts, { new: 3, changed: 2, targetOnly: 3, equal: 4, skipped: 1 })
+    assert.deepEqual(plan.counts, { new: 3, changed: 3, targetOnly: 3, equal: 3, skipped: 1 })
     const byKind = (kind: string) =>
       plan.changes
         .filter((c) => c.kind === kind)
         .map((c) => c.relPath)
         .sort()
-    assert.deepEqual(byKind('changed'), ['newer.txt', 'size.txt'])
+    assert.deepEqual(byKind('changed'), ['edited.txt', 'newer.txt', 'size.txt'])
     assert.deepEqual(byKind('new'), ['fresh/a.txt', 'fresh/deep/b.txt', 'mixed/keep.txt'])
     assert.deepEqual(byKind('targetOnly'), ['keepdir/stale.txt', 'old.html', 'olddir/z.txt'])
-    assert.equal(plan.transferFiles, 5)
-    assert.equal(plan.transferBytes, 'longer content'.length + 3 + 1 + 2 + 1)
+    assert.equal(plan.transferFiles, 6)
+    assert.equal(plan.transferBytes, 'longer content'.length + 3 + 3 + 1 + 2 + 1)
 
     const transfers = plan.transfers
       .map((i) => `${i.isDirectory ? 'dir' : 'file'} ${i.sourcePath} -> ${join(i.targetDir, i.name)}`)
@@ -114,6 +114,7 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
     assert.deepEqual(transfers, [
       `dir ${join(src, 'fresh')} -> ${join(dst, 'fresh')}`,
       `dir ${join(src, 'mixed')} -> ${join(dst, 'mixed')}`,
+      `file ${join(src, 'edited.txt')} -> ${join(dst, 'edited.txt')}`,
       `file ${join(src, 'newer.txt')} -> ${join(dst, 'newer.txt')}`,
       `file ${join(src, 'size.txt')} -> ${join(dst, 'size.txt')}`
     ])
@@ -121,7 +122,7 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
     assert.deepEqual(entriesOf('fresh'), { files: ['a.txt', 'deep/b.txt'], dirs: [] })
     assert.deepEqual(entriesOf('mixed'), { files: ['keep.txt'], dirs: [] })
     // Target-only entries: files one by one, then folders (removed only when empty afterwards)
-    assert.deepEqual(plan.deletes, [
+    assert.deepEqual(plan.deletes.map(({ path, isDirectory }) => ({ path, isDirectory })), [
       { path: join(dst, 'keepdir', 'stale.txt'), isDirectory: false },
       { path: join(dst, 'old.html'), isDirectory: false },
       { path: join(dst, 'olddir', 'z.txt'), isDirectory: false },
@@ -153,6 +154,10 @@ test('excludes are glob-style names, or paths when they contain a slash; deletes
   assert.equal(isStrictlyInside('remote', '/srv/www', '/srv/www'), false)
   assert.equal(isStrictlyInside('remote', '/srv/www', '/srv/www2/a.txt'), false)
   assert.equal(isStrictlyInside('remote', '/srv/www', '/srv/www/../etc/passwd'), false)
+  // The root folder of a chrooted account
+  assert.equal(isStrictlyInside('remote', '/', '/a.txt'), true)
+  assert.equal(isStrictlyInside('remote', '/', '/'), false)
+  assert.equal(isStrictlyInside('remote', '', '/a.txt'), false)
   assert.equal(isStrictlyInside('local', '/home/u/site', '/home/u/site/x'), true)
   assert.equal(isStrictlyInside('local', '/home/u/site', '/home/u/site/../other'), false)
 })
@@ -249,30 +254,89 @@ test('sync: preview over SFTP, apply enqueues the transfers, deletes only with t
   }
 })
 
-test('sync: nothing is deleted when a transfer of the sync fails', async () => {
+test('sync: nothing is deleted when a transfer of the sync fails, although the server would delete', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sftp-sync-fail-'))
+  const locked = join(root, 'server', 'locked')
   try {
     const src = join(root, 'local')
-    const dst = join(root, 'server') // the test server refuses every write
-    await put(src, 'upload.txt', 'cannot be written')
+    const dst = join(root, 'server')
+    await put(src, 'locked/upload.txt', 'cannot be written')
     await put(dst, 'target-only.txt', 'stays')
-    await withRemote(false, root, async (worker, remote) => {
+    await mkdir(locked)
+    // Only this folder refuses writes; the target-only file next to it could be deleted
+    await chmod(locked, 0o555)
+    const run = async (worker: Worker, hostId: string): Promise<SyncJobState> => {
       const preview = await previewOf(worker, {
         source: { side: 'local', path: src },
-        target: { side: 'remote', hostId: remote.hostId, path: dst },
+        target: { side: 'remote', hostId, path: dst },
         excludes: []
       })
-      assert.deepEqual(preview.counts, { new: 1, changed: 0, targetOnly: 1, equal: 0, skipped: 0 })
+      assert.equal(preview.counts.targetOnly, 1)
       const applied = await worker.request('sync.apply', {
         previewId: preview.previewId,
         backupBeforeOverwrite: true,
         deleteTargetOnly: true
       })
       assert.equal(applied.enqueued, 1)
-      const state = await waitJob(worker, applied.jobId)
-      assert.equal(state.status, 'deleteSkipped')
-      assert.equal(await readFile(join(dst, 'target-only.txt'), 'utf8'), 'stays')
-    })
+      return waitJob(worker, applied.jobId)
+    }
+    await withRemote(
+      false,
+      root,
+      async (worker, remote) => {
+        assert.equal((await run(worker, remote.hostId)).status, 'deleteSkipped')
+        assert.equal(await readFile(join(dst, 'target-only.txt'), 'utf8'), 'stays')
+        // Counter-check: with the transfer possible, the same sync deletes it
+        await chmod(locked, 0o755)
+        assert.deepEqual(await run(worker, remote.hostId), { status: 'done', deleted: 1 })
+        assert.equal(await exists(join(dst, 'target-only.txt')), false)
+      },
+      { writable: true }
+    )
+  } finally {
+    await chmod(locked, 0o755).catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sync: an upload over SFTP deletes remote files and emptied folders, keeps times and is in sync afterwards', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sftp-sync-remote-delete-'))
+  try {
+    const src = join(root, 'local')
+    const dst = join(root, 'server')
+    await put(src, 'changed.txt', 'new content')
+    await put(dst, 'changed.txt', 'old')
+    await put(src, 'dir/new.txt', 'new')
+    await put(dst, 'gone.txt', 'x')
+    await put(dst, 'old/deep/a.txt', 'a')
+    await put(dst, 'half/b.txt', 'b')
+    await put(dst, 'half/.git/HEAD', 'excluded')
+    await withRemote(
+      false,
+      root,
+      async (worker, remote) => {
+        const input = {
+          source: { side: 'local' as const, path: src },
+          target: { side: 'remote' as const, hostId: remote.hostId, path: dst },
+          excludes: ['.git']
+        }
+        const preview = await previewOf(worker, input)
+        assert.deepEqual(preview.counts, { new: 1, changed: 1, targetOnly: 3, equal: 0, skipped: 0 })
+        const applied = await worker.request('sync.apply', {
+          previewId: preview.previewId,
+          backupBeforeOverwrite: false,
+          deleteTargetOnly: true
+        })
+        // gone.txt, a.txt, b.txt, old/deep and old; half still holds the excluded folder
+        assert.deepEqual(await waitJob(worker, applied.jobId), { status: 'done', deleted: 5 })
+        assert.deepEqual((await readdir(dst)).sort(), ['changed.txt', 'dir', 'half'])
+        assert.deepEqual(await readdir(join(dst, 'half')), ['.git'])
+        assert.equal(await readFile(join(dst, 'changed.txt'), 'utf8'), 'new content')
+        assert.equal((await lstat(join(dst, 'dir', 'new.txt'))).mtimeMs, BASE_SEC * 1000, 'the copy keeps the source time')
+        assert.deepEqual((await previewOf(worker, input)).counts, { new: 0, changed: 0, targetOnly: 0, equal: 2, skipped: 0 })
+      },
+      { writable: true }
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

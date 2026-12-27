@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { readlink, rm, unlink } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { lstat, readlink, rename, rm, unlink } from 'node:fs/promises'
 import { t } from '../shared/i18n/index.ts'
 
 /** Thrown (as the result) by a task that was stopped by `cancel()`. */
@@ -167,10 +168,14 @@ async function removeLocalTemps(paths: string[] | undefined, claims: ClaimPath[]
   for (const p of paths ?? []) {
     await rm(p, { force: true }).catch(() => undefined)
   }
-  // A claim is removed only while it still is the command's own symlink, never what replaced it.
+  // A claim is removed only while it still is the command's own symlink, never what replaced it: it is
+  // moved to a private name first and looked at there, where nobody can replace it any more.
   for (const claim of claims ?? []) {
-    if ((await readlink(claim.path).catch(() => null)) === claim.target) {
-      await unlink(claim.path).catch(() => undefined)
-    }
+    if ((await readlink(claim.path).catch(() => null)) !== claim.target) continue
+    const aside = `${claim.path.slice(0, claim.path.lastIndexOf('/') + 1)}.sftpc-${randomBytes(6).toString('hex')}`
+    if (!(await rename(claim.path, aside).then(() => true, () => false))) continue
+    if ((await readlink(aside).catch(() => null)) === claim.target) await unlink(aside).catch(() => undefined)
+    // Someone else's entry goes back, unless the name is taken again (it then stays beside it)
+    else if ((await lstat(claim.path).catch(() => null)) === null) await rename(aside, claim.path).catch(() => undefined)
   }
 }

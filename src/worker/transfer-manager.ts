@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+import { constants } from 'node:fs'
 import { lstat, mkdir, open as openLocalFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { isSafeEntryName, posixDirname, posixJoin } from '../shared/file-utils.ts'
@@ -9,9 +11,17 @@ import type {
   TransferPriority,
   TransferSnapshot
 } from '../shared/types.ts'
+import {
+  assertUnredirected,
+  endpointFs,
+  ensureUnredirectedFolder,
+  type EntryStamp,
+  isSameEntry,
+  localFileId
+} from './endpoint-fs.ts'
 import { createMoveFolders, finishMove, planMove, type MovePlan } from './verified-move.ts'
 import { backupLocalBeforeOverwrite, renameLocalNoOverwrite } from './local-fs.ts'
-import { backupRemoteBeforeOverwrite } from './no-overwrite.ts'
+import { AlreadyExistsError, backupRemoteBeforeOverwrite } from './no-overwrite.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
 export interface EnqueueTransferParams {
@@ -42,6 +52,22 @@ export interface EnqueueTransferItemInput {
    * transfer starts (a folder sync copies what its preview showed, never an excluded entry).
    */
   entries?: PlannedFolderEntries
+  /** Folder sync: write only what its comparison allows, see PinnedTransfer. */
+  pinned?: PinnedTransfer
+}
+
+/**
+ * What the comparison of a folder sync saw, checked again right before a file is read and published:
+ * both folders below their roots are still the real ones (no symlink took their place), and nothing
+ * is replaced but the very file that was compared. SFTP cannot tie these checks to the write itself:
+ * whoever can write to the folder on the server can still swap an entry in the round trip between them.
+ */
+export interface PinnedTransfer {
+  /** Canonical paths of the compared folders. */
+  sourceRoot: string
+  targetRoot: string
+  /** The existing target file this transfer replaces; without it nothing is ever replaced. */
+  replaces?: EntryStamp
 }
 
 /** Entries of a folder transfer, as `/`-separated paths relative to the folder. */
@@ -55,10 +81,27 @@ export interface PlannedFolderEntries {
 interface FileTask {
   sourcePath: string
   targetPath: string
+  /** The part file: a private name, created exclusively by this transfer (see openStaging). */
   tempTargetPath: string
+  /** This transfer created the part file (and may resume into it or delete it). */
+  staged: boolean
+  /** Local part file only: its identity, so a file that replaced it is never written to. */
+  stagedId?: string
+  /** The source as it was when the bytes copied so far were read. */
+  source?: SourceVersion
   size: number
   bytesDone: number
   completed: boolean
+}
+
+interface SourceVersion {
+  size: number
+  mtimeMs: number
+  fileId?: string
+}
+
+function newFileTask(sourcePath: string, targetPath: string, size: number): FileTask {
+  return { sourcePath, targetPath, tempTargetPath: stagingPath(targetPath), staged: false, size, bytesDone: 0, completed: false }
 }
 
 interface InternalTransfer {
@@ -69,6 +112,7 @@ interface InternalTransfer {
   backupBeforeOverwrite: boolean
   /** The exact entries of a folder transfer; null copies the whole folder. */
   planned: PlannedFolderEntries | null
+  pinned: PinnedTransfer | null
   files: FileTask[] | null
   abortReason: 'pause' | 'cancel' | null
   speedWindow: Array<{ at: number; bytes: number }>
@@ -97,21 +141,25 @@ export type TransferWaitResult = 'completed' | 'failed' | 'aborted'
  */
 export class TransferOutcomeTracker {
   readonly ids: readonly string[]
+  private readonly watched: ReadonlySet<string>
   private readonly outcomes = new Map<string, TransferOutcome>()
+  private anyFailed = false
   private readonly listeners = new Set<() => void>()
   private disposed = false
   private readonly release: (tracker: TransferOutcomeTracker) => void
 
   constructor(ids: readonly string[], release: (tracker: TransferOutcomeTracker) => void) {
-    this.ids = [...new Set(ids)]
+    this.watched = new Set(ids)
+    this.ids = [...this.watched]
     this.release = release
     if (!this.ids.length) this.dispose()
   }
 
   /** Called by the TransferManager when a transfer reaches an outcome. */
   record(id: string, outcome: TransferOutcome): void {
-    if (this.disposed || this.outcomes.has(id) || !this.ids.includes(id)) return
+    if (this.disposed || this.outcomes.has(id) || !this.watched.has(id)) return
     this.outcomes.set(id, outcome)
+    if (outcome !== 'completed') this.anyFailed = true
     for (const fn of [...this.listeners]) fn()
     if (this.outcomes.size >= this.ids.length) this.dispose()
   }
@@ -122,8 +170,7 @@ export class TransferOutcomeTracker {
 
   /** True once some transfer ended other than completed. */
   get failed(): boolean {
-    for (const o of this.outcomes.values()) if (o !== 'completed') return true
-    return false
+    return this.anyFailed
   }
 
   get allCompleted(): boolean {
@@ -176,8 +223,41 @@ const SMALL_FILE_THRESHOLD = 512 * 1024
 const SMALL_FILE_CONCURRENCY = 2
 const PIPELINE_CONCURRENCY = 24
 const PART_SUFFIX = '.orca-sftp.part'
+/** Longest file name common file systems take, in bytes. */
+const MAX_NAME_BYTES = 255
+
+/**
+ * A new part-file name next to `targetPath`. The random token keeps it apart from other transfers, from
+ * part files left by earlier runs and from anything someone could have put there in advance; a name
+ * that would get too long is shortened.
+ */
+export function stagingPath(targetPath: string): string {
+  const cut = Math.max(targetPath.lastIndexOf(sep), targetPath.lastIndexOf('/')) + 1
+  const suffix = `.${randomBytes(6).toString('hex')}${PART_SUFFIX}`
+  let name = targetPath.slice(cut)
+  if (Buffer.byteLength(name + suffix) > MAX_NAME_BYTES) name = [...name].slice(0, 50).join('')
+  return `${targetPath.slice(0, cut)}${name}${suffix}`
+}
 
 type LocalFileHandle = Awaited<ReturnType<typeof openLocalFile>>
+
+/** A part file that is open for writing; `remote` is null for a local one. */
+interface OpenStaging {
+  remote: RemoteTransport | null
+  setMtime(mtimeMs: number): Promise<void>
+  close(): Promise<void>
+}
+
+function localStaging(fd: LocalFileHandle): OpenStaging {
+  return { remote: null, setMtime: (ms) => fd.utimes(ms / 1000, ms / 1000), close: () => fd.close() }
+}
+
+function remoteStaging(remote: RemoteTransport, handle: Buffer): OpenStaging {
+  return { remote, setMtime: (ms) => remote.setMtime(handle, ms), close: () => remote.closeHandle(handle) }
+}
+
+/** Refuses to open a symlink (not available on Windows). */
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
 
 /**
  * True when `candidate` lies strictly inside `root`. Local paths are compared after resolving
@@ -234,6 +314,13 @@ async function readLocalRange(fd: LocalFileHandle, buf: Buffer, len: number, pos
   return filled
 }
 
+/** Writes all of the range: a single write may be cut short, e.g. on a nearly full disk. */
+async function writeLocalRange(fd: LocalFileHandle, buf: Buffer, start: number, len: number, position: number): Promise<void> {
+  for (let done = 0; done < len; ) {
+    done += (await fd.write(buf, start + done, len - done, position + done)).bytesWritten
+  }
+}
+
 export class TransferManager {
   private readonly transfers = new Map<string, InternalTransfer>()
   private readonly activeIds = new Set<string>()
@@ -245,6 +332,8 @@ export class TransferManager {
   private batchCompleted = 0
   private batchFailed = 0
   private readonly trackers = new Set<TransferOutcomeTracker>()
+  /** Per host: whether a part file really had the modification time a transfer set. */
+  private readonly mtimeKept = new Map<string, boolean>()
 
   constructor(hooks: TransferRunnerHooks, maxConcurrent = 2) {
     this.hooks = hooks
@@ -255,6 +344,11 @@ export class TransferManager {
     this.maxConcurrent = Math.max(1, Math.min(6, Math.round(n)))
     this.pump()
     this.scheduleEmit(true)
+  }
+
+  /** Whether files written to this host keep the time a transfer sets; undefined until a sync wrote one. */
+  keepsMtime(hostId: string): boolean | undefined {
+    return this.mtimeKept.get(hostId)
   }
 
   getSnapshot(): TransferSnapshot {
@@ -393,6 +487,7 @@ export class TransferManager {
           input.isDirectory && input.entries
             ? { files: [...input.entries.files], dirs: [...input.entries.dirs] }
             : null,
+        pinned: input.pinned ?? null,
         files: null,
         abortReason: null,
         speedWindow: [],
@@ -618,12 +713,7 @@ export class TransferManager {
       if (!entry.files) {
         if (entry.item.move) {
           entry.movePlan = await planMove(entry.item, sourceTransport, targetTransport, () => !!entry.abortReason)
-          entry.files = entry.movePlan.files.map(file => ({
-            ...file,
-            tempTargetPath: file.targetPath + '.' + entry.item.id + PART_SUFFIX,
-            bytesDone: 0,
-            completed: false
-          }))
+          entry.files = entry.movePlan.files.map((file) => newFileTask(file.sourcePath, file.targetPath, file.size))
         } else {
           entry.files = await this.expandFileTasks(entry.item, sourceTransport, entry.targetRoot, entry.planned)
         }
@@ -635,11 +725,7 @@ export class TransferManager {
 
       if (entry.movePlan) await createMoveFolders(entry.movePlan, targetTransport, () => !!entry.abortReason)
       if (!entry.movePlan && entry.files.length === 0 && entry.item.isDirectory) {
-        if (entry.item.targetSide === 'remote' && targetTransport) {
-          await targetTransport.mkdirRecursive(entry.item.targetPath)
-        } else {
-          await mkdir(entry.item.targetPath, { recursive: true })
-        }
+        await this.ensureFolder(entry, entry.item.targetPath, targetTransport)
       }
 
       for (const fileTask of entry.files) {
@@ -656,15 +742,13 @@ export class TransferManager {
 
         if (entry.abortReason) break
         fileTask.completed = true
-        entry.item.filesCompleted = entry.files.filter((f) => f.completed).length
+        entry.item.filesCompleted++
         this.scheduleEmit(false)
       }
 
       if (!entry.abortReason && entry.planned) {
         for (const rel of entry.planned.dirs) {
-          const dir = plannedTargetPath(entry.item, rel)
-          if (entry.item.targetSide === 'remote' && targetTransport) await targetTransport.mkdirRecursive(dir)
-          else await mkdir(dir, { recursive: true })
+          await this.ensureFolder(entry, plannedTargetPath(entry.item, rel), targetTransport)
         }
       }
 
@@ -749,16 +833,7 @@ export class TransferManager {
         const st = await sourceTransport.stat(item.sourcePath)
         size = st.size
       }
-      return [
-        {
-          sourcePath: item.sourcePath,
-          targetPath: item.targetPath,
-          tempTargetPath: `${item.targetPath}${PART_SUFFIX}`,
-          size,
-          bytesDone: 0,
-          completed: false
-        }
-      ]
+      return [newFileTask(item.sourcePath, item.targetPath, size)]
     }
 
     const tasks: FileTask[] = []
@@ -769,7 +844,9 @@ export class TransferManager {
       for (const rel of planned.files) {
         const cut = rel.lastIndexOf('/')
         const dir = cut < 0 ? '' : rel.slice(0, cut)
-        byDir.set(dir, [...(byDir.get(dir) ?? []), rel.slice(cut + 1)])
+        const names = byDir.get(dir)
+        if (names) names.push(rel.slice(cut + 1))
+        else byDir.set(dir, [rel.slice(cut + 1)])
       }
       for (const [relDir, names] of byDir) {
         const srcDir = plannedSourcePath(item, relDir)
@@ -791,7 +868,7 @@ export class TransferManager {
             if (!st || !st.isFile()) throw new Error(t('worker.error.plannedEntryChanged', { path: src }))
             size = st.size
           }
-          tasks.push({ sourcePath: src, targetPath: dst, tempTargetPath: `${dst}${PART_SUFFIX}`, size, bytesDone: 0, completed: false })
+          tasks.push(newFileTask(src, dst, size))
         }
       }
       return tasks
@@ -806,14 +883,7 @@ export class TransferManager {
             await walkLocal(src, dst)
           } else if (e.isFile()) {
             const st = await stat(src)
-            tasks.push({
-              sourcePath: src,
-              targetPath: dst,
-              tempTargetPath: `${dst}${PART_SUFFIX}`,
-              size: st.size,
-              bytesDone: 0,
-              completed: false
-            })
+            tasks.push(newFileTask(src, dst, st.size))
           }
         }
       }
@@ -827,14 +897,7 @@ export class TransferManager {
           if (e.isDirectory && !e.isSymlink) {
             await walkRemote(e.path, dst)
           } else if (!e.isDirectory) {
-            tasks.push({
-              sourcePath: e.path,
-              targetPath: dst,
-              tempTargetPath: `${dst}${PART_SUFFIX}`,
-              size: e.size,
-              bytesDone: 0,
-              completed: false
-            })
+            tasks.push(newFileTask(e.path, dst, e.size))
           }
         }
       }
@@ -948,19 +1011,15 @@ export class TransferManager {
     task: FileTask,
     transport: RemoteTransport
   ): Promise<void> {
-    await transport.mkdirRecursive(posixDirname(task.targetPath))
-    await this.ensureResumePoint(entry, task, transport)
-    const localFd = await openLocalFile(task.sourcePath, 'r')
-    const remoteFlags =
-      task.bytesDone > 0 ? SFTP_OPEN_FLAGS.WRITE_CREATE_RESUME : SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC
-    // A target that cannot be opened must not leave the source file open.
-    const remoteHandle = await transport.openHandle(task.tempTargetPath, remoteFlags).catch(async (err: unknown) => {
-      await localFd.close().catch(() => undefined)
-      throw err
-    })
-
+    await this.ensureFolder(entry, posixDirname(task.targetPath), transport)
+    await this.assertPinnedSource(entry, task, null)
+    const localFd = await openLocalFile(task.sourcePath, entry.pinned ? constants.O_RDONLY | NO_FOLLOW : 'r')
     try {
-      await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {
+      const st = await localFd.stat()
+      this.noteSource(entry, task, { size: st.size, mtimeMs: st.mtimeMs, fileId: localFileId(st) })
+      // A target that cannot be opened must not leave the source file open.
+      const remoteHandle = await this.openRemoteStaging(entry, task, transport)
+      await this.writeStaging(entry, task, remoteStaging(transport, remoteHandle), async (buf, offset, len) => {
         const bytesRead = await readLocalRange(localFd, buf, len, offset)
         if (bytesRead <= 0) return 0
         await transport.writeChunk(remoteHandle, buf, 0, bytesRead, offset)
@@ -968,24 +1027,8 @@ export class TransferManager {
       })
     } finally {
       await localFd.close().catch(() => undefined)
-      await transport.closeHandle(remoteHandle).catch(() => undefined)
     }
-
-    if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite && !entry.item.move) {
-        await this.backupExistingRemote(task.targetPath, transport)
-      }
-      if (entry.item.move) await transport.renameNoOverwrite(task.tempTargetPath, task.targetPath)
-      else await transport.renameOverwrite(task.tempTargetPath, task.targetPath)
-    }
-  }
-
-  private async backupExistingRemote(targetPath: string, transport: RemoteTransport): Promise<void> {
-    await backupRemoteBeforeOverwrite(transport, targetPath)
-  }
-
-  private async backupExistingLocal(targetPath: string): Promise<void> {
-    await backupLocalBeforeOverwrite(targetPath)
+    if (!entry.abortReason) await this.publish(entry, task, transport)
   }
 
   private async downloadSingleFile(
@@ -993,45 +1036,25 @@ export class TransferManager {
     task: FileTask,
     transport: RemoteTransport
   ): Promise<void> {
-    await mkdir(dirname(task.targetPath), { recursive: true })
-    await this.ensureResumePoint(entry, task, null)
-    const remoteHandle = await transport.openHandle(task.sourcePath, SFTP_OPEN_FLAGS.READ)
-    const localFlags = task.bytesDone > 0 ? 'r+' : 'w'
-    const localFd = await openLocalFile(task.tempTargetPath, localFlags).catch(async (err: unknown) => {
-      await transport.closeHandle(remoteHandle).catch(() => undefined)
-      throw err
-    })
-
+    await this.ensureFolder(entry, dirname(task.targetPath), null)
+    const remoteHandle = await this.openRemoteSource(entry, task, transport)
     try {
-      await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {
+      const localFd = await this.openLocalStaging(entry, task)
+      await this.writeStaging(entry, task, localStaging(localFd), async (buf, offset, len) => {
         let filled = 0
         while (filled < len) {
           if (entry.abortReason) break
-          const bytesRead = await transport.readChunk(
-            remoteHandle,
-            buf,
-            filled,
-            len - filled,
-            offset + filled
-          )
+          const bytesRead = await transport.readChunk(remoteHandle, buf, filled, len - filled, offset + filled)
           if (bytesRead <= 0) break
-          await localFd.write(buf, filled, bytesRead, offset + filled)
+          await writeLocalRange(localFd, buf, filled, bytesRead, offset + filled)
           filled += bytesRead
         }
         return filled
       })
     } finally {
-      await localFd.close().catch(() => undefined)
       await transport.closeHandle(remoteHandle).catch(() => undefined)
     }
-
-    if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite && !entry.item.move) {
-        await this.backupExistingLocal(task.targetPath)
-      }
-      if (entry.item.move) await renameLocalNoOverwrite(task.tempTargetPath, task.targetPath)
-      else await rename(task.tempTargetPath, task.targetPath)
-    }
+    if (!entry.abortReason) await this.publish(entry, task, null)
   }
 
   /** Streams chunks in parallel directly from Remote A SFTP to Remote B SFTP without local temp files. */
@@ -1041,28 +1064,15 @@ export class TransferManager {
     sourceTransport: RemoteTransport,
     targetTransport: RemoteTransport
   ): Promise<void> {
-    await targetTransport.mkdirRecursive(posixDirname(task.targetPath))
-    await this.ensureResumePoint(entry, task, targetTransport)
-    const srcHandle = await sourceTransport.openHandle(task.sourcePath, SFTP_OPEN_FLAGS.READ)
-    const dstFlags =
-      task.bytesDone > 0 ? SFTP_OPEN_FLAGS.WRITE_CREATE_RESUME : SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC
-    const dstHandle = await targetTransport.openHandle(task.tempTargetPath, dstFlags).catch(async (err: unknown) => {
-      await sourceTransport.closeHandle(srcHandle).catch(() => undefined)
-      throw err
-    })
-
+    await this.ensureFolder(entry, posixDirname(task.targetPath), targetTransport)
+    const srcHandle = await this.openRemoteSource(entry, task, sourceTransport)
     try {
-      await this.runPipelinedChunks(entry, task, async (buf, offset, len) => {
+      const dstHandle = await this.openRemoteStaging(entry, task, targetTransport)
+      await this.writeStaging(entry, task, remoteStaging(targetTransport, dstHandle), async (buf, offset, len) => {
         let filled = 0
         while (filled < len) {
           if (entry.abortReason) break
-          const bytesRead = await sourceTransport.readChunk(
-            srcHandle,
-            buf,
-            filled,
-            len - filled,
-            offset + filled
-          )
+          const bytesRead = await sourceTransport.readChunk(srcHandle, buf, filled, len - filled, offset + filled)
           if (bytesRead <= 0) break
           await targetTransport.writeChunk(dstHandle, buf, filled, bytesRead, offset + filled)
           filled += bytesRead
@@ -1071,42 +1081,189 @@ export class TransferManager {
       })
     } finally {
       await sourceTransport.closeHandle(srcHandle).catch(() => undefined)
-      await targetTransport.closeHandle(dstHandle).catch(() => undefined)
     }
+    if (!entry.abortReason) await this.publish(entry, task, targetTransport)
+  }
 
-    if (!entry.abortReason) {
-      if (entry.backupBeforeOverwrite && !entry.item.move) {
-        await this.backupExistingRemote(task.targetPath, targetTransport)
-      }
-      if (entry.item.move) await targetTransport.renameNoOverwrite(task.tempTargetPath, task.targetPath)
-      else await targetTransport.renameOverwrite(task.tempTargetPath, task.targetPath)
+  /** Creates a target folder with its parents; for a folder sync never through a replaced folder. */
+  private async ensureFolder(entry: InternalTransfer, dir: string, target: RemoteTransport | null): Promise<void> {
+    if (entry.pinned) await ensureUnredirectedFolder(endpointFs(target), entry.pinned.targetRoot, dir)
+    else if (target) await target.mkdirRecursive(dir)
+    else await mkdir(dir, { recursive: true })
+  }
+
+  /** A folder sync reads only a regular file in the folder it compared. */
+  private async assertPinnedSource(
+    entry: InternalTransfer,
+    task: FileTask,
+    source: RemoteTransport | null
+  ): Promise<void> {
+    if (!entry.pinned) return
+    const fs = endpointFs(source)
+    const [now] = await Promise.all([
+      fs.lstat(task.sourcePath),
+      assertUnredirected(fs, entry.pinned.sourceRoot, fs.dirname(task.sourcePath))
+    ])
+    if (now?.kind !== 'file') throw new Error(t('worker.error.plannedEntryChanged', { path: task.sourcePath }))
+  }
+
+  private async openRemoteSource(entry: InternalTransfer, task: FileTask, source: RemoteTransport): Promise<Buffer> {
+    await this.assertPinnedSource(entry, task, source)
+    // Asked before any byte is read: a file changed meanwhile then has a newer time than its copy
+    const [st, handle] = await Promise.allSettled([
+      source.stat(task.sourcePath),
+      source.openHandle(task.sourcePath, SFTP_OPEN_FLAGS.READ)
+    ])
+    if (handle.status === 'rejected') throw handle.reason
+    if (st.status === 'rejected') {
+      await source.closeHandle(handle.value).catch(() => undefined)
+      throw st.reason
+    }
+    this.noteSource(entry, task, { size: st.value.size, mtimeMs: st.value.mtimeMs })
+    return handle.value
+  }
+
+  /** A paused file whose source changed since starts over: its part file holds bytes of the old version. */
+  private noteSource(entry: InternalTransfer, task: FileTask, now: SourceVersion): void {
+    const before = task.source
+    task.source = now
+    if (!before || task.bytesDone <= 0) return
+    if (before.size !== now.size || before.mtimeMs !== now.mtimeMs || before.fileId !== now.fileId) {
+      this.restartFile(entry, task)
     }
   }
 
+  private restartFile(entry: InternalTransfer, task: FileTask): void {
+    task.bytesDone = 0
+    this.syncProgressFromFiles(entry)
+  }
+
   /**
-   * A resumed file is reopened without truncation and written from `task.bytesDone`. If the part file
-   * is gone or shorter than that (removed outside the plugin), start the file over instead of leaving
-   * a zero-filled hole in front of the resumed bytes.
+   * Opens the part file on a server. A new one is created exclusively under a private name, so an
+   * existing file is never truncated and a symlink never written through. A resumed one is reopened
+   * without truncation and written from `task.bytesDone`; if it is gone, replaced by something else or
+   * shorter than that, the file starts over instead of leaving a zero-filled hole. SFTP v3 cannot open
+   * without following links: a link put in place of the part file between the check and the reopening
+   * would be followed.
    */
-  private async ensureResumePoint(
+  private async openRemoteStaging(entry: InternalTransfer, task: FileTask, target: RemoteTransport): Promise<Buffer> {
+    if (task.bytesDone > 0) {
+      const part = await target.lstat(task.tempTargetPath)
+      if (part && !part.isSymlink && !part.isDirectory && part.size >= task.bytesDone) {
+        return target.openHandle(task.tempTargetPath, SFTP_OPEN_FLAGS.WRITE_EXISTING)
+      }
+      this.restartFile(entry, task)
+    }
+    if (task.staged) await target.unlink(task.tempTargetPath).catch(() => undefined)
+    task.tempTargetPath = stagingPath(task.targetPath)
+    const handle = await target.openHandle(task.tempTargetPath, SFTP_OPEN_FLAGS.WRITE_CREATE_EXCL)
+    task.staged = true
+    return handle
+  }
+
+  /** Like openRemoteStaging; here the opened file itself is checked, so nothing can replace it in between. */
+  private async openLocalStaging(entry: InternalTransfer, task: FileTask): Promise<LocalFileHandle> {
+    if (task.bytesDone > 0) {
+      const fd = await openLocalFile(task.tempTargetPath, constants.O_RDWR | NO_FOLLOW).catch(() => null)
+      if (fd) {
+        const st = await fd.stat()
+        if (st.isFile() && localFileId(st) === task.stagedId && st.size >= task.bytesDone) return fd
+        await fd.close().catch(() => undefined)
+      }
+      this.restartFile(entry, task)
+    }
+    if (task.staged) await unlink(task.tempTargetPath).catch(() => undefined)
+    task.tempTargetPath = stagingPath(task.targetPath)
+    const fd = await openLocalFile(task.tempTargetPath, 'wx')
+    task.staged = true
+    task.stagedId = localFileId(await fd.stat())
+    return fd
+  }
+
+  /**
+   * Copies into the open part file, gives it the source's modification time and closes it. A server or
+   * file system may report a failed write only on closing: the file then never gets published and starts
+   * over on a retry, as nobody knows which bytes are missing.
+   */
+  private async writeStaging(
     entry: InternalTransfer,
     task: FileTask,
-    targetTransport: RemoteTransport | null
+    staging: OpenStaging,
+    transferChunk: (buf: Buffer, offset: number, len: number) => Promise<number>
   ): Promise<void> {
-    if (task.bytesDone <= 0) return
-    let partSize = -1
+    const { remote } = staging
+    let failure: { error: unknown } | null = null
+    let timeSet: Promise<boolean> | null = null
     try {
-      partSize = targetTransport
-        ? (await targetTransport.stat(task.tempTargetPath)).size
-        : (await stat(task.tempTargetPath)).size
-    } catch (err) {
-      // A dead session says nothing about the part file; keep the resume point for the next try.
-      if (targetTransport && !targetTransport.isAlive) throw err
+      await this.runPipelinedChunks(entry, task, transferChunk)
+      if (!entry.abortReason && task.source) {
+        const { mtimeMs } = task.source
+        // Best effort (a server may refuse it); sent along with the close, it costs no round trip
+        timeSet = staging.setMtime(mtimeMs).then(
+          () => true,
+          () => false
+        )
+        if (!remote) await timeSet
+      }
+    } catch (error) {
+      failure = { error }
     }
-    if (partSize < task.bytesDone) {
-      task.bytesDone = 0
-      this.syncProgressFromFiles(entry)
+    try {
+      await staging.close()
+    } catch (error) {
+      // On a dead connection every close fails and says nothing about the bytes already acknowledged
+      const interrupted = failure !== null || entry.abortReason !== null
+      if (!interrupted || !remote || remote.isAlive) this.restartFile(entry, task)
+      failure ??= { error }
     }
+    if (failure) throw failure.error
+    if (remote && timeSet) await this.learnMtimeSupport(entry, task, remote, await timeSet)
+  }
+
+  /** Looks once per host, for a folder sync, whether the server really kept the time that was set. */
+  private async learnMtimeSupport(
+    entry: InternalTransfer,
+    task: FileTask,
+    target: RemoteTransport,
+    accepted: boolean
+  ): Promise<void> {
+    if (!entry.pinned || !task.source || this.mtimeKept.get(target.hostId) === accepted) return
+    // The copy of a file written just now has nearly its time on every server
+    if (accepted && Math.abs(Date.now() - task.source.mtimeMs) < 60_000) return
+    const part = accepted ? await target.lstat(task.tempTargetPath) : null
+    if (accepted && !part) return
+    this.mtimeKept.set(target.hostId, part !== null && Math.abs(part.mtimeMs - task.source.mtimeMs) < 2000)
+  }
+
+  /** Moves the finished part file to its final name. */
+  private async publish(entry: InternalTransfer, task: FileTask, target: RemoteTransport | null): Promise<void> {
+    const { pinned } = entry
+    let replaces = !entry.item.move
+    if (pinned) {
+      const fs = endpointFs(target)
+      const [now] = await Promise.all([
+        fs.lstat(task.targetPath),
+        assertUnredirected(fs, pinned.targetRoot, fs.dirname(task.targetPath))
+      ])
+      // Another spelling of a file this sync wrote, on a case-insensitive target, is taken as well
+      if (now && !pinned.replaces) throw new AlreadyExistsError(task.targetPath, fs.basename(task.targetPath))
+      if (now && pinned.replaces && !isSameEntry(pinned.replaces, now)) {
+        throw new Error(t('sync.error.entryChanged', { path: task.targetPath }))
+      }
+      replaces = now !== null
+    }
+    if (replaces && entry.backupBeforeOverwrite) {
+      if (target) await backupRemoteBeforeOverwrite(target, task.targetPath)
+      else await backupLocalBeforeOverwrite(task.targetPath)
+      // The name is free now; a sync does not replace what takes it meanwhile
+      if (pinned) replaces = false
+    }
+    if (target) {
+      if (replaces) await target.renameOverwrite(task.tempTargetPath, task.targetPath)
+      else await target.renameNoOverwrite(task.tempTargetPath, task.targetPath)
+    } else if (replaces) await rename(task.tempTargetPath, task.targetPath)
+    else await renameLocalNoOverwrite(task.tempTargetPath, task.targetPath)
+    task.staged = false
   }
 
   private syncProgressFromFiles(entry: InternalTransfer): void {
@@ -1153,6 +1310,8 @@ export class TransferManager {
       if (f.completed) continue
       // The part file is deleted below, so a restart must not resume into it.
       f.bytesDone = 0
+      // Nothing of ours is there: never touch another entry under that name.
+      if (!f.staged) continue
       if (entry.item.targetSide === 'local') {
         await unlink(f.tempTargetPath).catch(() => undefined)
       } else {

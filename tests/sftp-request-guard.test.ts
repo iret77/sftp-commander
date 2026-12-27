@@ -31,6 +31,7 @@ function fakeSftp(opts: { optional: boolean; extensions: boolean }) {
   }
   if (opts.optional) {
     raw.setstat = request('setstat')
+    raw.fsetstat = request('fsetstat')
     raw.ext_openssh_rename = extension('ext_openssh_rename')
     raw.ext_openssh_fsync = extension('ext_openssh_fsync')
   }
@@ -64,7 +65,7 @@ function call(guarded: unknown, name: string, ...args: unknown[]): Promise<Error
 test('the request guard keeps setstat and the OpenSSH extensions the SFTP object has', async () => {
   const sftp = fakeSftp({ optional: true, extensions: true })
   const guarded = guardSftpRequests(sftp.raw, session()) as unknown as Record<string, unknown>
-  for (const name of ['setstat', 'ext_openssh_rename', 'ext_openssh_fsync']) {
+  for (const name of ['setstat', 'fsetstat', 'ext_openssh_rename', 'ext_openssh_fsync']) {
     assert.equal(typeof guarded[name], 'function', `${name} is missing from the guarded object`)
   }
 
@@ -83,7 +84,7 @@ test('the request guard adds no optional methods the SFTP object lacks', () => {
     string,
     unknown
   >
-  for (const name of ['setstat', 'ext_openssh_rename', 'ext_openssh_fsync']) {
+  for (const name of ['setstat', 'fsetstat', 'ext_openssh_rename', 'ext_openssh_fsync']) {
     assert.equal(guarded[name], undefined, `${name} should stay absent`)
   }
 })

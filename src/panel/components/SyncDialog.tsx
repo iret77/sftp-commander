@@ -113,7 +113,11 @@ export function SyncDialogHost({
         continue
       }
       if (state.status === 'running') continue
-      if (state.status === 'done') notifyRef.current(t('sync.toast.deleted', { count: state.deleted ?? 0 }))
+      if (state.status === 'done') {
+        const parts = [t('sync.toast.deleted', { count: state.deleted ?? 0 })]
+        if (state.kept) parts.push(t('sync.toast.kept', { count: state.kept }))
+        notifyRef.current(parts.join(' · '))
+      }
       else if (state.status === 'deleteSkipped') notifyRef.current(state.reason, true)
       else if (state.status === 'failed') notifyRef.current(t('sync.toast.deleteFailed', { error: state.error }), true)
       return
@@ -301,7 +305,7 @@ function SyncDialog({
       detail =
         c.sourceSize !== c.targetSize
           ? `${formatBytes(c.targetSize ?? 0)} → ${formatBytes(c.sourceSize ?? 0)}`
-          : formatTimestamp(c.sourceMtimeMs ?? 0)
+          : `${formatTimestamp(c.targetMtimeMs ?? 0)} → ${formatTimestamp(c.sourceMtimeMs ?? 0)}`
     } else if (c.kind === 'new') {
       kindLabel = t('sync.kind.new')
       kindClass = 'new'

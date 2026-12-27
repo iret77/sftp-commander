@@ -18,10 +18,10 @@ const SFTP_REQUEST_METHODS = [
 
 /**
  * Request methods that are wrapped only when the SFTP object has them, so that the guarded object
- * offers exactly the methods of the raw one: `setstat`, and the OpenSSH protocol extensions
+ * offers exactly the methods of the raw one: `setstat`, `fsetstat`, and the OpenSSH protocol extensions
  * posix-rename and fsync.
  */
-const SFTP_OPTIONAL_REQUEST_METHODS = ['setstat', 'ext_openssh_rename', 'ext_openssh_fsync'] as const
+const SFTP_OPTIONAL_REQUEST_METHODS = ['setstat', 'fsetstat', 'ext_openssh_rename', 'ext_openssh_fsync'] as const
 
 /**
  * ssh2's SFTP always has the extension methods and throws synchronously when the server did not

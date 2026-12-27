@@ -79,7 +79,7 @@ import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
 import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
 import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
-import { TransferManager } from './transfer-manager.ts'
+import { stagingPath, TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
 const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
@@ -1275,8 +1275,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const transport = await resolveActiveTransport(hostId)
     const targetPath = posixJoin(targetDir, cleanName)
-    const tempPath = `${targetPath}.orca-sftp.part`
-    const handleBuf = await transport.openHandle(tempPath, SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC)
+    const tempPath = stagingPath(targetPath)
+    const handleBuf = await transport.openHandle(tempPath, SFTP_OPEN_FLAGS.WRITE_CREATE_EXCL)
     const uploadId = `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
     activeChunkUploads.set(uploadId, {
       transport,
@@ -1301,7 +1301,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     const up = activeChunkUploads.get(uploadId)
     if (!up) throw new Error(t('worker.error.uploadSessionNotFound'))
     activeChunkUploads.delete(uploadId)
-    await up.transport.closeHandle(up.handle).catch(() => undefined)
+    try {
+      await up.transport.closeHandle(up.handle)
+    } catch (err) {
+      // The server may report a failed write only now: never publish that file
+      if (!cancel) {
+        await up.transport.unlink(up.tempPath).catch(() => undefined)
+        throw err
+      }
+    }
     if (cancel) {
       await up.transport.unlink(up.tempPath).catch(() => undefined)
       return { targetPath: up.targetPath, ok: true as const }
