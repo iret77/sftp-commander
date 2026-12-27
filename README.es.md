@@ -1,14 +1,36 @@
-# SFTP Commander — Plugin para Orca IDE
+# SFTP Commander para Orca
 
 [English](./README.md) · [Deutsch](./README.de.md) · **Español** · [Português (Brasil)](./README.pt-BR.md)
 
-[Abrir en Orca (catálogo de la comunidad)](https://orca.dev/plugins/iret77.sftp-commander?catalog=community) · [Repositorio](https://github.com/iret77/sftp-commander)
+**Archivos locales y remotos, lado a lado en Orca.** SFTP Commander es un gestor de archivos de dos paneles para tus hosts SSH y servidores Orca remotos: explora, copia, sincroniza, edita y sigue registros sin salir del IDE.
 
-SFTP Commander es un gestor de archivos SFTP de dos paneles para Orca, al estilo de los clásicos «commanders» de dos paneles. Está basado en **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) de [Hygor Fragas](https://github.com/hygorfragas)**: gracias, Hygor, por el trabajo de base. Lo que cambió está en [Créditos](#créditos).
+**[Instalar desde el directorio de plugins de Orca](https://orca.dev/plugins/iret77/sftp-commander)** · [Changelog](./CHANGELOG.md)
 
-![SFTP Commander Cover](./assets/cover.png)
+![SFTP Commander](./assets/cover.png)
 
-SFTP integrado en la barra lateral de **Orca IDE**, con soporte unificado para:
+Basado en **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) de [Hygor Fragas](https://github.com/hygorfragas)**: gracias, Hygor, por el trabajo de base. Más en [Créditos](#créditos).
+
+## De un vistazo
+
+| **Vista previa de la sincronización** antes de mover nada | **Compara los conflictos** antes de sobrescribir |
+| --- | --- |
+| ![Vista previa de la sincronización antes de mover nada](./assets/screenshot-sync.png) | ![Compara los conflictos antes de sobrescribir](./assets/screenshot-conflict.png) |
+| **Entrega un archivo remoto a un agente** | **Sigue los registros en vivo** con un filtro |
+| ![Entrega un archivo remoto a un agente](./assets/screenshot-agent.png) | ![Sigue los registros en vivo con un filtro](./assets/screenshot-log.png) |
+| **Copia de servidor a servidor** | **Cola de transferencias:** pausar, reanudar, reordenar |
+| ![Copia de servidor a servidor](./assets/screenshot-servers.png) | ![Cola de transferencias: pausar, reanudar, reordenar](./assets/screenshot.png) |
+
+## Instalación
+
+1. Abre [SFTP Commander en el directorio de plugins](https://orca.dev/plugins/iret77/sftp-commander) y elige **Open in Orca** y después **Install**.
+2. Abre **SFTP Commander** en la barra lateral derecha de Orca. Tus hosts de Orca y los de `~/.ssh/config` ya aparecen en la lista.
+
+Requiere Orca 1.4.248 o posterior. El plugin se ejecuta con acceso completo, porque abre conexiones SSH y lee y escribe tus archivos; Orca pregunta antes de instalarlo.
+
+## Conexiones
+
+Una sola lista para todos tus hosts:
+
 - **Hosts SSH** configurados en Orca (`orca host list`) y en `~/.ssh/config` (hereda `ProxyJump`, `IdentityFile`, `ssh-agent` y rutas de VPN)
 - **Servidores Orca remotos** (`ssh-tunnel` vinculado automáticamente, además de servidores emparejados por IP de VPN con detección automática y vinculación en un clic)
 - **Conexiones SSH manuales** (clave privada o usuario/contraseña guardados en el llavero cifrado del sistema operativo mediante `secrets:own`)
@@ -46,8 +68,6 @@ También puedes pulsar los botones. Copiar, mover y eliminar se aplican a las ma
   - **Modo pestañas (`< 520px` o manual):** `Local` | `Remoto` | `Transferencias` con indicador de estado dinámico; por debajo de `370px` las pestañas se convierten en un menú desplegable compacto.
 - **La sesión se conserva:** recuerda el host y la carpeta de cada panel (dos paneles en el mismo host conservan cada uno su propia carpeta), el diseño, el divisor y el estado de `Sync` al salir del panel y volver.
 - **Máxima protección contra sobrescrituras:** detección automática de conflictos en subidas, descargas y transferencias entre remotos, con el **servidor de destino claramente resaltado** (incluso con rutas idénticas), **diff visual línea a línea** y las opciones **Crear una copia `.bak` antes de sustituir**, **Renombrar y conservar ambos** u **Omitir los conflictos**.
-
-![Cola de transferencias de SFTP Commander](./assets/screenshot.png)
 - **Cola de transferencias completa:** pausar, iniciar/reanudar desde el byte exacto (`.orca-sftp.part`), detener/cancelar, prioridad (alta, normal, baja), reordenar (al principio, subir, bajar), velocidad, tiempo restante y un elemento en la barra de estado de Orca.
 - **Búsqueda recursiva en subcarpetas:** encuentra archivos en directorios profundos, local y remotamente (`find`), y los abre directamente en el editor o en la vista previa.
 - **Visor de logs en vivo (`tail -f`):** sigue logs remotos o locales mientras se escriben, con filtro en tiempo real, pausa de desplazamiento y ajuste de línea.

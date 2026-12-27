@@ -1,14 +1,36 @@
-# SFTP Commander — Plugin for Orca IDE
+# SFTP Commander for Orca
 
 **English** · [Deutsch](./README.de.md) · [Español](./README.es.md) · [Português (Brasil)](./README.pt-BR.md)
 
-[Open in Orca (Community Catalog)](https://orca.dev/plugins/iret77.sftp-commander?catalog=community) · [Repository](https://github.com/iret77/sftp-commander)
+**Local and remote files, side by side in Orca.** SFTP Commander is a dual-pane file manager for your SSH hosts and Remote Orca Servers: browse, copy, sync, edit and follow logs without leaving the IDE.
 
-SFTP Commander is a dual-pane SFTP file manager for Orca, in the spirit of the classic two-panel commanders. It is based on **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) by [Hygor Fragas](https://github.com/hygorfragas)** — thank you, Hygor, for the groundwork. See [Credits](#credits) for what changed.
+**[Install from the Orca plugin directory](https://orca.dev/plugins/iret77/sftp-commander)** · [Changelog](./CHANGELOG.md)
 
-![SFTP Commander Cover](./assets/cover.png)
+![SFTP Commander](./assets/cover.png)
 
-SFTP bridge built into the **Orca IDE** sidebar with unified support for:
+Based on **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) by [Hygor Fragas](https://github.com/hygorfragas)** — thank you, Hygor, for the groundwork. See [Credits](#credits).
+
+## At a glance
+
+| **Preview a folder sync** before anything moves | **Compare conflicts** before overwriting |
+| --- | --- |
+| ![Preview a folder sync before anything moves](./assets/screenshot-sync.png) | ![Compare conflicts before overwriting](./assets/screenshot-conflict.png) |
+| **Hand a remote file to an agent** | **Follow logs live** with a filter |
+| ![Hand a remote file to an agent](./assets/screenshot-agent.png) | ![Follow logs live with a filter](./assets/screenshot-log.png) |
+| **Copy from server to server** | **Queue transfers:** pause, resume, reorder |
+| ![Copy from server to server](./assets/screenshot-servers.png) | ![Queue transfers: pause, resume, reorder](./assets/screenshot.png) |
+
+## Install
+
+1. Open [SFTP Commander in the plugin directory](https://orca.dev/plugins/iret77/sftp-commander) and choose **Open in Orca**, then **Install**.
+2. Open **SFTP Commander** in Orca's right sidebar. Your Orca hosts and the hosts in `~/.ssh/config` are already listed.
+
+Requires Orca 1.4.248 or later. The plugin runs with full access, because it opens SSH connections and reads and writes your files; Orca asks before installing it.
+
+## Connections
+
+One list for all your hosts:
+
 - **SSH hosts** configured in Orca (`orca host list`) and in `~/.ssh/config` (inheriting `ProxyJump`, `IdentityFile`, `ssh-agent` and VPN routes)
 - **Remote Orca Servers** (`ssh-tunnel` linked automatically, plus servers paired via VPN IP with smart detection and one-click linking)
 - **Manual SSH connections** (private key or user/password stored in the OS's encrypted keyring via `secrets:own`)
@@ -46,8 +68,6 @@ The same commands are clickable. Copy, move and delete act on visible marks or, 
   - **Tabs mode (`< 520px` or manual):** `Local` | `Remote` | `Transfers` with a dynamic status badge; below `370px` the tabs turn into a compact dropdown menu.
 - **Full session persistence:** remembers each pane's host and folder (two panes on the same host keep their own), layout, divider and `Sync` state when you leave and return to the panel.
 - **Maximum overwrite safety:** automatic conflict detection for uploads, downloads and remote-to-remote transfers with the **destination server explicitly highlighted** (even when the paths are identical), **line-by-line visual diff**, and the options **Create a `.bak` backup before replacing**, **Rename and keep both** or **Skip conflicting files**.
-
-![SFTP Commander transfer queue](./assets/screenshot.png)
 - **Complete transfer queue:** pause, start/resume from the exact byte (`.orca-sftp.part`), stop/cancel, priority (high, normal, low), reordering (top, up, down), speed, ETA and an item in Orca's status bar.
 - **Recursive search in subfolders:** finds files in deep directories both locally and remotely (`find`) and opens them straight in the editor or preview.
 - **Live log viewer (`tail -f`):** follow remote or local logs as they stream, with a real-time filter, scroll pause and line wrapping.

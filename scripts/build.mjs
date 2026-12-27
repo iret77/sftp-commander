@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild'
-import { mkdir, copyFile } from 'node:fs/promises'
+import { cp, mkdir, copyFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -80,7 +80,6 @@ async function stageCleanPluginDir() {
   const stage = resolve(root, 'plugin')
   await mkdir(resolve(stage, 'dist'), { recursive: true })
   await mkdir(resolve(stage, 'panel'), { recursive: true })
-  await mkdir(resolve(stage, 'assets'), { recursive: true })
   await mkdir(resolve(stage, 'scripts'), { recursive: true })
   await mkdir(resolve(stage, 'editor'), { recursive: true })
   await mkdir(resolve(stage, 'skills/sftp-commander-link'), { recursive: true })
@@ -88,9 +87,7 @@ async function stageCleanPluginDir() {
     copyFile(resolve(root, 'orca-plugin.json'), resolve(stage, 'orca-plugin.json')),
     copyFile(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE')),
     copyFile(resolve(root, 'README.md'), resolve(stage, 'README.md')),
-    copyFile(resolve(root, 'assets/icon.png'), resolve(stage, 'assets/icon.png')),
-    copyFile(resolve(root, 'assets/cover.png'), resolve(stage, 'assets/cover.png')),
-    copyFile(resolve(root, 'assets/screenshot.png'), resolve(stage, 'assets/screenshot.png')),
+    cp(resolve(root, 'assets'), resolve(stage, 'assets'), { recursive: true }),
     copyFile(resolve(root, 'dist/worker.mjs'), resolve(stage, 'dist/worker.mjs')),
     copyFile(resolve(root, 'panel/index.html'), resolve(stage, 'panel/index.html')),
     copyFile(resolve(root, 'panel/app.js'), resolve(stage, 'panel/app.js')),
