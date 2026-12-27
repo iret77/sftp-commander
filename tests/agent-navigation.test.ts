@@ -3,6 +3,7 @@ import {
   acceptNavRevision,
   type AgentNavigationDeps,
   type AgentNavigationEvent,
+  createNavigationInbox,
   markEntries,
   runAgentNavigation
 } from '../src/panel/agent-navigation.ts'
@@ -200,4 +201,22 @@ test('named entries are marked only while the pane still shows their folder', ()
   assert.equal(marked.showHidden, true)
   assert.equal(markEntries(pane, { ...local('/other'), select: ['a'] }), pane)
   assert.equal(markEntries(pane, { ...onX('/d'), select: ['a'] }), pane)
+})
+
+test('navigations that arrive while the panel starts are all applied, each to its own pane', async () => {
+  const h = harness()
+  const at = (path: string) => ({ host: 'local', endpoint: LOCAL, path })
+  const applied: Promise<void>[] = []
+  const inbox = createNavigationInbox((event) => applied.push(h.navigate(event)))
+  inbox.receive({ revision: 1, left: at('/a') })
+  inbox.receive({ revision: 2, right: at('/b') })
+  assert.equal(h.listings.length, 0, 'nothing moves before the panel has started')
+  inbox.start()
+  await Promise.all(applied)
+  assert.equal(h.panes.left.path, '/a')
+  assert.equal(h.panes.right.path, '/b')
+
+  inbox.receive({ revision: 3, left: at('/c') })
+  await Promise.all(applied)
+  assert.equal(h.panes.left.path, '/c')
 })

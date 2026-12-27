@@ -3,6 +3,7 @@ import type { TransferItem, TransferSnapshot } from '../src/shared/types.ts'
 import type { PanelUpload } from '../src/panel/panel-uploads.ts'
 import {
   destinationLine,
+  filterForNewError,
   filterPills,
   mergeTransferRows,
   nextMenuIndex,
@@ -219,4 +220,13 @@ test('selection bar: count, and a total size only when no folder is selected', (
     count: 2,
     bytes: null
   })
+})
+
+test('a transfer that has just failed is listed under the filter the list opens with', () => {
+  const list = rows([item({ status: 'error', name: 'failed.bin' }), item({ status: 'running' }), item({ status: 'completed' })])
+  for (const { filter } of filterPills(list)) {
+    const shown = visibleRows(list, filterForNewError(filter)).rows.map((r) => r.name)
+    assert.ok(shown.includes('failed.bin'), filter)
+  }
+  assert.equal(filterForNewError('all'), 'all', 'a filter that lists it already stays')
 })

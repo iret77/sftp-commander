@@ -1,7 +1,7 @@
 import type { MutableRef } from 'preact/hooks'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import '../protocol.ts'
-import type { HostProfile, HostSftpState, PaneEndpoint, PaneId } from '../shared/types.ts'
+import type { HostProfile, HostSftpState, PaneId } from '../shared/types.ts'
 import {
   followPaneFor,
   type FollowWorkspaceFlags,
@@ -25,13 +25,14 @@ export interface WorkspaceFollowDeps {
   connectHost: (hostId: string) => Promise<boolean>
   /** Per-pane navigation tokens shared with every other navigation in the panel. */
   navTokens: PaneNavTokens
-  claimPane: FollowJumpDeps['claimPane']
+  /** `asked`: the jump's place in the worker's order of moves (`session.paneMoved`). */
+  claimPane: (paneId: PaneId, asked?: number) => void
   notify: (text: string, isError?: boolean) => void
   hostsRef: MutableRef<HostProfile[]>
   hostStatesRef: MutableRef<Record<string, HostSftpState>>
   localHomeRef: MutableRef<string>
   /** Persists the pane's new endpoint (`session.savePane`, with the panel's navigation revision). */
-  saveEndpoint: (paneId: PaneId, endpoint: PaneEndpoint) => void
+  saveEndpoint: FollowJumpDeps['saveEndpoint']
 }
 
 /**
@@ -72,7 +73,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
     const d = depsRef.current
     return {
       navTokens: d.navTokens,
-      claimPane: d.claimPane,
+      claimPane: (paneId) => d.claimPane(paneId),
       getPane: d.getPane,
       patchPane: d.patchPane,
       loadPaneDirectory: d.loadPaneDirectory,
@@ -87,7 +88,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
   }, [])
 
   const jumpTo = useCallback(
-    async (next: WorkspaceFollowTarget) => {
+    async (next: WorkspaceFollowTarget, asked?: number) => {
       const seq = ++jumpSeq.current
       const deps = moveDeps()
       const paneId = followPaneFor(next)
@@ -97,6 +98,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
       if (paneId && deps.navTokens[paneId] !== token) return
       await runFollowJump(next, seq, {
         ...deps,
+        claimPane: (id) => depsRef.current.claimPane(id, asked),
         follow: () => followRef.current ?? { left: false, right: false },
         isLatestJump: (s) => s === jumpSeq.current
       })
@@ -114,7 +116,7 @@ export function useWorkspaceFollow(deps: WorkspaceFollowDeps) {
     void loadFlags()
     const sub = orca.plugin.on('workspace.follow', (event) => {
       setTarget(event.target)
-      if (event.jump && event.target) void jumpTo(event.target)
+      if (event.jump && event.target) void jumpTo(event.target, event.asked)
     })
     void orca.plugin
       .request('workspace.follow.current')

@@ -24,6 +24,9 @@ export interface PanelUpload {
   updatedAt: number
 }
 
+/** A folder files were uploaded to. */
+export type UploadFolder = Pick<PanelUpload, 'hostId' | 'targetDir'>
+
 /** A dropped file: only its size and byte ranges are read. */
 export interface UploadSource {
   size: number
@@ -103,15 +106,17 @@ class CancelledError extends Error {
 /**
  * Runs panel uploads one file at a time, in the order they were added. `onChange` gets the current
  * list (throttled while bytes flow, at once on every status change); `onSettled` is called once per
- * upload when it completes, fails or is cancelled.
+ * upload when it completes, fails or is cancelled; with the last one, `written` names every folder
+ * that got a file since the queue was last empty.
  */
 export class PanelUploadQueue {
   private readonly entries = new Map<string, Entry>()
   private readonly api: ChunkUploadApi
   private readonly onChange: (uploads: PanelUpload[]) => void
-  private readonly onSettled: (upload: PanelUpload, remaining: number) => void
+  private readonly onSettled: (upload: PanelUpload, remaining: number, written: UploadFolder[]) => void
   private readonly checkRetry: RetryConflictCheck
   private readonly now: () => number
+  private readonly written = new Map<string, UploadFolder>()
   private running: Entry | null = null
   private emitTimer: ReturnType<typeof setTimeout> | null = null
   private lastEmitAt = 0
@@ -120,7 +125,7 @@ export class PanelUploadQueue {
   constructor(options: {
     api: ChunkUploadApi
     onChange: (uploads: PanelUpload[]) => void
-    onSettled?: (upload: PanelUpload, remaining: number) => void
+    onSettled?: (upload: PanelUpload, remaining: number, written: UploadFolder[]) => void
     /** Retry goes through it: a file may have appeared at the target since the upload was first checked. */
     checkRetry: RetryConflictCheck
     now?: () => number
@@ -312,6 +317,8 @@ export class PanelUploadQueue {
     upload.etaSeconds = status === 'completed' ? 0 : null
     if (status === 'completed') {
       upload.bytesTransferred = upload.totalBytes
+      const { hostId, targetDir } = upload
+      this.written.set(JSON.stringify([hostId, targetDir]), { hostId, targetDir })
       entry.source = null
     }
     upload.updatedAt = this.now()
@@ -319,7 +326,9 @@ export class PanelUploadQueue {
     const remaining = [...this.entries.values()].filter(
       (e) => e.upload.status === 'queued' || e.upload.status === 'running'
     ).length
-    this.onSettled({ ...upload }, remaining)
+    const written = remaining === 0 ? [...this.written.values()] : []
+    if (remaining === 0) this.written.clear()
+    this.onSettled({ ...upload }, remaining, written)
   }
 
   private recordProgress(entry: Entry, bytes: number): void {
