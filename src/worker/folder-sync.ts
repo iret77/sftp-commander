@@ -24,7 +24,9 @@ import {
   type EntryStamp,
   isSameEntry,
   isStrictlyInside,
+  nearestExisting,
   pathsOverlap,
+  sameSecond,
   sharesFolder
 } from './endpoint-fs.ts'
 import { listLocalDir, VanishedEntryError } from './local-fs.ts'
@@ -330,6 +332,26 @@ function subtreeFiles(node: TreeNode, relPath: string, out: Array<{ rel: string;
   for (const c of kids.sort(byName)) subtreeFiles(c, `${relPath}/${c.name}`, out)
 }
 
+/** The names of a folder's entries, whether they take part in the comparison or not. */
+function entryNames(node: TreeNode): string {
+  return JSON.stringify([...(node.children?.keys() ?? []), ...(node.excluded ?? [])].sort())
+}
+
+/**
+ * Paths of the folders below `node` whose entries last changed in the same second as `mtimeMs`; with
+ * `names`, only those with these entries.
+ */
+function foldersChangedAt(node: TreeNode, path: string, join: DirLister['join'], mtimeMs: number, names?: string): string[] {
+  const found: string[] = []
+  for (const child of node.children?.values() ?? []) {
+    if (!child.isDirectory) continue
+    const childPath = join(path, child.name)
+    if (sameSecond(child.mtimeMs, mtimeMs) && (names === undefined || entryNames(child) === names)) found.push(childPath)
+    found.push(...foldersChangedAt(child, childPath, join, mtimeMs, names))
+  }
+  return found
+}
+
 function byName(a: TreeNode, b: TreeNode): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 }
@@ -408,7 +430,7 @@ export function buildSyncPlan(
             isDirectory: false,
             name,
             size: s.size,
-            pinned: { ...pinned, replaces: stampOf(d) }
+            pinned: { ...pinned, replaces: stampOf(d), source: stampOf(s) }
           })
           transferFiles++
           transferBytes += s.size
@@ -435,11 +457,12 @@ export function buildSyncPlan(
           }
         }
         if (!s.isDirectory) {
-          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size, pinned })
+          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size, pinned: { ...pinned, source: stampOf(s) } })
         } else if (files.length) {
           // One queue entry for the folder, limited to exactly the entries listed above: excluded
           // entries and whatever appears in the folder after the comparison are never copied.
           const inside = (r: string): string => r.slice(rel.length + 1)
+          const inner = files.filter((f) => !f.node.isDirectory)
           transfers.push({
             sourcePath: srcPath,
             targetDir: dstDir,
@@ -447,7 +470,8 @@ export function buildSyncPlan(
             name,
             pinned,
             entries: {
-              files: files.filter((f) => !f.node.isDirectory).map((f) => inside(f.rel)),
+              files: inner.map((f) => inside(f.rel)),
+              stamps: inner.map((f) => stampOf(f.node)),
               dirs: files.filter((f) => f.node.isDirectory && f.rel !== rel).map((f) => inside(f.rel))
             }
           })
@@ -649,6 +673,8 @@ interface StoredPreview {
   source: SyncEndpoint
   target: SyncEndpoint
   plan: SyncPlan
+  /** Folders inside one side that looked like the other side's folder, see sharesFolder. */
+  lookalikes: { source: string[]; target: string[] }
   createdAt: number
 }
 
@@ -790,10 +816,17 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
           { root: dst?.root ?? null, path: targetPath, join: dstLister.join },
           await keepsMtime(target)
         )
+        const base = (await nearestExisting(endpointFs(dstTransport), targetPath)).stamp
+        const srcRoot = dst && (await endpointFs(srcTransport).lstat(src.path))
+        const lookalikes = {
+          source: base ? foldersChangedAt(src.root, src.path, srcLister.join, base.mtimeMs) : [],
+          target:
+            dst && srcRoot ? foldersChangedAt(dst.root, dst.path, dstLister.join, srcRoot.mtimeMs, entryNames(src.root)) : []
+        }
         const resolvedSource: SyncEndpoint = { ...source, path: src.path }
         const resolvedTarget: SyncEndpoint = { ...target, path: targetPath }
         const previewId = `pv-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
-        previews.set(previewId, { source: resolvedSource, target: resolvedTarget, plan, createdAt: Date.now() })
+        previews.set(previewId, { source: resolvedSource, target: resolvedTarget, plan, lookalikes, createdAt: Date.now() })
         prunePreviews()
         const preview: SyncPreview = {
           previewId,
@@ -824,8 +857,8 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     previews.delete(previewId)
     const { source, target, plan } = stored
     const roots = {
-      source: { fs: endpointFs(await transportFor(source)), root: source.path },
-      target: { fs: endpointFs(await transportFor(target)), root: target.path }
+      source: { fs: endpointFs(await transportFor(source)), root: source.path, folders: stored.lookalikes.source },
+      target: { fs: endpointFs(await transportFor(target)), root: target.path, folders: stored.lookalikes.target }
     }
     // Two profiles of one server, or a server that is this computer: a copy or deletion could hit the source
     if (await sharesFolder(roots.source, roots.target)) throw new Error(t('sync.error.nested'))

@@ -8,7 +8,7 @@ import { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
-import { resolveControlSocket, startControlServer } from '../src/worker/control-socket.ts'
+import { publishSocket, resolveControlSocket, startControlServer } from '../src/worker/control-socket.ts'
 import { newWorker, type Worker } from './helpers/worker.ts'
 
 const CTL = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'sftp-commander-ctl.mjs')
@@ -213,6 +213,28 @@ test("only the plugin's own folder is made private; a folder the user chose keep
   }
 })
 
+test('where sockets take no hard link, a file that appeared under the socket name is not replaced', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftp-commander-nolink-'))
+  const server = createServer()
+  try {
+    const [own, path] = [join(dir, 'own'), join(dir, 'control.sock')]
+    await new Promise<void>((r) => server.listen(own, r))
+    const noLink = (appears: boolean) => async () => {
+      if (appears) await writeFile(path, 'mine')
+      throw Object.assign(new Error('not supported'), { code: 'EPERM' })
+    }
+    await assert.rejects(() => publishSocket(own, path, noLink(true)), /something else/)
+    assert.equal(await readFile(path, 'utf8'), 'mine')
+    await rm(path)
+    await publishSocket(own, path, noLink(false))
+    assert.ok((await lstat(path)).isSocket())
+    assert.deepEqual(await readdir(dir), ['control.sock'])
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('workers that replace the same stale socket at once leave one that works, whichever of them ends', async () => {
   for (let round = 0; round < 5; round++) {
     const path = useSocket()
@@ -228,12 +250,27 @@ test('workers that replace the same stale socket at once leave one that works, w
       [0, 1, 2].map((i) => startControlServer({ path, ownFolder: true }, { who: async () => i }))
     )
     const servers = starts.map((s) => (s.status === 'fulfilled' ? s.value : null))
+    assert.equal(servers.filter(Boolean).length, 1, 'the others are told that one serves already')
     const serving = (await rpc(path, 'who')).result as number
     for (const [i, server] of servers.entries()) if (i !== serving) await server?.close()
     assert.equal((await rpc(path, 'who')).result, serving, 'the others ending does not remove its socket')
     await servers[serving]!.close()
     assert.deepEqual(await readdir(dirname(path)), [], 'nothing stays behind')
   }
+})
+
+test('a start lock left by a crash does not keep the socket from starting', async () => {
+  const path = useSocket()
+  await mkdir(dirname(path), { mode: 0o700 })
+  const lock = join(dirname(path), '.lock')
+  const dead = createServer()
+  await new Promise<void>((r) => dead.listen(`${path}0`, () => r()))
+  await rename(`${path}0`, lock)
+  await new Promise<void>((r) => dead.close(() => r()))
+  const server = await startControlServer({ path, ownFolder: true }, { who: async () => 1 })
+  assert.equal((await rpc(path, 'who')).result, 1)
+  await server.close()
+  assert.deepEqual(await readdir(dirname(path)), [])
 })
 
 test('a connection is closed over an overlong request or too many waiting ones, and what waits then never runs', async () => {

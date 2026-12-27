@@ -71,7 +71,8 @@ function harness() {
     localHome: () => '/Users/me',
     hostName: (hostId) => hostId,
     notify: () => undefined,
-    showPane: () => undefined
+    showPane: () => undefined,
+    savePane: (paneId, endpoint, path) => saves.push({ paneId, host: hostOf(endpoint!), path: path ?? '', revision: revision.applied })
   }
   const isConnected = (ep: PaneEndpoint) => ep.kind === 'local' || connected.has(ep.hostId)
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -103,6 +104,7 @@ function harness() {
     },
     navigate: (rev: number, paneId: PaneId, endpoint: PaneEndpoint, path: string) =>
       runAgentNavigation({ revision: rev, [paneId]: { host: hostOf(endpoint), endpoint, path } }, navDeps),
+    keep: (rev: number, paneId: PaneId) => runAgentNavigation({ revision: rev, keep: [paneId] }, navDeps),
     /** What a finished transfer does (`refreshPane` on both panes). */
     transferCompleted: () =>
       Promise.all([refreshPane(d, 'left', isConnected), refreshPane(d, 'right', isConnected)]),
@@ -356,4 +358,55 @@ test('a followed folder that answers in time is shown', async () => {
   await jump
   assert.equal(h.panes.right.path, '/srv/followed')
   assert.deepEqual(h.saves, [{ paneId: 'right', host: 'y', path: '/srv/followed', revision: 0 }])
+})
+
+test('a dropped workspace jump does not take the pane back over a newer navigation that failed', async () => {
+  const h = harness()
+  await h.connect('y')
+  const connecting = h.navigate(1, 'right', Y, '/first')
+  await h.settle()
+  await h.connect('y')
+  h.lists.find((l) => l.path === '/first')!.answer(['f'])
+  await connecting
+  h.panes.right = { ...h.panes.right, endpoint: X, listedEndpoint: X, path: '/srv/old', error: null }
+
+  const jump = h.followJump(Y, '/slow')
+  await h.settle()
+  const agent = h.navigate(2, 'right', Y, '/gone')
+  await h.settle()
+  h.lists.find((l) => l.path === '/gone')!.fail('No such file')
+  await agent
+  assert.ok(h.panes.right.error)
+  h.lists.find((l) => l.path === '/slow')!.answer(['s'])
+  await jump
+  assert.deepEqual(h.panes.right.endpoint, Y, 'the pane stays where the newest navigation went')
+  assert.ok(h.panes.right.error, 'and keeps saying why it shows nothing')
+})
+
+test('a workspace jump overtaken by one to a missing folder does not take the pane back', async () => {
+  const h = harness()
+  await h.connect('y')
+  const connecting = h.navigate(1, 'right', Y, '/first')
+  await h.settle()
+  await h.connect('y')
+  h.lists.find((l) => l.path === '/first')!.answer(['f'])
+  await connecting
+  h.panes.right = { ...h.panes.right, endpoint: X, listedEndpoint: X, path: '/srv/old', error: null }
+
+  const older = h.followJump(Y, '/slow')
+  await h.settle()
+  const newer = h.followJump(Y, '/gone')
+  await h.settle()
+  h.lists.find((l) => l.path === '/gone')!.fail('No such file')
+  await newer
+  h.lists.find((l) => l.path === '/slow')!.answer(['s'])
+  await older
+  assert.deepEqual(h.panes.right.endpoint, Y, 'the pane stays where the newest jump went')
+})
+
+test('a pane that moved on while the worker stored a navigation stays, and is saved under its revision', async () => {
+  const h = harness()
+  await h.keep(4, 'right')
+  assert.equal(h.lists.length, 0)
+  assert.deepEqual(h.saves, [{ paneId: 'right', host: 'x', path: '/srv/old', revision: 4 }])
 })

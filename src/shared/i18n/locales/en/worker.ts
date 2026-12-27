@@ -83,6 +83,7 @@ export default {
   'worker.error.invalidFileName': 'Invalid file name.',
   'worker.error.invalidNewName': 'Invalid new name.',
   'worker.error.alreadyExists': '"{name}" already exists. Choose another name.',
+  'worker.error.originalKeptAs': '“{name}” could not be replaced. The previous file is now at {kept}.',
   'worker.error.renameLeftStaged':
     '"{name}": the temporary name "{path}" was left in place because it may hold your file. Nothing was deleted.',
   'worker.error.noFreeStagingName': 'No free temporary name was found next to "{name}".',
@@ -123,6 +124,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'The host key of {host} has changed and no longer matches your known_hosts file. Someone may be intercepting the connection (man-in-the-middle attack), so the connection was refused. Check the new key with the server\'s administrator, then update known_hosts.',
   'worker.ssh.hostKeyRevoked': 'The host key of {host} is marked as revoked in your known_hosts file. The connection was refused.',
+  'worker.ssh.hostKeyRevokedByFile': 'The host key of {host} is revoked in {file}. The connection was refused.',
+  'worker.ssh.revocationUnchecked': 'The revocation list {file} could not be checked, so the host key of {host} was not accepted.',
   'worker.ssh.hostKeyIpMismatch':
     'The host key of {host} matches your known_hosts file, but the key recorded there for its IP address {ip} is different (CheckHostIP yes). Someone may be intercepting the connection (DNS spoofing), so the connection was refused. Check the key with the server\'s administrator, then correct the entry for {ip} in known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'The host key of {host} could not be verified, so the connection was refused: {detail}',

@@ -210,3 +210,33 @@ test('a missing key file is not reported as a missing folder', async () => {
     await worker.deactivate()
   }
 })
+
+test('a click while a navigation is being stored wins: the pane stays and its saves count', async () => {
+  await setOrcaHosts([])
+  const worker = await mount()
+  try {
+    let stored!: () => void
+    let storing!: () => void
+    const reached = new Promise<void>((r) => (storing = r))
+    const gate = new Promise<void>((r) => (stored = r))
+    worker.host.respond('storage.set', () => {
+      storing()
+      return gate.then(() => ({ ok: true }) as never)
+    })
+    const navigation = worker.request('panes.navigate', { left: { host: 'local', path: b } })
+    navigation.catch(() => undefined)
+    await reached
+    const click = worker.request('session.paneMoved', { paneId: 'left' })
+    await new Promise((r) => setTimeout(r, 20))
+    stored()
+    await click
+    await assert.rejects(navigation, /moved again/)
+    const event = worker.posts.filter((p) => p.event === 'panes.navigate').at(-1)!.payload as { revision: number; left?: unknown; keep?: string[] }
+    assert.equal(event.left, undefined)
+    assert.deepEqual(event.keep, ['left'])
+    const saved = await worker.request('session.savePane', { paneId: 'left', endpoint: { kind: 'local' }, path: a, baseRevision: event.revision })
+    assert.equal(saved.accepted, true)
+  } finally {
+    await worker.deactivate()
+  }
+})

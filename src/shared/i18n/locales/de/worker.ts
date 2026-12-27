@@ -78,6 +78,7 @@ export default {
   'worker.error.invalidFileName': 'Ungültiger Dateiname.',
   'worker.error.invalidNewName': 'Ungültiger neuer Name.',
   'worker.error.alreadyExists': '„{name}“ existiert bereits. Wähle einen anderen Namen.',
+  'worker.error.originalKeptAs': '„{name}“ konnte nicht ersetzt werden. Die bisherige Datei liegt jetzt unter {kept}.',
   'worker.error.renameLeftStaged':
     '„{name}“: Der temporäre Name „{path}“ wurde stehen gelassen, weil er deine Datei enthalten kann. Nichts wurde gelöscht.',
   'worker.error.noFreeStagingName': 'Neben „{name}“ wurde kein freier temporärer Name gefunden.',
@@ -119,6 +120,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'Der Host-Schlüssel von {host} hat sich geändert und passt nicht mehr zu deiner known_hosts-Datei. Jemand könnte die Verbindung abfangen (Man-in-the-Middle-Angriff), deshalb wurde die Verbindung abgelehnt. Prüfe den neuen Schlüssel mit dem Administrator des Servers und aktualisiere dann known_hosts.',
   'worker.ssh.hostKeyRevoked': 'Der Host-Schlüssel von {host} ist in deiner known_hosts-Datei als widerrufen markiert. Die Verbindung wurde abgelehnt.',
+  'worker.ssh.hostKeyRevokedByFile': 'Der Host-Schlüssel von {host} ist in {file} widerrufen. Die Verbindung wurde abgelehnt.',
+  'worker.ssh.revocationUnchecked': 'Die Sperrliste {file} konnte nicht geprüft werden, daher wurde der Host-Schlüssel von {host} nicht akzeptiert.',
   'worker.ssh.hostKeyIpMismatch':
     'Der Host-Schlüssel von {host} passt zu deiner known_hosts-Datei, aber für seine IP-Adresse {ip} ist dort ein anderer Schlüssel eingetragen (CheckHostIP yes). Jemand könnte die Verbindung umleiten (DNS-Spoofing), deshalb wurde die Verbindung abgelehnt. Prüfe den Schlüssel mit dem Administrator des Servers und korrigiere dann den Eintrag für {ip} in known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'Der Host-Schlüssel von {host} konnte nicht geprüft werden, deshalb wurde die Verbindung abgelehnt: {detail}',

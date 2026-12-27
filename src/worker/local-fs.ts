@@ -527,9 +527,11 @@ async function renameCheckThenAct(
   }
   // Windows never renames a folder over an existing one, not even an empty one, so no claim there
   const claimed = source.isDirectory() && !existing && process.platform !== 'win32'
+  let claim: BigIntStats | null = null
   if (claimed) {
     try {
       await mkdir(newPath)
+      claim = await lstatIfExists(newPath)
     } catch (err) {
       if (errorCode(err) === 'EEXIST') throw new AlreadyExistsError(newPath, basename(newPath))
       throw err
@@ -539,8 +541,9 @@ async function renameCheckThenAct(
     await hooks.beforePlainRename?.()
     await rename(oldPath, newPath)
   } catch (err) {
-    // Removes only the empty folder that claimed the name; one that got entries stays
-    if (claimed && (await rmdir(newPath).then(() => true, () => false))) throw err
+    // Removes only the empty folder that claimed the name; one that got entries or replaced it stays
+    const now = claim && (await lstatIfExists(newPath).catch(() => null))
+    if (claim && now && sameEntry(claim, now) && (await rmdir(newPath).then(() => true, () => false))) throw err
     if (TARGET_TAKEN.has(errorCode(err) ?? '') && (await lstatIfExists(newPath).catch(() => null))) {
       throw new AlreadyExistsError(newPath, basename(newPath))
     }

@@ -30,6 +30,8 @@ export type UploadFolder = Pick<PanelUpload, 'hostId' | 'targetDir'>
 /** A dropped file: only its size and byte ranges are read. */
 export interface UploadSource {
   size: number
+  /** Modification time in milliseconds, as the browser reports it. */
+  lastModified?: number
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> }
 }
 
@@ -39,6 +41,7 @@ export interface ChunkUploadApi {
     hostId?: string
     targetDir: string
     name: string
+    mtimeMs?: number
     backupBeforeOverwrite?: boolean
     allowOverwrite?: boolean
   }): Promise<{ uploadId: string; targetPath: string }>
@@ -270,6 +273,7 @@ export class PanelUploadQueue {
         hostId: target.hostId,
         targetDir: target.targetDir,
         name: upload.name,
+        mtimeMs: source.lastModified,
         backupBeforeOverwrite: target.backupBeforeOverwrite,
         allowOverwrite: entry.allowOverwrite
       })

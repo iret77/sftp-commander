@@ -79,7 +79,7 @@ import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
 import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
 import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
-import { stagingPath, TransferManager } from './transfer-manager.ts'
+import { requestRemoteTime, stagingPath, timeSetAnswer, TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
 const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
@@ -142,6 +142,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       handle: Buffer
       tempPath: string
       targetPath: string
+      mtimeMs: number | null
       backupBeforeOverwrite: boolean
       allowOverwrite: boolean
     }
@@ -925,8 +926,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       post('connection.updated', connectionStatus)
     }
     updateStatusBar(transferManager.getSnapshot())
-    const event = { revision, left, right }
-    post('panes.navigate', show ? { ...event, show } : event)
+    // Moved again while the session was stored: the panel keeps that pane and saves it under this revision
+    const keep = moved.filter((pane) => appliedNavigation[pane] !== asked)
+    const event = {
+      revision,
+      left: keep.includes('left') ? undefined : left,
+      right: keep.includes('right') ? undefined : right
+    }
+    post('panes.navigate', { ...event, ...(show && !keep.length ? { show } : {}), ...(keep.length ? { keep } : {}) })
+    if (keep.length === moved.length) {
+      throw new PaneNavigationError('superseded', 'the pane was moved again meanwhile')
+    }
     return { ok: true, ...event }
   }
 
@@ -1268,7 +1278,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return transport.searchRecursive(rootPath, query, maxResults, context?.signal)
   })
 
-  handle('fs.uploadChunkInit', async ({ hostId, targetDir, name, backupBeforeOverwrite, allowOverwrite }) => {
+  handle('fs.uploadChunkInit', async ({ hostId, targetDir, name, mtimeMs, backupBeforeOverwrite, allowOverwrite }) => {
     const cleanName = name.trim()
     if (!cleanName || cleanName.includes('/') || cleanName === '.' || cleanName === '..') {
       throw new Error(t('worker.error.invalidUploadName'))
@@ -1283,6 +1293,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       handle: handleBuf,
       tempPath,
       targetPath,
+      mtimeMs: typeof mtimeMs === 'number' && mtimeMs >= 0 ? mtimeMs : null,
       backupBeforeOverwrite: Boolean(backupBeforeOverwrite),
       allowOverwrite: Boolean(allowOverwrite)
     })
@@ -1301,8 +1312,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const up = activeChunkUploads.get(uploadId)
     if (!up) throw new Error(t('worker.error.uploadSessionNotFound'))
     activeChunkUploads.delete(uploadId)
+    // Best effort, like a transfer's: sent along with the close
+    const timeSet =
+      cancel || up.mtimeMs === null
+        ? null
+        : requestRemoteTime(up.transport, up.handle, up.mtimeMs)
     try {
       await up.transport.closeHandle(up.handle)
+      if (timeSet) await timeSetAnswer(up.transport, timeSet)
     } catch (err) {
       // The server may report a failed write only now: never publish that file
       if (!cancel) {
@@ -1314,20 +1331,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       await up.transport.unlink(up.tempPath).catch(() => undefined)
       return { targetPath: up.targetPath, ok: true as const }
     }
-    if (up.backupBeforeOverwrite) {
+    try {
       // A failed backup aborts here, so the target is never replaced without its backup
-      await backupRemoteBeforeOverwrite(up.transport, up.targetPath)
-      await up.transport.renameOverwrite(up.tempPath, up.targetPath)
-    } else if (up.allowOverwrite) {
-      await up.transport.renameOverwrite(up.tempPath, up.targetPath)
-    } else {
-      // No overwrite was approved: a file that appeared at the target since the conflict check stays
-      try {
+      if (up.backupBeforeOverwrite) await backupRemoteBeforeOverwrite(up.transport, up.targetPath)
+      if (up.allowOverwrite && !up.backupBeforeOverwrite) {
+        await up.transport.renameOverwrite(up.tempPath, up.targetPath)
+      } else {
+        // Nothing (more) may be replaced: a file that appeared at the target meanwhile stays
         await up.transport.renameNoOverwrite(up.tempPath, up.targetPath)
-      } catch (err) {
-        if (isAlreadyExists(err)) await up.transport.unlink(up.tempPath).catch(() => undefined)
-        throw err
       }
+    } catch (err) {
+      // A retry uploads into a new part file
+      await up.transport.unlink(up.tempPath).catch(() => undefined)
+      throw err
     }
     return { targetPath: up.targetPath, ok: true as const }
   })

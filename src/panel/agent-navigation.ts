@@ -11,6 +11,8 @@ export interface AgentNavigationEvent {
   right?: ResolvedPaneTarget
   /** The pane to bring up when the layout shows only one. */
   show?: PaneId
+  /** Panes that moved again while the worker stored this navigation: they stay where they are. */
+  keep?: PaneId[]
 }
 
 /**
@@ -68,6 +70,7 @@ export interface AgentNavigationDeps {
   hostName: (hostId: string) => string
   notify: (text: string, isError?: boolean) => void
   showPane: (paneId: PaneId) => void
+  savePane: (paneId: PaneId, endpoint: PaneEndpoint | null, path?: string) => void
 }
 
 /**
@@ -79,6 +82,11 @@ export interface AgentNavigationDeps {
 export async function runAgentNavigation(event: AgentNavigationEvent, d: AgentNavigationDeps): Promise<void> {
   if (!acceptNavRevision(d.revision, event.revision)) return
   if (event.show) d.showPane(event.show)
+  // The worker dropped what the panel saved for these under the older revision
+  for (const paneId of event.keep ?? []) {
+    const pane = d.getPane(paneId)
+    d.savePane(paneId, pane.endpoint, pane.listedEndpoint ? pane.path : undefined)
+  }
   await Promise.all(
     PANE_IDS.map((paneId) => {
       const target = event[paneId]

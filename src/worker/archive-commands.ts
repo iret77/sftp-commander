@@ -307,17 +307,27 @@ function resolveExtractTarget(
 /**
  * Python fallback for "keep existing" when unzip is missing: extracts every member except those
  * whose target already exists as a file. The target path is computed like zipfile itself does it
- * (empty, "." and ".." components dropped), so the check matches the file zipfile would write.
+ * (empty, "." and ".." components dropped); a file is only ever created, never opened for replacing.
  */
 const PY_ZIP_EXTRACT_KEEP = [
-  'import os, sys, zipfile',
+  'import os, shutil, sys, zipfile',
   'z = zipfile.ZipFile(sys.argv[1])',
   'for m in z.infolist():',
   "    a = os.sep.join(x for x in m.filename.split('/') if x not in ('', '.', '..'))",
   '    p = os.path.join(sys.argv[2], a)',
-  '    if a and os.path.lexists(p) and not os.path.isdir(p):',
+  '    if not a or (os.path.lexists(p) and not os.path.isdir(p)):',
   '        continue',
-  '    z.extract(m, sys.argv[2])'
+  '    if m.is_dir():',
+  '        os.makedirs(p, exist_ok=True)',
+  '        continue',
+  '    os.makedirs(os.path.dirname(p), exist_ok=True)',
+  '    with z.open(m) as src:',
+  '        try:',
+  "            dst = open(p, 'xb')",
+  '        except FileExistsError:',
+  '            continue',
+  '        with dst:',
+  '            shutil.copyfileobj(src, dst)'
 ].join('\n')
 
 const PY_ZIP_LIST = ['import sys, zipfile', 'for n in zipfile.ZipFile(sys.argv[1]).namelist():', '    print(n)'].join(

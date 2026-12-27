@@ -85,8 +85,22 @@ const jobs = new Map<string, Job>()
 /** Handoff data being prepared, until it is delivered, cancelled or no longer asked for. */
 const infoJobs = new Map<string, { info: Promise<HandoffInfo>; waiting: number; lastPoll: number }>()
 const copyDirs = new Map<string, ReturnType<typeof setTimeout>>()
-/** Excerpts on agents' servers, by host and folder; `remove` is best effort. */
-const excerptDirs = new Map<string, { timer: ReturnType<typeof setTimeout>; remove: () => Promise<void> }>()
+/** An excerpt whose server cannot be reached when it is due is tried again this often. */
+const EXCERPT_RETRY_MS = 10 * 60 * 1000
+/** The excerpts not removed yet, so a later run of the plugin removes them too. */
+const EXCERPTS_KEY = 'sftp.handoffExcerpts.v1'
+interface ExcerptDir {
+  hostId: string
+  dir: string
+  dueAt: number
+  /** The connection it was written over, used as long as that is open. */
+  remote?: RemoteTransport
+  timer?: ReturnType<typeof setTimeout>
+}
+/** Excerpts on agents' servers, by host and folder. */
+const excerptDirs = new Map<string, ExcerptDir>()
+let excerptsRestored: Promise<void> = Promise.resolve()
+let activeDeps: TerminalAgentDeps | null = null
 let leaseTimer: ReturnType<typeof setInterval> | null = null
 
 function coded(message: string, code: string): Error {
@@ -489,6 +503,47 @@ async function removeExcerptDir(remote: RemoteTransport, dir: string): Promise<v
   await remote.rmdir(dir).catch(() => undefined)
 }
 
+async function storeExcerptDirs(deps: TerminalAgentDeps): Promise<void> {
+  const list = [...excerptDirs.values()].map(({ hostId, dir, dueAt }) => ({ hostId, dir, dueAt }))
+  await deps.orca.storage.set(EXCERPTS_KEY, list).catch(() => undefined)
+}
+
+/** Remembers an excerpt until it is removed: when it is due, else as soon as its server is connected again. */
+function trackExcerptDir(deps: TerminalAgentDeps, excerpt: ExcerptDir): void {
+  excerptDirs.set(`${excerpt.hostId}\n${excerpt.dir}`, excerpt)
+  scheduleExcerptRemoval(deps, excerpt, Math.max(0, excerpt.dueAt - Date.now()))
+}
+
+function scheduleExcerptRemoval(deps: TerminalAgentDeps, excerpt: ExcerptDir, delay: number): void {
+  clearTimeout(excerpt.timer)
+  excerpt.timer = setTimeout(() => void removeExcerpt(deps, excerpt), delay)
+  excerpt.timer.unref?.()
+}
+
+async function removeExcerpt(deps: TerminalAgentDeps, excerpt: ExcerptDir): Promise<void> {
+  clearTimeout(excerpt.timer)
+  const live = excerpt.remote?.isAlive ? excerpt.remote : deps.liveTransport(excerpt.hostId)
+  if (live) {
+    await removeExcerptDir(live, excerpt.dir)
+    if ((await live.lstat(excerpt.dir).catch(() => undefined)) === null) {
+      excerptDirs.delete(`${excerpt.hostId}\n${excerpt.dir}`)
+      await storeExcerptDirs(deps)
+      return
+    }
+  }
+  scheduleExcerptRemoval(deps, excerpt, EXCERPT_RETRY_MS)
+}
+
+/** Takes over the excerpts an earlier run of the plugin could not remove. */
+async function restoreExcerptDirs(deps: TerminalAgentDeps): Promise<void> {
+  const stored: unknown = await deps.orca.storage.get(EXCERPTS_KEY).catch(() => null)
+  for (const entry of Array.isArray(stored) ? (stored as Array<Partial<ExcerptDir> | null>) : []) {
+    if (typeof entry?.hostId !== 'string' || typeof entry.dir !== 'string' || typeof entry.dueAt !== 'number') continue
+    if (!entry.dir.startsWith('/') || !EXCERPT_DIR_RE.test(posixBasename(entry.dir))) continue
+    trackExcerptDir(deps, { hostId: entry.hostId, dir: entry.dir, dueAt: entry.dueAt })
+  }
+}
+
 /** Removes excerpts older than 24 h, also those an earlier run could not remove (no connection, a crash). */
 async function sweepOldExcerpts(remote: RemoteTransport, base: string): Promise<void> {
   const { entries } = await remote.listDir(base).catch(() => ({ entries: [] }))
@@ -502,8 +557,7 @@ async function sweepOldExcerpts(remote: RemoteTransport, base: string): Promise<
  * Writes the excerpt to a new private file on the agent's server and returns its path: `orca` takes a
  * prompt only as an argument, which other users of this computer can read, so no file content goes
  * there. The folder has an unpredictable name and is closed to other users before the file exists.
- * It is removed after 24 h or when the plugin stops, over the connection open then, else by the next
- * handoff to that server.
+ * It is removed after 24 h or when the plugin stops; without a connection then, once there is one again.
  */
 async function writeExcerpt(deps: TerminalAgentDeps, hostId: string, workspace: OrcaWorkspaceRow, excerpt: string): Promise<{
   path: string
@@ -535,16 +589,11 @@ async function writeExcerpt(deps: TerminalAgentDeps, hostId: string, workspace: 
   } catch (err) {
     throw refuse(err)
   }
-  const key = `${hostId}\n${dir}`
-  const remove = async (): Promise<void> => {
-    clearTimeout(excerptDirs.get(key)?.timer)
-    excerptDirs.delete(key)
-    const live = remote.isAlive ? remote : deps.liveTransport(hostId)
-    if (live) await removeExcerptDir(live, dir)
-  }
-  const timer = setTimeout(() => void remove(), HANDOFF_COPY_MAX_AGE_MS)
-  timer.unref?.()
-  excerptDirs.set(key, { timer, remove })
+  const tracked: ExcerptDir = { hostId, dir, dueAt: Date.now() + HANDOFF_COPY_MAX_AGE_MS, remote }
+  const remove = (): Promise<void> => removeExcerpt(deps, tracked)
+  await excerptsRestored
+  trackExcerptDir(deps, tracked)
+  await storeExcerptDirs(deps)
   try {
     const path = posixJoin(dir, EXCERPT_FILE)
     await remote.chmod(dir, '700')
@@ -571,6 +620,8 @@ async function writeExcerpt(deps: TerminalAgentDeps, hostId: string, workspace: 
 export function registerTerminalAgent(deps: TerminalAgentDeps): void {
   const { orca, handle } = deps
   void sweepOldCopies()
+  activeDeps = deps
+  excerptsRestored = restoreExcerptDirs(deps)
 
   if (!leaseTimer) {
     leaseTimer = setInterval(() => {
@@ -821,7 +872,9 @@ async function runHandoff(
     const list = await readWorkspaceList(orca)
     const rows = list?.workspaces ?? null
     const { row: target, environmentId } = await locateWorkspace(deps, rows, { id: input.workspaceId })
-    const agentHost = environmentId ? `orca-env:${environmentId}` : undefined
+    // Orca itself may list the workspace of a paired server as well
+    const serverId = environmentId ?? (target?.hostId?.startsWith('runtime:') ? target.hostId.slice(8) : null)
+    const agentHost = serverId ? `orca-env:${serverId}` : undefined
     const fileIsThere =
       input.side === 'remote' && isSameHost(await deps.getHosts(false).catch(() => []), agentHost, input.hostId)
     if (mode === 'path') {
@@ -897,9 +950,13 @@ export async function deactivateTerminalAgent(): Promise<void> {
   jobs.clear()
   infoJobs.clear()
   // A server that no longer answers must not hold up the shutdown.
-  const removed = Promise.all([...excerptDirs.values()].map((e) => e.remove().catch(() => undefined)))
+  const deps = activeDeps
+  const pending = [...excerptDirs.values()]
+  const removed = deps && Promise.all(pending.map((e) => removeExcerpt(deps, e).catch(() => undefined)))
   await Promise.all([
     ...[...copyDirs.keys()].map((dir) => removeCopyDir(dir)),
     Promise.race([removed, new Promise((resolve) => setTimeout(resolve, 3000).unref?.())])
   ])
+  for (const excerpt of pending) clearTimeout(excerpt.timer)
+  excerptDirs.clear()
 }

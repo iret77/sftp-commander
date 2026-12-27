@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, rename, unlink } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname, isAbsolute, join } from 'node:path'
 
@@ -22,6 +22,9 @@ const MAX_LINE_BYTES = 64 * 1024
 const MAX_WAITING_REQUESTS = 32
 const IDLE_TIMEOUT_MS = 120_000
 const PROBE_TIMEOUT_MS = 1000
+const LOCK_FILE_NAME = '.lock'
+const LOCK_RETRY_MS = 50
+const LOCK_TIMEOUT_MS = 5000
 
 /** `ownFolder`: the socket's folder is the plugin's own; false for one the user chose. */
 export type ControlSocketLocation =
@@ -140,6 +143,81 @@ async function checkSocketPath(path: string): Promise<void> {
   }
 }
 
+function listenAt(server: Server, path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(path, () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+}
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Runs `task` while no other worker starts a socket in `dir`. The lock is itself a socket, which only one
+ * process can bind; one left by a crash is recognised because nobody listens on it any more.
+ */
+async function withStartLock<T>(dir: string, task: () => Promise<T>): Promise<T> {
+  const lockPath = join(dir, LOCK_FILE_NAME)
+  const lock = createServer((socket) => socket.destroy())
+  const giveUpAt = Date.now() + LOCK_TIMEOUT_MS
+  /** The abandoned lock seen by the previous attempt: between bind and listen a new one looks the same. */
+  let abandoned: string | null = null
+  for (;;) {
+    try {
+      await listenAt(lock, lockPath)
+      break
+    } catch (err) {
+      if (errnoCode(err) !== 'EADDRINUSE') throw err
+    }
+    const st = await lstat(lockPath).catch(() => null)
+    if (st && !st.isSocket()) throw new ControlSocketError('unsafe', `${lockPath} exists and is not a socket`)
+    const id = st && !(await probeLive(lockPath)) ? `${st.dev}:${st.ino}` : null
+    if (id && id === abandoned) {
+      await unlink(lockPath).catch(() => undefined)
+      abandoned = null
+      continue
+    }
+    abandoned = id
+    if (Date.now() > giveUpAt) throw new ControlSocketError('busy', `another worker is starting in ${dir}`)
+    await pause(LOCK_RETRY_MS)
+  }
+  try {
+    return await task()
+  } finally {
+    // Also removes the lock's file
+    await new Promise<void>((resolve) => lock.close(() => resolve()))
+  }
+}
+
+/** Gives the socket at `ownPath` the name `path`, which `checkSocketPath` found free or stale. */
+export async function publishSocket(ownPath: string, path: string, linkFile: typeof link = link): Promise<void> {
+  const stale = await lstat(path).catch(() => null)
+  if (stale?.isSocket()) await unlink(path)
+  try {
+    // Unlike a rename, a link never replaces what took the name meanwhile
+    await linkFile(ownPath, path)
+  } catch (err) {
+    const taken = new ControlSocketError('unsafe', `${path} was created by something else meanwhile`)
+    if (errnoCode(err) === 'EEXIST') throw taken
+    // No hard links to sockets here: claim the name with an empty file, which fails when it is taken
+    const claim = await open(path, 'wx').catch((cause: unknown) => {
+      throw errnoCode(cause) === 'EEXIST' ? taken : cause
+    })
+    await claim.close()
+    try {
+      await rename(ownPath, path)
+    } catch (cause) {
+      await unlink(path).catch(() => undefined)
+      throw cause
+    }
+    return
+  }
+  await unlink(ownPath).catch(() => undefined)
+}
+
 export type ControlHandler = (params: unknown) => Promise<unknown>
 
 export interface ControlServer {
@@ -242,6 +320,10 @@ export async function startControlServer(
 ): Promise<ControlServer> {
   const { path } = location
   await ensurePrivateDir(dirname(path), location.ownFolder)
+  return withStartLock(dirname(path), () => openControlServer(path, handlers))
+}
+
+async function openControlServer(path: string, handlers: Record<string, ControlHandler>): Promise<ControlServer> {
   await checkSocketPath(path)
   const connections = new Set<Socket>()
   const server: Server = createServer((socket) => {
@@ -249,24 +331,17 @@ export async function startControlServer(
     socket.on('close', () => connections.delete(socket))
     serveConnection(socket, handlers)
   })
-  // Listen under a name of its own and move the socket to `path` in one step. Workers that replace the
-  // same stale socket at once then leave the last one's socket there, working, and closing a server
-  // (which unlinks the name it listened on) never removes the socket of another one.
+  // Listen under a name of its own: closing a server unlinks the name it listened on, which so is never
+  // the socket of another worker.
   const ownPath = join(dirname(path), `.${randomBytes(3).toString('hex')}`)
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(ownPath, () => {
-      server.off('error', reject)
-      resolve()
-    })
-  })
+  await listenAt(server, ownPath)
   server.on('error', () => undefined)
   let identity: { dev: number; ino: number }
   try {
     // The folder already keeps others out; the socket itself is user-only as well.
     await chmod(ownPath, 0o600)
     const st = await lstat(ownPath)
-    await rename(ownPath, path)
+    await publishSocket(ownPath, path)
     identity = { dev: st.dev, ino: st.ino }
   } catch (err) {
     server.close()

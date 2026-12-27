@@ -1,6 +1,7 @@
+import { execFile } from 'node:child_process'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { HostKeyPolicy } from './ssh-config.ts'
 
@@ -574,4 +575,53 @@ export async function prepareHostKeyCheck(
       }
     }
   }
+}
+
+const KRL_MAGIC = Buffer.from('SSHKRL\n\0')
+
+/** `ssh-keygen -Q` exits 0 only for a key that the binary revocation list does not revoke. */
+async function isRevokedByKrl(file: string, keyBlob: Buffer): Promise<boolean> {
+  const dir = await mkdtemp(join(tmpdir(), 'sftp-commander-key-'))
+  try {
+    const keyFile = join(dir, 'key.pub')
+    const type = keyBlob.toString('latin1', 4, 4 + keyBlob.readUInt32BE(0))
+    await writeFile(keyFile, `${type} ${keyBlob.toString('base64')}\n`)
+    return await new Promise((resolve, reject) => {
+      execFile('ssh-keygen', ['-Q', '-f', file, keyFile], { timeout: 10_000 }, (err) => {
+        if (!err) resolve(false)
+        else if (err.code === 1) resolve(true)
+        else reject(err)
+      })
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The first `RevokedHostKeys` file that forbids the key: a list of public keys, one per line, or a
+ * binary revocation list. Like OpenSSH, a file that cannot be read or checked forbids every key.
+ */
+export async function firstRevocation(
+  files: readonly string[],
+  keyBlob: Buffer
+): Promise<{ file: string; revoked: boolean } | null> {
+  for (const file of files) {
+    try {
+      const content = await readFile(file)
+      const revoked = content.subarray(0, KRL_MAGIC.length).equals(KRL_MAGIC)
+        ? await isRevokedByKrl(file, keyBlob)
+        : content
+            .toString('utf8')
+            .split(/\r?\n/)
+            .some((line) => {
+              const [type, key] = line.trim().split(/\s+/)
+              return Boolean(key) && !type.startsWith('#') && Buffer.from(key, 'base64').equals(keyBlob)
+            })
+      if (revoked) return { file, revoked: true }
+    } catch {
+      return { file, revoked: false }
+    }
+  }
+  return null
 }

@@ -67,12 +67,14 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
     remoteHome: () => '/home/u',
     localHome: () => '/Users/me'
   }
+  const saved: Array<[PaneId, string | undefined]> = []
   const navDeps: AgentNavigationDeps = {
     ...common,
     revision,
     hostName: (hostId) => `host ${hostId}`,
     notify: (text) => notices.push(text),
-    showPane: (paneId) => shown.push(paneId)
+    showPane: (paneId) => shown.push(paneId),
+    savePane: (paneId, _endpoint, path) => saved.push([paneId, path])
   }
   let jumpSeq = 0
   const followDeps: FollowJumpDeps = {
@@ -90,6 +92,7 @@ function harness(opts: { connected?: string[]; missing?: string[]; applied?: num
     listings,
     notices,
     shown,
+    saved,
     revision,
     navigate: (event: AgentNavigationEvent) => runAgentNavigation(event, navDeps),
     followRemote: (path: string) =>

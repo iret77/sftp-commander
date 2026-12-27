@@ -119,8 +119,13 @@ test('compare: new, changed, equal, only on target, excludes, mtime tolerance an
       `file ${join(src, 'size.txt')} -> ${join(dst, 'size.txt')}`
     ])
     const entriesOf = (name: string) => plan.transfers.find((i) => i.name === name)?.entries
-    assert.deepEqual(entriesOf('fresh'), { files: ['a.txt', 'deep/b.txt'], dirs: [] })
-    assert.deepEqual(entriesOf('mixed'), { files: ['keep.txt'], dirs: [] })
+    const copied = (name: string) => {
+      const { stamps, ...entries } = entriesOf(name)!
+      return { ...entries, sizes: stamps?.map((stamp) => stamp.size) }
+    }
+    // Each file with what the comparison saw of it
+    assert.deepEqual(copied('fresh'), { files: ['a.txt', 'deep/b.txt'], dirs: [], sizes: [1, 2] })
+    assert.deepEqual(copied('mixed').files, ['keep.txt'])
     // Target-only entries: files one by one, then folders (removed only when empty afterwards)
     assert.deepEqual(plan.deletes.map(({ path, isDirectory }) => ({ path, isDirectory })), [
       { path: join(dst, 'keepdir', 'stale.txt'), isDirectory: false },
@@ -613,6 +618,8 @@ test('sync: preview rows and the apply reply stay far below the 1 MiB panel repl
     const deep = join(src, ...Array.from({ length: 12 }, (_, i) => `${String(i).padStart(2, '0')}${'d'.repeat(190)}`))
     await mkdir(deep, { recursive: true })
     await Promise.all(Array.from({ length: 600 }, (_, i) => writeFile(join(deep, `${String(i).padStart(4, '0')}${'f'.repeat(190)}`), 'x')))
+    // Not created in the same second as the source: this server cannot take the file that would settle it
+    await utimes(root, 1, 1)
     await withRemote(false, root, async (worker, remote) => {
       const { jobId } = await worker.request('sync.preview', {
         source: { side: 'local', path: src },

@@ -78,6 +78,7 @@ export default {
   'worker.error.invalidFileName': 'Nome de arquivo inválido.',
   'worker.error.invalidNewName': 'Novo nome inválido.',
   'worker.error.alreadyExists': '"{name}" já existe. Escolha outro nome.',
+  'worker.error.originalKeptAs': 'Não foi possível substituir “{name}”. O arquivo anterior está agora em {kept}.',
   'worker.error.renameLeftStaged':
     '"{name}": o nome temporário "{path}" foi mantido porque pode conter o seu arquivo. Nada foi apagado.',
   'worker.error.noFreeStagingName': 'Nenhum nome temporário livre foi encontrado ao lado de "{name}".',
@@ -120,6 +121,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'A chave do host {host} mudou e não corresponde mais ao seu arquivo known_hosts. Alguém pode estar interceptando a conexão (ataque man-in-the-middle), por isso a conexão foi recusada. Confirme a nova chave com o administrador do servidor e depois atualize o known_hosts.',
   'worker.ssh.hostKeyRevoked': 'A chave do host {host} está marcada como revogada no seu arquivo known_hosts. A conexão foi recusada.',
+  'worker.ssh.hostKeyRevokedByFile': 'A chave do host {host} está revogada em {file}. A conexão foi recusada.',
+  'worker.ssh.revocationUnchecked': 'Não foi possível verificar a lista de revogação {file}, por isso a chave do host {host} não foi aceita.',
   'worker.ssh.hostKeyIpMismatch':
     'A chave do host {host} corresponde ao seu arquivo known_hosts, mas a chave registrada lá para o endereço IP {ip} é diferente (CheckHostIP yes). Alguém pode estar desviando a conexão (falsificação de DNS), por isso a conexão foi recusada. Confirme a chave com o administrador do servidor e depois corrija a entrada de {ip} no known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'Não foi possível verificar a chave do host {host}, por isso a conexão foi recusada: {detail}',

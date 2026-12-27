@@ -690,9 +690,10 @@ function App() {
         showPane: (paneId) => {
           setActivePane(paneId)
           setActiveTab(paneId === 'left' ? 'local' : 'remote')
-        }
+        },
+        savePane
       }),
-    [connectHostById, getPane, listPaneDirectory, notify, patchPane]
+    [connectHostById, getPane, listPaneDirectory, notify, patchPane, savePane]
   )
 
   // Initial bootstrap + Orca events + resize listener
@@ -931,7 +932,8 @@ function App() {
     ) => {
       const pane = getPane(paneId)
       if (!pane.endpoint) return
-      await loadPaneDirectory(paneId, pane.endpoint, targetPath)
+      // A newer navigation took the pane: the other one does not follow the old step
+      if ((await loadPaneDirectory(paneId, pane.endpoint, targetPath)) === 'stale') return
 
       if (syncBrowsing && relativeAction) {
         const otherId = otherPaneId(paneId)
@@ -1107,6 +1109,7 @@ function App() {
         priority?: TransferPriority
         renameMap?: Record<string, string>
         backupBeforeOverwrite?: boolean
+        approvedOverwrites?: ReadonlySet<string>
         move?: boolean
         fromFinder?: boolean
       } = {}
@@ -1124,6 +1127,7 @@ function App() {
             move: opts.move,
             targetName: opts.renameMap?.[e.path],
             backupBeforeOverwrite: Boolean(opts.backupBeforeOverwrite),
+            allowOverwrite: Boolean(opts.approvedOverwrites?.has(e.path)),
             size: e.size
           }))
         })
@@ -1225,8 +1229,8 @@ function App() {
       await runWithConflictCheck(
         plan,
         entries,
-        (items, renameMap, backupBeforeOverwrite) =>
-          enqueuePlan(plan, items, { priority, renameMap, backupBeforeOverwrite }),
+        (items, renameMap, backupBeforeOverwrite, approvedOverwrites) =>
+          enqueuePlan(plan, items, { priority, renameMap, backupBeforeOverwrite, approvedOverwrites }),
         (conflict) => diffForPlan(plan, conflict)
       )
     },
@@ -1352,8 +1356,8 @@ function App() {
             size: f.size,
             mtimeMs: f.lastModified
           })),
-          (items, renameMap, backupBeforeOverwrite) =>
-            enqueuePlan(plan, items, { renameMap, backupBeforeOverwrite, fromFinder: true }),
+          (items, renameMap, backupBeforeOverwrite, approvedOverwrites) =>
+            enqueuePlan(plan, items, { renameMap, backupBeforeOverwrite, approvedOverwrites, fromFinder: true }),
           (conflict) => diffForPlan(plan, conflict)
         )
         return
@@ -1618,9 +1622,9 @@ function App() {
     const fresh = current.filter((id) => !seen.has(id))
     seenErrorIdsRef.current = new Set(current)
     // Opening the drawer moves no focus: typing in a dialog or the path field goes on undisturbed.
-    if (fresh.length && effectiveLayout === 'split') {
+    if (fresh.length) {
       setTransferFilter(filterForNewError)
-      setDrawerOpen(true)
+      if (effectiveLayout === 'split') setDrawerOpen(true)
     }
   }, [transferRows, effectiveLayout])
 
@@ -2744,8 +2748,8 @@ function App() {
                 setModal(null)
                 if (!takeTarget(paneId, plan.source) || !takeTarget(otherPaneId(paneId), plan.target)) return
                 if (move) void enqueuePlan(plan, entries, { move })
-                else void runWithConflictCheck(plan, entries, (items, renameMap, backupBeforeOverwrite) =>
-                  enqueuePlan(plan, items, { renameMap, backupBeforeOverwrite }), conflict => diffForPlan(plan, conflict))
+                else void runWithConflictCheck(plan, entries, (items, renameMap, backupBeforeOverwrite, approvedOverwrites) =>
+                  enqueuePlan(plan, items, { renameMap, backupBeforeOverwrite, approvedOverwrites }), conflict => diffForPlan(plan, conflict))
               }}>{t(modal.move ? 'panes.command.move' : 'panes.command.copy')}</button>
             </div>
           </div>
