@@ -8,8 +8,11 @@ import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
 type Endpoint = RemoteTransport | null
 type Pair = { sourcePath: string; targetPath: string }
+type Parent = { given: string; real: string }
 type FilePair = Pair & { size: number; stamp: string }
 export interface MovePlan {
+  /** Both parent folders as given (perhaps through a symlink) and the real folders they stood for. */
+  parents: { source: Parent; target: Parent }
   files: FilePair[]
   folders: Pair[]
   created: number
@@ -19,10 +22,19 @@ function unsafe(path: string): never {
   throw new Error(t('panes.command.unsafe', { path }))
 }
 
+function resolveReal(remote: Endpoint, path: string): Promise<string> {
+  return remote ? remote.realpath(path) : realpath(path)
+}
+
+/** A parent folder may be reached through a stable symlink; everything below uses the real folder. */
+async function pinParent(remote: Endpoint, path: string): Promise<Parent> {
+  const given = posix.dirname(path)
+  return { given, real: await resolveReal(remote, given) }
+}
+
 // Pin both the path and the file version. A replaced parent symlink must never redirect cleanup.
 async function inspect(remote: Endpoint, path: string, directory: boolean) {
-  const resolved = remote ? await remote.realpath(path) : await realpath(path)
-  if (resolved !== path) unsafe(path)
+  if ((await resolveReal(remote, path)) !== path) unsafe(path)
   const st = remote ? await remote.stat(path) : await lstat(path)
   if ((st.mode & 0o170000) !== (directory ? 0o040000 : 0o100000)) unsafe(path)
   return {
@@ -33,7 +45,6 @@ async function inspect(remote: Endpoint, path: string, directory: boolean) {
 
 // Only fresh directories. Never merge with an existing tree, follow links or recursively delete.
 export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint, stopped: () => boolean) {
-  const plan: MovePlan = { files: [], folders: [], created: 0 }
   if (
     !isSafeEntryName(item.name) ||
     posix.basename(item.sourcePath) !== item.name ||
@@ -41,10 +52,11 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
     !posix.isAbsolute(item.targetPath)
   )
     unsafe(item.sourcePath)
-  if (
-    item.sourceHostId === item.targetHostId &&
-    (item.sourcePath === item.targetPath || item.targetPath.startsWith(item.sourcePath + '/'))
-  )
+  const parents = { source: await pinParent(src, item.sourcePath), target: await pinParent(dst, item.targetPath) }
+  const plan: MovePlan = { parents, files: [], folders: [], created: 0 }
+  const source = posix.join(parents.source.real, item.name)
+  const target = posix.join(parents.target.real, posix.basename(item.targetPath))
+  if (item.sourceHostId === item.targetHostId && (source === target || target.startsWith(source + '/')))
     unsafe(item.targetPath)
   const visit = async (sourcePath: string, targetPath: string, directory: boolean) => {
     if (stopped()) unsafe(sourcePath)
@@ -60,8 +72,8 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
       await visit(posix.join(sourcePath, e.name), posix.join(targetPath, e.name), e.isDirectory)
     }
   }
-  await visit(item.sourcePath, item.targetPath, item.isDirectory)
-  await inspect(dst, posix.dirname(item.targetPath), true)
+  await visit(source, target, item.isDirectory)
+  await inspect(dst, parents.target.real, true)
   return plan
 }
 
@@ -122,6 +134,10 @@ async function compare(file: FilePair, src: Endpoint, dst: Endpoint, stopped: ()
 }
 
 export async function finishMove(plan: MovePlan, src: Endpoint, dst: Endpoint, stopped: () => boolean) {
+  // A parent link that leads elsewhere by now: the copy is not where the user sees the target folder
+  for (const [remote, parent] of [[src, plan.parents.source], [dst, plan.parents.target]] as const) {
+    if ((await resolveReal(remote, parent.given)) !== parent.real) unsafe(parent.given)
+  }
   const targets = new Map<string, string>()
   // Check the whole tree before the first unlink, including every empty folder.
   for (const folder of plan.folders) await inspect(dst, folder.targetPath, true)
