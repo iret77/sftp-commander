@@ -185,6 +185,7 @@ export function QuickHubPopover(props: QuickHubPopoverProps) {
               class="btn xs"
               disabled={activeTotal === 0}
               onClick={() => props.onTransferAction('pauseAll')}
+              title={t('panes.transfer.pauseAllTitle')}
             >
               <Icon name="pause" size={11} /> {t('panes.hub.pauseAll')}
             </button>
