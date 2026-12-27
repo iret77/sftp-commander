@@ -78,7 +78,6 @@ export default {
   'app.header.syncOn': 'Synced browsing ON ({left} ⇄ {right})',
   'app.header.syncOff': 'Enable synced browsing ({left} ⇄ {right})',
   'app.header.transferQueue': 'Open / close transfer queue',
-  'app.header.goToWorkspace': 'Go to the folder of the active Orca workspace',
   'app.header.connections': 'SFTP connections and hosts (open / close)',
   'app.header.quickHub': 'SFTP hub (open / close)',
   'app.header.layoutTooNarrow': 'Widen the sidebar (≥ 520 px) to enable split mode',

@@ -2245,16 +2245,6 @@ function App() {
                 </button>
               </>
             )}
-            <button
-              class="icon-btn"
-              title={t('app.header.goToWorkspace')}
-              onClick={() => {
-                setConnectionsOpen(false)
-                void handleGoToWorkspace()
-              }}
-            >
-              <Icon name="crosshair" size={14} />
-            </button>
             {viewportWidth < 430 && (
               <button
                 class={`icon-btn ${connectionsOpen ? 'icon-btn-accent' : ''}`}

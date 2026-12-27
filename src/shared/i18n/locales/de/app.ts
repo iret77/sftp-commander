@@ -79,7 +79,6 @@ export default {
   'app.header.syncOn': 'Synchrones Navigieren AKTIV ({left} ⇄ {right})',
   'app.header.syncOff': 'Synchrones Navigieren aktivieren ({left} ⇄ {right})',
   'app.header.transferQueue': 'Übertragungswarteschlange öffnen / schließen',
-  'app.header.goToWorkspace': 'Zum Ordner des aktiven Orca-Arbeitsbereichs wechseln',
   'app.header.connections': 'SFTP-Verbindungen und -Hosts (öffnen / schließen)',
   'app.header.quickHub': 'SFTP-Zentrale (öffnen / schließen)',
   'app.header.layoutTooNarrow': 'Verbreitere die Seitenleiste (≥ 520 px), um die geteilte Ansicht zu aktivieren',

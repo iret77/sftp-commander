@@ -79,7 +79,6 @@ export default {
   'app.header.syncOn': 'Navegação Sincronizada ATIVA ({left} ⇄ {right})',
   'app.header.syncOff': 'Ativar Navegação Sincronizada ({left} ⇄ {right})',
   'app.header.transferQueue': 'Abrir / fechar fila de transferências',
-  'app.header.goToWorkspace': 'Ir para o diretório do Workspace ativo na Orca',
   'app.header.connections': 'Conexões e Hosts SFTP (abrir / fechar)',
   'app.header.quickHub': 'Central SFTP (abrir / fechar)',
   'app.header.layoutTooNarrow': 'Amplie a barra lateral (≥ 520 px) para ativar o modo Dividido',

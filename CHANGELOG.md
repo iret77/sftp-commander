@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+### Removed
+- The crosshair button in the title bar. The branch button in each pane and "Go to workspace" in the SFTP hub (⚡) open the focused workspace's folder.
+
 ## 1.1.1
 
 ### Added
