@@ -7,8 +7,8 @@
 export function watchDragEnd(target: EventTarget, onEnd: () => void): () => void {
   const events = ['dragend', 'drop', 'mousemove']
   // Capturing: a `drop` handler further down may stop the event
-  for (const name of events) target.addEventListener(name, onEnd, true)
+  for (const name of events) target.addEventListener(name, onEnd, { capture: true })
   return () => {
-    for (const name of events) target.removeEventListener(name, onEnd, true)
+    for (const name of events) target.removeEventListener(name, onEnd, { capture: true })
   }
 }
