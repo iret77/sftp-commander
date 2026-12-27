@@ -72,8 +72,11 @@ declare module 'orca' {
       output: { accepted: boolean; session: PersistedSessionState }
     }
 
-    /** The user, or following the workspace, starts to move a pane: anything asked for earlier no longer moves it. */
-    'session.paneMoved': { input: { paneId: PaneId }; output: { ok: boolean } }
+    /**
+     * The user, or following the workspace, starts to move a pane: anything asked for earlier no longer
+     * moves it. `asked`: the place in that order a `workspace.follow` jump came with; without it, now.
+     */
+    'session.paneMoved': { input: { paneId: PaneId; asked?: number }; output: { ok: boolean } }
 
     // Agent navigation (also served over the local control socket)
     /**
@@ -442,8 +445,11 @@ declare module 'orca' {
     'transfers.updated': TransferSnapshot
     'connection.updated': ConnectionStatus
     'hostStates.updated': Record<string, HostSftpState>
-    /** The focused workspace; `jump` is true only when it changed (not for terminal changes or the first report). */
-    'workspace.follow': { target: WorkspaceFollowTarget | null; jump: boolean }
+    /**
+     * The focused workspace; `jump` is true only when it changed (not for terminal changes or the first
+     * report) and its pane was not moved since; `asked` is then the change's place in the order of moves.
+     */
+    'workspace.follow': { target: WorkspaceFollowTarget | null; jump: boolean; asked?: number }
     'hosts.updated': { hosts: HostProfile[] }
     'tail.data': { tailId: string; chunk: string }
     'tail.closed': { tailId: string; reason?: string }

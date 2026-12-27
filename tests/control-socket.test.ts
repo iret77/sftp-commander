@@ -1,6 +1,6 @@
 import './helpers/isolated-home.ts'
 import { execFile, spawn } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,7 +8,7 @@ import { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
-import { resolveControlSocket } from '../src/worker/control-socket.ts'
+import { resolveControlSocket, startControlServer } from '../src/worker/control-socket.ts'
 import { newWorker, type Worker } from './helpers/worker.ts'
 
 const CTL = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'sftp-commander-ctl.mjs')
@@ -188,15 +188,102 @@ test('a live socket of another worker is never taken over, and a file that is no
   }
 })
 
-test('a folder others can read is made private before the socket opens', async () => {
-  const path = useSocket()
-  await mkdir(dirname(path))
-  await chmod(dirname(path), 0o755)
-  const worker = await startedWorker(path)
+test("only the plugin's own folder is made private; a folder the user chose keeps its permissions and is refused", async () => {
+  const shared = async () => {
+    const path = useSocket()
+    await mkdir(dirname(path))
+    await chmod(dirname(path), 0o755)
+    return path
+  }
+  const own = await shared()
+  const server = await startControlServer({ path: own, ownFolder: true }, {})
+  await server.close()
+  assert.equal((await stat(dirname(own))).mode & 0o777, 0o700)
+
+  // The worker takes the path from $SFTP_COMMANDER_SOCKET
+  const chosen = await shared()
+  const worker = await newWorker()
   try {
-    assert.equal((await stat(dirname(path))).mode & 0o777, 0o700)
+    await waitFor(async () => worker.logs.some((l) => l.includes('control socket not started')), 'the refusal')
+    assert.ok(worker.logs.some((l) => l.includes('must have mode 700')))
+    assert.equal((await stat(dirname(chosen))).mode & 0o777, 0o755)
+    assert.equal(await isSocket(chosen), false)
   } finally {
     await worker.deactivate()
+  }
+})
+
+test('workers that replace the same stale socket at once leave one that works, whichever of them ends', async () => {
+  for (let round = 0; round < 5; round++) {
+    const path = useSocket()
+    await mkdir(dirname(path), { mode: 0o700 })
+    // A socket file nobody listens on: its listener's own name for it is gone, so closing leaves it.
+    const dead = createServer()
+    await new Promise<void>((r) => dead.listen(`${path}0`, () => r()))
+    await rename(`${path}0`, path)
+    await new Promise<void>((r) => dead.close(() => r()))
+    assert.equal(await isSocket(path), true)
+
+    const starts = await Promise.allSettled(
+      [0, 1, 2].map((i) => startControlServer({ path, ownFolder: true }, { who: async () => i }))
+    )
+    const servers = starts.map((s) => (s.status === 'fulfilled' ? s.value : null))
+    const serving = (await rpc(path, 'who')).result as number
+    for (const [i, server] of servers.entries()) if (i !== serving) await server?.close()
+    assert.equal((await rpc(path, 'who')).result, serving, 'the others ending does not remove its socket')
+    await servers[serving]!.close()
+    assert.deepEqual(await readdir(dirname(path)), [], 'nothing stays behind')
+  }
+})
+
+test('a connection is closed over an overlong request or too many waiting ones, and what waits then never runs', async () => {
+  const path = useSocket()
+  const ran: unknown[] = []
+  let release: () => void = () => undefined
+  const server = await startControlServer(
+    { path, ownFolder: true },
+    {
+      hold: (params) => {
+        ran.push(params)
+        return new Promise<void>((r) => (release = r))
+      }
+    }
+  )
+  const line = (params: unknown) => `${JSON.stringify({ id: 1, method: 'hold', params })}\n`
+  /** Sends `text`; resolves with everything the server answers until it closes the connection. */
+  const refusal = (text: string) =>
+    new Promise<string>((resolvePromise, reject) => {
+      const socket = createConnection(path, () => socket.write(text))
+      let answer = ''
+      socket.setEncoding('utf8')
+      socket.setTimeout(5000, () => socket.destroy(new Error('the connection stays open')))
+      socket.on('data', (chunk: string) => (answer += chunk))
+      socket.on('end', () => resolvePromise(answer))
+      socket.on('error', reject)
+    })
+  try {
+    assert.match(await refusal(line('x'.repeat(70 * 1024))), /request line too long/)
+    assert.deepEqual(ran, [])
+
+    assert.match(await refusal(Array.from({ length: 100 }, (_, i) => line(i)).join('')), /too many requests waiting/)
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.ok(ran.length <= 1, `ran: ${ran.join(', ')}`)
+
+    // The client goes away while its second request waits for the first.
+    ran.length = 0
+    const socket = createConnection(path, () => socket.write(line('first') + line('second')))
+    await waitFor(async () => ran.length === 1, 'the first request')
+    const gone = new Promise<void>((r) => socket.once('close', () => r()))
+    socket.destroy()
+    await gone
+    await new Promise((r) => setTimeout(r, 20))
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(ran, ['first'])
+  } finally {
+    release()
+    await server.close()
   }
 })
 
@@ -204,17 +291,20 @@ test('the socket path: explicit, XDG runtime folder, ~/.config, off under plugin
   const home = '/home/u'
   assert.deepEqual(resolveControlSocket({ SFTP_COMMANDER_SOCKET: '/t/c.sock' }, home, 'linux'), {
     enabled: true,
-    path: '/t/c.sock'
+    path: '/t/c.sock',
+    ownFolder: false
   })
   assert.equal(resolveControlSocket({ SFTP_COMMANDER_SOCKET: 'off' }, home, 'linux').enabled, false)
   assert.equal(resolveControlSocket({ SFTP_COMMANDER_SOCKET: 'rel/c.sock' }, home, 'linux').enabled, false)
   assert.deepEqual(resolveControlSocket({ XDG_RUNTIME_DIR: '/run/user/1' }, home, 'linux'), {
     enabled: true,
-    path: '/run/user/1/sftp-commander/control.sock'
+    path: '/run/user/1/sftp-commander/control.sock',
+    ownFolder: true
   })
   assert.deepEqual(resolveControlSocket({}, home, 'darwin'), {
     enabled: true,
-    path: '/home/u/.config/sftp-commander/control.sock'
+    path: '/home/u/.config/sftp-commander/control.sock',
+    ownFolder: true
   })
   assert.equal(resolveControlSocket({ ORCA_PLUGIN_TEST_ROOT: '/p' }, home, 'linux').enabled, false)
   assert.equal(resolveControlSocket({}, home, 'win32').enabled, false)

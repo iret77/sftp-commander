@@ -1,4 +1,5 @@
-import { chmod, lstat, mkdir, unlink } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { chmod, lstat, mkdir, rename, unlink } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname, isAbsolute, join } from 'node:path'
 
@@ -17,10 +18,15 @@ const SOCKET_DIR_NAME = 'sftp-commander'
 const SOCKET_FILE_NAME = 'control.sock'
 /** A request line longer than this closes the connection. */
 const MAX_LINE_BYTES = 64 * 1024
+/** A connection with more requests than this waiting for their turn is closed. */
+const MAX_WAITING_REQUESTS = 32
 const IDLE_TIMEOUT_MS = 120_000
 const PROBE_TIMEOUT_MS = 1000
 
-export type ControlSocketLocation = { enabled: true; path: string } | { enabled: false; reason: string }
+/** `ownFolder`: the socket's folder is the plugin's own; false for one the user chose. */
+export type ControlSocketLocation =
+  | { enabled: true; path: string; ownFolder: boolean }
+  | { enabled: false; reason: string }
 
 /**
  * Where the control socket lives: `$SFTP_COMMANDER_SOCKET` when set (`off` turns it off), else
@@ -38,15 +44,15 @@ export function resolveControlSocket(
   if (explicit !== undefined && explicit !== '') {
     if (explicit === 'off') return { enabled: false, reason: `${SOCKET_ENV}=off` }
     if (!isAbsolute(explicit)) return { enabled: false, reason: `${SOCKET_ENV} must be an absolute path` }
-    return { enabled: true, path: explicit }
+    return { enabled: true, path: explicit, ownFolder: false }
   }
   if (platform === 'win32') return { enabled: false, reason: 'Unix domain sockets are not used on Windows' }
   if (env.ORCA_PLUGIN_TEST_ROOT) return { enabled: false, reason: `plugin tests run without ${SOCKET_ENV}` }
   const runtimeDir = env.XDG_RUNTIME_DIR
   if (runtimeDir && isAbsolute(runtimeDir)) {
-    return { enabled: true, path: join(runtimeDir, SOCKET_DIR_NAME, SOCKET_FILE_NAME) }
+    return { enabled: true, path: join(runtimeDir, SOCKET_DIR_NAME, SOCKET_FILE_NAME), ownFolder: true }
   }
-  return { enabled: true, path: join(home, '.config', SOCKET_DIR_NAME, SOCKET_FILE_NAME) }
+  return { enabled: true, path: join(home, '.config', SOCKET_DIR_NAME, SOCKET_FILE_NAME), ownFolder: true }
 }
 
 export class ControlSocketError extends Error {
@@ -68,8 +74,11 @@ function currentUid(): number | null {
   return typeof process.getuid === 'function' ? process.getuid() : null
 }
 
-/** Creates the socket's folder (0700) or checks an existing one: a real folder of this user, private. */
-async function ensurePrivateDir(dir: string): Promise<void> {
+/**
+ * Creates the socket's folder (0700) or checks an existing one: a real folder of this user, private.
+ * Only the plugin's own folder is made private; the permissions of any other one are the user's.
+ */
+async function ensurePrivateDir(dir: string, ownFolder: boolean): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
   let st = await lstat(dir)
   if (!st.isDirectory()) throw new ControlSocketError('unsafe', `${dir} is not a folder`)
@@ -78,6 +87,10 @@ async function ensurePrivateDir(dir: string): Promise<void> {
     throw new ControlSocketError('unsafe', `${dir} belongs to another user (uid ${st.uid})`)
   }
   if ((st.mode & 0o077) !== 0) {
+    if (!ownFolder) {
+      const mode = (st.mode & 0o777).toString(8)
+      throw new ControlSocketError('unsafe', `other users can access ${dir} (mode ${mode}); it must have mode 700`)
+    }
     await chmod(dir, 0o700)
     st = await lstat(dir)
     if ((st.mode & 0o077) !== 0) throw new ControlSocketError('unsafe', `${dir} cannot be made private`)
@@ -106,10 +119,10 @@ function probeLive(path: string): Promise<boolean> {
 }
 
 /**
- * Makes `path` free for a new socket: nothing there, or a stale socket of this user, which is
- * removed. A live socket (another worker serves it) or anything that is not a socket stays.
+ * Checks that a new socket may take `path`: nothing there, or a stale socket of this user. Refuses
+ * a live socket (another worker serves it) and anything that is not a socket.
  */
-async function claimSocketPath(path: string): Promise<void> {
+async function checkSocketPath(path: string): Promise<void> {
   let st
   try {
     st = await lstat(path)
@@ -125,9 +138,6 @@ async function claimSocketPath(path: string): Promise<void> {
   if (await probeLive(path)) {
     throw new ControlSocketError('busy', `another SFTP Commander worker already serves ${path}`)
   }
-  await unlink(path).catch((err: unknown) => {
-    if (errnoCode(err) !== 'ENOENT') throw err
-  })
 }
 
 export type ControlHandler = (params: unknown) => Promise<unknown>
@@ -152,12 +162,26 @@ function serveConnection(socket: Socket, handlers: Record<string, ControlHandler
   socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.end())
   socket.on('error', () => undefined)
   let buffered = ''
+  let waiting = 0
+  // Set once the client is gone or refused: nothing of it that still waits runs.
+  let ended = false
+  socket.on('close', () => {
+    ended = true
+  })
   // One request at a time per connection, so answers come in the order of the requests.
   let chain: Promise<void> = Promise.resolve()
   const send = (message: Record<string, unknown>) => {
     if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(message)}\n`)
   }
+  const refuse = (message: string) => {
+    ended = true
+    buffered = ''
+    send({ id: null, ok: false, error: { code: 'invalid_request', message } })
+    socket.end()
+  }
   const handleLine = async (line: string) => {
+    waiting--
+    if (ended) return
     let request: { id?: unknown; method?: unknown; params?: unknown }
     try {
       request = JSON.parse(line)
@@ -190,41 +214,48 @@ function serveConnection(socket: Socket, handlers: Record<string, ControlHandler
     }
   }
   socket.on('data', (chunk: string) => {
+    if (ended) return
     buffered += chunk
     let newline = buffered.indexOf('\n')
     while (newline >= 0) {
       const line = buffered.slice(0, newline).trim()
       buffered = buffered.slice(newline + 1)
-      if (line) chain = chain.then(() => handleLine(line))
+      if (Buffer.byteLength(line) > MAX_LINE_BYTES) return refuse('request line too long')
+      if (line) {
+        if (waiting >= MAX_WAITING_REQUESTS) return refuse('too many requests waiting')
+        waiting++
+        chain = chain.then(() => handleLine(line))
+      }
       newline = buffered.indexOf('\n')
     }
-    if (Buffer.byteLength(buffered) > MAX_LINE_BYTES) {
-      buffered = ''
-      send({ id: null, ok: false, error: { code: 'invalid_request', message: 'request line too long' } })
-      socket.end()
-    }
+    if (Buffer.byteLength(buffered) > MAX_LINE_BYTES) refuse('request line too long')
   })
 }
 
 /**
- * Starts the control socket at `path`. Throws a `ControlSocketError` when the folder is not
+ * Starts the control socket at `location`. Throws a `ControlSocketError` when the folder is not
  * private or another worker serves the socket already.
  */
 export async function startControlServer(
-  path: string,
+  location: { path: string; ownFolder: boolean },
   handlers: Record<string, ControlHandler>
 ): Promise<ControlServer> {
-  await ensurePrivateDir(dirname(path))
-  await claimSocketPath(path)
+  const { path } = location
+  await ensurePrivateDir(dirname(path), location.ownFolder)
+  await checkSocketPath(path)
   const connections = new Set<Socket>()
   const server: Server = createServer((socket) => {
     connections.add(socket)
     socket.on('close', () => connections.delete(socket))
     serveConnection(socket, handlers)
   })
+  // Listen under a name of its own and move the socket to `path` in one step. Workers that replace the
+  // same stale socket at once then leave the last one's socket there, working, and closing a server
+  // (which unlinks the name it listened on) never removes the socket of another one.
+  const ownPath = join(dirname(path), `.${randomBytes(3).toString('hex')}`)
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(path, () => {
+    server.listen(ownPath, () => {
       server.off('error', reject)
       resolve()
     })
@@ -233,8 +264,9 @@ export async function startControlServer(
   let identity: { dev: number; ino: number }
   try {
     // The folder already keeps others out; the socket itself is user-only as well.
-    await chmod(path, 0o600)
-    const st = await lstat(path)
+    await chmod(ownPath, 0o600)
+    const st = await lstat(ownPath)
+    await rename(ownPath, path)
     identity = { dev: st.dev, ino: st.ino }
   } catch (err) {
     server.close()
@@ -246,15 +278,16 @@ export async function startControlServer(
     path,
     close() {
       closed ??= (async () => {
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve())
-          for (const socket of connections) socket.destroy()
-        })
-        // Remove the file only while it is still the one this server created.
+        // Remove the file only while it is still the one this server created. The server still listens,
+        // so no other worker takes the file for a stale one and replaces it in between.
         const st = await lstat(path).catch(() => null)
         if (st && st.isSocket() && st.dev === identity.dev && st.ino === identity.ino) {
           await unlink(path).catch(() => undefined)
         }
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve())
+          for (const socket of connections) socket.destroy()
+        })
       })()
       return closed
     }

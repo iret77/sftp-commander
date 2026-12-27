@@ -1,7 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { HostProfile } from '../shared/types.ts'
+import type { HostProfile, PaneId } from '../shared/types.ts'
 import {
   type FocusedWorkspaceContext,
+  followPaneFor,
   matchesByFolderOnly,
   type OrcaWorkspaceRow,
   resolveFollowTarget,
@@ -18,8 +19,12 @@ export interface WorkspaceFollowDeps {
    * covers the desktop's own runtime, so a workspace on a paired server can be missing from it.
    */
   findOnPairedServers?: (workspaceId: string, hosts: readonly HostProfile[]) => Promise<OrcaWorkspaceRow | null>
-  /** Tells the panel; `jump` is true only when the focused workspace changed. */
-  post: (payload: { target: WorkspaceFollowTarget | null; jump: boolean }) => void
+  /** Takes a change's place in the order of everything that moves a pane. */
+  askMove?: () => number
+  /** Whether the pane was moved by something asked for after `asked`. */
+  movedSince?: (paneId: PaneId, asked: number) => boolean
+  /** Tells the panel; `jump` is true only when the focused workspace changed, `asked` is that change's place. */
+  post: (payload: { target: WorkspaceFollowTarget | null; jump: boolean; asked?: number }) => void
 }
 
 /** Delays between the lookups of a focused workspace Orca has not listed yet. */
@@ -53,12 +58,17 @@ export class WorkspaceFollower {
     const sameWorkspace = !baseline && key === this.lastKey
     this.lastKey = key
     const seq = ++this.seq
+    const asked = this.deps.askMove?.()
     const run = (async () => {
       const target = await this.resolve(context)
       // A newer change arrived while this one was resolved: it decides.
       if (seq !== this.seq) return
       this.current = target
-      this.deps.post({ target, jump: !baseline && !sameWorkspace && target !== null })
+      // Resolving can take long (a host discovery): a pane moved meanwhile stays where it was put.
+      const paneId = followPaneFor(target)
+      const moved = paneId !== null && asked !== undefined && Boolean(this.deps.movedSince?.(paneId, asked))
+      const jump = !baseline && !sameWorkspace && target !== null && !moved
+      this.deps.post({ target, jump, ...(jump ? { asked } : {}) })
       this.retryWhileUnknown(context, seq)
     })()
     this.inflight = run
