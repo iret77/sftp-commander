@@ -1,7 +1,7 @@
 import './helpers/isolated-home.ts'
 import childProcess, { type ChildProcessWithoutNullStreams, execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -808,6 +808,47 @@ test('the remote kill helper removes a claimed name only while it is still the c
     }
   })
 })
+
+for (const userland of ['host', 'busybox']) {
+  const busybox = userland === 'busybox' ? spawnSync('/bin/sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).stdout.trim() : ''
+  if (userland === 'busybox' && !busybox) continue
+  /** Runs the helper's claim cleanup in `dir`, for a command that has ended, after the shell code `before`. */
+  const cleanUp = (dir: string, before: string[], claims: ClaimPath[]) => {
+    // (no process has this PID: it is above the kernel's limit)
+    const script = [...before, buildRemoteKillScript(2 ** 30, [], claims)].join('\n')
+    const [shell, args] = busybox ? [busybox, ['sh', '-c', script]] : ['/bin/sh', ['-c', script]]
+    return spawnSync(shell, args, { cwd: dir, encoding: 'utf8', timeout: 20_000 }).status
+  }
+
+  test(`the remote kill helper (${userland}) removes a claim where readlink does not take "--", also a relative one like an option`, async () => {
+    await withClaims(async ({ dir, claims }) => {
+      await symlink(claims[0].target, join(dir, '-n'))
+      const noDashes = 'readlink() { [ "$1" != -- ] || return 1; command readlink "$@"; }'
+      assert.equal(cleanUp(dir, [noDashes], [...claims, { path: '-n', target: claims[0].target }]), 0)
+      assert.deepEqual(await readdir(dir), ['other.tar.gz'])
+    })
+  })
+
+  test(`the remote kill helper (${userland}) keeps an entry that replaces the claim right after it was looked at`, async () => {
+    // The competitor acts once, after the helper's first readlink of the claim.
+    const replace = (by: string) =>
+      `readlink() { command readlink "$@"; sftpb_rc=$?; [ -e ./done ] || { : > ./done; rm -f ./out.tar.gz; ${by}; }; return $sftpb_rc; }`
+    await withClaims(async ({ dir, mine, claims }) => {
+      assert.equal(cleanUp(dir, [replace('printf theirs > ./out.tar.gz')], claims.slice(0, 1)), 0)
+      assert.equal(await readFile(mine, 'utf8'), 'theirs')
+      assert.deepEqual((await readdir(dir)).sort(), ['done', 'other.tar.gz', 'out.tar.gz'])
+    })
+    // The name is taken again while the entry is aside: neither is overwritten nor deleted.
+    await withClaims(async ({ dir, mine, claims }) => {
+      const again = 'mv() { command mv "$@"; [ "$1" != -f ] || printf again > ./out.tar.gz; }'
+      assert.equal(cleanUp(dir, [replace('printf theirs > ./out.tar.gz'), again], claims.slice(0, 1)), 0)
+      assert.equal(await readFile(mine, 'utf8'), 'again')
+      const aside = (await readdir(dir)).filter((n) => n.startsWith('.sftpc-'))
+      assert.equal(aside.length, 1)
+      assert.equal(await readFile(join(dir, aside[0]), 'utf8'), 'theirs')
+    })
+  })
+}
 
 test('archive plans list the claim their command creates, so cancel can remove it', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sftpc-claim-'))

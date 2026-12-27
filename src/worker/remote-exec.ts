@@ -64,12 +64,26 @@ export function buildRemoteKillScript(pid: number, tempPaths: string[] = [], cla
   if (tempPaths.length) {
     lines.push(`rm -f -- ${tempPaths.map((p) => shellQuotePosix(p)).join(' ')}`)
   }
-  // A claimed name is removed only while it still is the command's own symlink.
-  for (const claim of claims) {
-    const path = shellQuotePosix(claim.path)
+  // A claimed name is removed only while it still is the command's own symlink, never what replaced it:
+  // it is moved to a private name first and looked at there. Someone else's entry goes back, unless the
+  // name is taken again (it then stays beside it). `-T`, where mv has it, never moves into a folder.
+  // readlink gets no `--` (small BusyBox builds do not take it): every path starts with "/" or "./".
+  if (claims.length) {
     lines.push(
-      `if [ -L ${path} ] && [ "$(readlink -- ${path} 2>/dev/null)" = ${shellQuotePosix(claim.target)} ]; then rm -f -- ${path}; fi`
+      `sftpb_T=; if LC_ALL=C mv --help 2>&1 | grep -e '[[:space:]]-T' -e 'T]' >/dev/null 2>&1; then sftpb_T=-T; fi`,
+      `sftpb_own() { [ -L "$1" ] && [ "$(readlink "$1" 2>/dev/null)" = "$2" ]; }`,
+      `sftpb_drop() {`,
+      `  sftpb_own "$1" "$3" || return 0`,
+      `  mv -f $sftpb_T -- "$1" "$2" 2>/dev/null || return 0`,
+      `  if sftpb_own "$2" "$3"; then rm -f -- "$2"`,
+      `  elif [ ! -e "$1" ] && [ ! -L "$1" ]; then mv -n $sftpb_T -- "$2" "$1" 2>/dev/null; fi`,
+      `}`
     )
+  }
+  for (const claim of claims) {
+    const path = claim.path.startsWith('/') ? claim.path : `./${claim.path}`
+    const aside = `${path.slice(0, path.lastIndexOf('/') + 1)}.sftpc-${randomBytes(6).toString('hex')}`
+    lines.push(`sftpb_drop ${[path, aside, claim.target].map((w) => shellQuotePosix(w)).join(' ')}`)
   }
   lines.push('exit 0')
   return lines.join('\n')
