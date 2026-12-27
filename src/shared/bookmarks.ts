@@ -1,13 +1,14 @@
 import { posixBasename } from './file-utils.ts'
 import type { BookmarkEntry, Side } from './types.ts'
 
-/** A folder path as bookmarks compare it: no trailing slash, except for the root. */
+/**
+ * A folder path as bookmarks store and compare it: no trailing slash, except for the root. Everything
+ * else stays: a folder name may end in a space, and outside Windows in a backslash.
+ */
 export function normalizeBookmarkPath(path: string): string {
-  const trimmed = path.trim()
-  if (trimmed.length > 1 && /[\\/]$/.test(trimmed) && !/^[A-Za-z]:[\\/]$/.test(trimmed)) {
-    return trimmed.replace(/[\\/]+$/, '') || '/'
-  }
-  return trimmed
+  const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path)
+  if (windows && /^[A-Za-z]:[\\/]$/.test(path)) return path
+  return path.replace(windows ? /[\\/]+$/ : /\/+$/, '') || path.slice(0, 1)
 }
 
 /**
