@@ -1,14 +1,36 @@
-# SFTP Commander — Plugin für die Orca IDE
+# SFTP Commander für Orca
 
 [English](./README.md) · **Deutsch** · [Español](./README.es.md) · [Português (Brasil)](./README.pt-BR.md)
 
-[In Orca öffnen (Community-Katalog)](https://orca.dev/plugins/iret77.sftp-commander?catalog=community) · [Repository](https://github.com/iret77/sftp-commander)
+**Lokale und entfernte Dateien nebeneinander in Orca.** SFTP Commander ist ein zweispaltiger Dateimanager für deine SSH-Hosts und Remote Orca Server: Dateien ansehen, kopieren, abgleichen und bearbeiten und Logs verfolgen, ohne die IDE zu verlassen.
 
-SFTP Commander ist ein zweispaltiger SFTP-Dateimanager für Orca, im Geist der klassischen Zwei-Fenster-Commander. Er basiert auf **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas)** — danke, Hygor, für die Grundlage. Was sich geändert hat, steht unter [Danksagung](#danksagung).
+**[Aus dem Orca-Plugin-Verzeichnis installieren](https://orca.dev/plugins/iret77/sftp-commander)** · [Changelog](./CHANGELOG.md)
 
-![SFTP Commander Cover](./assets/cover.png)
+![SFTP Commander](./assets/cover.png)
 
-SFTP direkt in der Seitenleiste der **Orca IDE**, mit einheitlicher Unterstützung für:
+Basiert auf **[SFTP Bridge](https://github.com/hygorfragas/sftp-bridge) von [Hygor Fragas](https://github.com/hygorfragas)** — danke, Hygor, für die Grundlage. Mehr unter [Danksagung](#danksagung).
+
+## Auf einen Blick
+
+| **Ordnerabgleich mit Vorschau**, bevor etwas übertragen wird | **Konflikte vergleichen**, bevor etwas überschrieben wird |
+| --- | --- |
+| ![Ordnerabgleich mit Vorschau, bevor etwas übertragen wird](./assets/screenshot-sync.png) | ![Konflikte vergleichen, bevor etwas überschrieben wird](./assets/screenshot-conflict.png) |
+| **Entfernte Dateien an einen Agenten geben** | **Logs live verfolgen**, mit Filter |
+| ![Entfernte Dateien an einen Agenten geben](./assets/screenshot-agent.png) | ![Logs live verfolgen, mit Filter](./assets/screenshot-log.png) |
+| **Direkt von Server zu Server kopieren** | **Übertragungen steuern:** pausieren, fortsetzen, umsortieren |
+| ![Direkt von Server zu Server kopieren](./assets/screenshot-servers.png) | ![Übertragungen steuern: pausieren, fortsetzen, umsortieren](./assets/screenshot.png) |
+
+## Installation
+
+1. Öffne [SFTP Commander im Plugin-Verzeichnis](https://orca.dev/plugins/iret77/sftp-commander) und wähle **Open in Orca**, dann **Install**.
+2. Öffne **SFTP Commander** in der rechten Seitenleiste von Orca. Deine Orca-Hosts und die Hosts aus `~/.ssh/config` stehen schon in der Liste.
+
+Benötigt Orca 1.4.248 oder neuer. Das Plugin läuft mit vollem Zugriff, weil es SSH-Verbindungen öffnet und deine Dateien liest und schreibt; Orca fragt vor der Installation nach.
+
+## Verbindungen
+
+Eine Liste für alle deine Hosts:
+
 - **SSH-Hosts** aus Orca (`orca host list`) und aus `~/.ssh/config` (übernimmt `ProxyJump`, `IdentityFile`, `ssh-agent` und VPN-Routen)
 - **Remote Orca Server** (`ssh-tunnel` wird automatisch verknüpft, dazu Server, die über eine VPN-IP gekoppelt sind, mit automatischer Erkennung und Verknüpfung per Klick)
 - **Manuelle SSH-Verbindungen** (privater Schlüssel oder Benutzer/Passwort, gespeichert im verschlüsselten Schlüsselbund des Betriebssystems über `secrets:own`)
@@ -46,8 +68,6 @@ Alle Befehle sind anklickbar. Kopieren, Verschieben und Löschen gelten für die
   - **Tab-Ansicht (`< 520px` oder von Hand):** `Lokal` | `Remote` | `Übertragungen` mit dynamischem Status-Zähler; unter `370px` werden die Tabs zu einem kompakten Auswahlmenü.
 - **Sitzung bleibt erhalten:** merkt sich Host und Ordner jedes Fensters (zwei Fenster auf demselben Host behalten jeweils ihren eigenen), Layout, Trenner und `Sync`-Zustand, wenn du das Panel verlässt und zurückkommst.
 - **Größtmöglicher Schutz vor Überschreiben:** automatische Konflikterkennung bei Uploads, Downloads und Remote-zu-Remote-Übertragungen, wobei der **Zielserver deutlich hervorgehoben** wird (auch bei identischen Pfaden), **zeilenweiser visueller Diff**, und die Optionen **Vor dem Ersetzen ein `.bak`-Backup anlegen**, **Umbenennen und beide behalten** oder **Konflikte überspringen**.
-
-![SFTP Commander Übertragungswarteschlange](./assets/screenshot.png)
 - **Vollständige Übertragungswarteschlange:** Pausieren, Starten/Fortsetzen ab dem genauen Byte (`.orca-sftp.part`), Stoppen/Abbrechen, Priorität (hoch, normal, niedrig), Umsortieren (ganz nach oben, hoch, runter), Geschwindigkeit, Restzeit und ein Eintrag in Orcas Statusleiste.
 - **Rekursive Suche in Unterordnern:** findet Dateien in tiefen Verzeichnissen lokal und remote (`find`) und öffnet sie direkt im Editor oder in der Vorschau.
 - **Live-Logansicht (`tail -f`):** verfolgt Remote- oder lokale Logs, während sie geschrieben werden, mit Echtzeitfilter, Scroll-Pause und Zeilenumbruch.

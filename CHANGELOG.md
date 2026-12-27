@@ -5,6 +5,12 @@
 ### Removed
 - The crosshair button in the title bar. The branch button in each pane and "Go to workspace" in the SFTP hub (⚡) open the focused workspace's folder.
 
+### Changed
+- New cover, six screenshots and a shorter description in the plugin directory; the README starts with what the plugin does and how to install it.
+
+### Fixed
+- The conflict dialog no longer prints "Destination" over the host name.
+
 ## 1.1.1
 
 ### Added

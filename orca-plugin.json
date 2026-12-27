@@ -6,16 +6,41 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "SFTP Commander with its two-folder icon, local and remote panes, transfer progress and command bar"
+    "alt": "SFTP Commander: local and remote files side by side in Orca"
   },
   "screenshots": [
     {
       "path": "assets/screenshot.png",
-      "alt": "SFTP Commander showing the command bar, an active upload, two queued uploads and a paused download",
-      "caption": "Manage local and remote files side by side and track transfers in the queue."
+      "alt": "Local and remote files side by side, with a transfer queue you can pause, resume and reorder.",
+      "caption": "Local and remote files side by side, with a transfer queue you can pause, resume and reorder."
+    },
+    {
+      "path": "assets/screenshot-sync.png",
+      "alt": "Sync folders: see what is new, changed or only on the target before anything moves.",
+      "caption": "Sync folders: see what is new, changed or only on the target before anything moves."
+    },
+    {
+      "path": "assets/screenshot-conflict.png",
+      "alt": "No silent overwrites: compare both versions, keep a backup or save under another name.",
+      "caption": "No silent overwrites: compare both versions, keep a backup or save under another name."
+    },
+    {
+      "path": "assets/screenshot-agent.png",
+      "alt": "Hand a remote log or file to an agent in your Orca workspace.",
+      "caption": "Hand a remote log or file to an agent in your Orca workspace."
+    },
+    {
+      "path": "assets/screenshot-log.png",
+      "alt": "Follow remote logs live, with a filter and scroll pause.",
+      "caption": "Follow remote logs live, with a filter and scroll pause."
+    },
+    {
+      "path": "assets/screenshot-servers.png",
+      "alt": "Copy directly between two servers, in Orca's light or dark theme.",
+      "caption": "Copy directly between two servers, in Orca's light or dark theme."
     }
   ],
-  "description": "SFTP file manager for Orca: two panes for local, SSH and Remote Orca Server hosts, server-to-server transfers, a pausable priority queue and conflict checks with diff and backup. Maintained continuation of SFTP Bridge with SSH host-key verification, no silent overwrites and an English, German, Spanish and Portuguese UI.",
+  "description": "Dual-pane SFTP file manager for your SSH hosts and Remote Orca Servers. Copy between local and remote or server to server, preview folder syncs, compare conflicts before overwriting, follow logs live and hand files to an agent. Verifies SSH host keys. English, German, Spanish, Portuguese.",
   "author": {
     "name": "Christian Wendler",
     "url": "https://github.com/iret77"
