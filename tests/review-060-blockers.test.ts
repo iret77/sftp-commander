@@ -33,6 +33,71 @@ test('PidLineStripper: a login banner without a trailing newline does not hide t
   assert.equal(out, 'Welcome to the serverresult\n')
 })
 
+test('PidLineStripper: a traced printf before the PID line, or a PID line across the limit, still yields the PID', () => {
+  const marker = '0123456789abcdef PID '
+  for (const trace of [`+ printf '%s%s\\n' '${marker}' 4242\n`, `printf '%s%s\\n' '${marker}' "$$"\n`, `${marker}12x\n`, `${marker}\n`]) {
+    const stream = `${trace}${marker}4242\r\nresult\n`
+    for (let cut = 0; cut <= stream.length; cut++) {
+      const stripper = new PidLineStripper(marker)
+      const out = stripper.push(stream.slice(0, cut)) + stripper.push(stream.slice(cut))
+      assert.equal(stripper.pid, 4242, `${JSON.stringify(trace)} cut at ${cut}`)
+      assert.equal(out, `${trace}result\n`)
+    }
+  }
+  const noise = 'x'.repeat(90)
+  const line = `${marker}4242\n`
+  for (let cut = 1; cut < line.length; cut++) {
+    const stripper = new PidLineStripper(marker, 64)
+    assert.equal(stripper.push(noise + line.slice(0, cut)), '', 'a PID line that has begun is awaited')
+    assert.equal(stripper.push(`${line.slice(cut)}ok\n`), `${noise}ok\n`)
+    assert.equal(stripper.pid, 4242)
+  }
+})
+
+test('startRemoteCommand: a slow login over a new ssh connection does not use up the time for the PID line', async () => {
+  const { mock } = await import('node:test')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+  }
+  try {
+    const { ch, state, print, exit } = fakeChannel()
+    let wrapped = ''
+    const opened: ExecChannel[] = []
+    const helper = fakeChannel()
+    const run = startRemoteCommand(async (cmd) => {
+      wrapped ||= cmd
+      const channel = { ...(opened.length ? helper.ch : ch), connectLimitMs: 120_000 }
+      opened.push(channel)
+      return channel
+    }, 'true')
+    await settle()
+    mock.timers.tick(110_000)
+    const marker = /[0-9a-f]{16} PID /.exec(wrapped)?.[0]
+    print(`${marker}31337\n`)
+    assert.equal(state.input, 'go\n', 'started after a login of 110 s')
+    // The helper that stops the command logs in as slowly.
+    const cancelled = run.cancel()
+    await settle()
+    mock.timers.tick(110_000)
+    await settle()
+    assert.equal(helper.state.closed, false, 'the kill helper gets its login time too')
+    helper.exit(0)
+    await settle()
+    exit(0)
+    await cancelled
+
+    // A login that never ends is given up.
+    const silent = fakeChannel()
+    const never = startRemoteCommand(async () => ({ ...silent.ch, connectLimitMs: 120_000 }), 'true')
+    await settle()
+    mock.timers.tick(151_000)
+    assert.ok((await never.outcome).stderr.includes(t('worker.ssh.commandHandshakeFailed')))
+  } finally {
+    mock.timers.reset()
+  }
+})
+
 test('startRemoteCommand: the command starts after a banner without newline, and never without a PID', async () => {
   // Banner glued to the PID line: the go line is sent.
   {

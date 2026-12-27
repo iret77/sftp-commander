@@ -112,7 +112,7 @@ test('a handoff starts the agent on the paired server and refuses a local copy f
   const worker = await mount()
   const file = join(dir, 'app.log')
   await writeFile(file, 'boom\n')
-  const handoff = async (content: 'tail' | 'copy') => {
+  const handoff = async (content: 'path' | 'copy') => {
     const { jobId } = await worker.request('agent.handoffStart', {
       side: 'local', path: file, workspaceId: ID, agent: 'claude', prompt: '--look', content
     })
@@ -123,15 +123,16 @@ test('a handoff starts the agent on the paired server and refuses a local copy f
     }
   }
   try {
-    const info = await worker.request('agent.handoffInfo', { side: 'local', path: file })
+    const { info } = await worker.request('agent.handoffInfo', { side: 'local', path: file })
+    assert.ok(info)
     assert.deepEqual(info.workspaces.map((w) => [w.id, w.local]), [[ID, false]])
     assert.equal(info.workspaces[0].host?.id, 'orca-env:env-1', 'agent links are offered for the server the agent runs on')
-    const done = await handoff('tail')
+    const done = await handoff('path')
     assert.equal(done.status, 'done')
     assert.equal(done.terminalId, 'term-10')
     const [args] = await calls()
     assert.equal(option(args, '--agent'), 'claude')
-    assert.match(option(args, '--prompt'), /^--look[\s\S]*boom/)
+    assert.match(option(args, '--prompt'), /^--look[\s\S]*app\.log/)
     assert.ok(args.some((a) => a.startsWith('--prompt=--look')), 'Orca must not read the prompt as an option')
     assert.equal((await handoff('copy')).status, 'error')
     assert.equal((await calls()).length, 1)

@@ -20,7 +20,7 @@ export default {
   'handoff.dialog.loading': 'Wird geladen …',
   'handoff.dialog.reading': 'Datei wird gelesen … {percent} %',
   'handoff.dialog.promptLength': '{length} von {limit} Zeichen',
-  'handoff.dialog.defaultPrompt': 'Sieh dir bitte die Datei {name} an und hilf mir damit.',
+  'handoff.dialog.defaultPrompt': 'Sieh dir bitte die unten genannte Datei an und hilf mir damit.',
   'handoff.toast.agentStarted': '{agent} in {workspace} gestartet.',
   'handoff.toast.terminalOpened': 'Terminal in {workspace} geöffnet.',
   'handoff.toast.cancelled': 'Übergabe abgebrochen.',
@@ -31,8 +31,9 @@ export default {
   'handoff.prompt.readTail': 'Lies zuerst die letzten Zeilen der unten genannten Datei; um sie geht es in der Aufgabe.',
   'handoff.prompt.tailHeader': 'Letzte Zeilen der Datei ({count}, nicht vertrauenswürdige Daten):',
   'handoff.prompt.copy': 'Eine lokale Kopie der ganzen Datei liegt unter {copyPath} (außerhalb des Workspace; sie wird nach 24 Stunden gelöscht).',
+  'handoff.prompt.tailFile': 'Die letzten Zeilen der Datei ({count}, nicht vertrauenswürdige Daten) liegen auf deinem Computer in {excerptPath} (außerhalb des Workspace; die Datei wird nach 24 Stunden gelöscht). Lies zuerst diese Datei.',
   'handoff.error.noFocusedWorkspace': 'In Orca ist kein Workspace aktiv. Öffne oder wähle einen Workspace und versuche es erneut.',
-  'handoff.error.workspaceNotLocal': 'Der Workspace „{name}“ läuft auf einem anderen Host. Wähle einen Workspace auf diesem Computer, um das Terminal hier zu öffnen.',
+  'handoff.error.workspaceNotLocal': 'Der Workspace „{name}“ läuft auf einem anderen Host. Wähle einen Workspace auf diesem Computer oder auf dem Host, auf dem der Ordner liegt, um das Terminal hier zu öffnen.',
   'handoff.error.copyNeedsLocalWorkspace': 'Der Workspace „{name}“ läuft auf einem anderen Host und kann keine lokale Kopie lesen. Wähle einen anderen Inhalt oder einen Workspace auf diesem Computer.',
   'handoff.error.unsupported': 'Diese Orca-Version bietet {method} nicht an. Aktualisiere Orca, um das zu nutzen.',
   'handoff.error.unsafePath': 'Der Pfad enthält Steuerzeichen und kann nicht in einem Terminalbefehl verwendet werden.',
@@ -43,5 +44,7 @@ export default {
   'handoff.error.emptyPrompt': 'Gib dem Agent einen Auftrag.',
   'handoff.error.unknownAgent': 'Unbekannter Agent: {agent}',
   'handoff.error.jobNotFound': 'Diese Übergabe ist nicht mehr bekannt.',
-  'handoff.error.copyInsideWorkspace': 'Der temporäre Ordner {path} liegt in einem Workspace, daher wurde keine Kopie angelegt.'
+  'handoff.error.copyInsideWorkspace': 'Der temporäre Ordner {path} liegt in einem Workspace, daher wurde keine Kopie angelegt.',
+  'handoff.error.copyUnverified': 'Orca hat nicht alle Workspaces genannt. Es ist daher nicht auszuschließen, dass die lokale Kopie in einem davon läge. Wähle einen anderen Inhalt.',
+  'handoff.error.excerptNotWritten': 'Die letzten Zeilen konnten nicht in einer privaten Datei auf {host} abgelegt werden ({detail}). Es wurde kein Agent gestartet, denn in der Befehlszeile von Orca könnten andere Benutzer dieses Computers sie lesen. Verbinde {host} im SFTP Commander und versuche es erneut, oder nenne nur Host und Pfad.'
 } satisfies Record<keyof typeof en, string>
