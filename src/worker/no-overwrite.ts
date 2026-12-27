@@ -71,11 +71,7 @@ export async function moveAsideAsBackup(
 export function backupRemoteBeforeOverwrite(transport: RemoteTransport, targetPath: string): Promise<string | null> {
   return moveAsideAsBackup(
     {
-      exists: (path) =>
-        transport.stat(path).then(
-          () => true,
-          () => false
-        ),
+      exists: async (path) => (await transport.lstat(path)) !== null,
       renameNoOverwrite: (oldPath, newPath) => transport.renameNoOverwrite(oldPath, newPath)
     },
     targetPath,

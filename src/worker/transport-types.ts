@@ -32,6 +32,8 @@ export interface RemoteTransport {
   /** Rejects when the folder's entries cannot be read, even where `stat` works. */
   checkListable(remotePath: string): Promise<void>
   stat(remotePath: string): Promise<RemoteStat>
+  /** Like `stat`, but describes a symlink itself; null when nothing exists under the path. */
+  lstat(remotePath: string): Promise<RemoteStat | null>
   mkdir(parentPath: string, name: string): Promise<string>
   mkdirRecursive(remotePath: string): Promise<void>
   createFile(parentPath: string, name: string, content?: string): Promise<string>
@@ -48,6 +50,8 @@ export interface RemoteTransport {
   openHandle(remotePath: string, flags: number): Promise<Buffer>
   readChunk(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number): Promise<number>
   writeChunk(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number): Promise<void>
+  /** Sets the modification time (whole seconds) of an open file; rejects when the server refuses it. */
+  setMtime(handle: Buffer, mtimeMs: number): Promise<void>
   closeHandle(handle: Buffer): Promise<void>
   unlink(remotePath: string): Promise<void>
   /** Removes an empty folder; fails when it is not empty. */
@@ -90,7 +94,8 @@ export interface RemoteTransport {
 export const SFTP_OPEN_FLAGS = {
   READ: 0x00000001,
   WRITE_CREATE_TRUNC: 0x00000002 | 0x00000008 | 0x00000010,
-  WRITE_CREATE_RESUME: 0x00000002 | 0x00000008,
+  /** WRITE only: opens an existing file without truncating it, never creates one */
+  WRITE_EXISTING: 0x00000002,
   /** WRITE | CREAT | EXCL: fails when the file already exists */
   WRITE_CREATE_EXCL: 0x00000002 | 0x00000008 | 0x00000020
 } as const

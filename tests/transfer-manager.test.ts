@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -47,6 +47,9 @@ function createMemoryTransport(
       const buf = files.get(p)
       if (!buf) throw new Error(`ENOENT: ${p}`)
       return { size: buf.length, mtimeMs: 1, mode: 0o100644, isDirectory: false, isSymlink: false }
+    },
+    async lstat(p) {
+      return p === '/remote' || files.has(p) ? this.stat(p) : null
     },
     async mkdir() {
       return ''
@@ -116,6 +119,7 @@ function createMemoryTransport(
       buffer.copy(next, position, offset, offset + length)
       files.set(remotePath, next)
     },
+    async setMtime() {},
     async closeHandle(handle) {
       handles.delete(handle.toString())
     },
@@ -276,13 +280,7 @@ test('TransferManager cancel removes temporary .part file', async () => {
     await waitFor(() => manager.getSnapshot().items[0]?.status === 'cancelled')
     await new Promise((r) => setTimeout(r, 40))
 
-    let partExists = true
-    try {
-      await stat(join(dir, 'cancel.bin.orca-sftp.part'))
-    } catch {
-      partExists = false
-    }
-    assert.equal(partExists, false)
+    assert.deepEqual(await readdir(dir), [], 'no part file is left')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

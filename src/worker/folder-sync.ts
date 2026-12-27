@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { rmdir, stat, unlink } from 'node:fs/promises'
-import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { join, posix, resolve } from 'node:path'
 import type { JsonValue, PanelRequestContext } from 'orca/worker'
 import '../protocol.ts'
 import { isSafeEntryName, posixJoin } from '../shared/file-utils.ts'
@@ -15,9 +15,23 @@ import type {
   SyncPreview
 } from '../shared/sync-types.ts'
 import type { FileEntry, HostProfile, Side, TransferDirection } from '../shared/types.ts'
-import { listLocalDir } from './local-fs.ts'
+import {
+  assertUnredirected,
+  canonicalPath,
+  caseKey,
+  endpointFs,
+  type EndpointFs,
+  type EntryStamp,
+  isSameEntry,
+  isStrictlyInside,
+  pathsOverlap,
+  sharesFolder
+} from './endpoint-fs.ts'
+import { listLocalDir, VanishedEntryError } from './local-fs.ts'
 import type { EnqueueTransferItemInput, TransferManager, TransferOutcomeTracker } from './transfer-manager.ts'
 import type { RemoteTransport } from './transport-types.ts'
+
+export { isStrictlyInside }
 
 /** Modification times closer than this count as equal (FAT, SFTP whole seconds, clock rounding). */
 export const MTIME_TOLERANCE_MS = 2000
@@ -36,6 +50,10 @@ const FINISHED_JOB_TTL_MS = 10 * 60_000
 const PREVIEW_TTL_MS = 30 * 60_000
 const MAX_STORED_PREVIEWS = 8
 const STORAGE_SYNC_PAIRS_KEY = 'sftp.syncPairs.v1'
+/** Hosts whose server does not keep the modification time a transfer sets. */
+const STORAGE_NO_MTIME_KEY = 'sftp.syncNoMtimeHosts.v1'
+/** A folder whose entries vanish while it is listed is listed this often before the comparison fails. */
+const MAX_LIST_ATTEMPTS = 3
 
 class SyncCancelledError extends Error {
   constructor() {
@@ -92,11 +110,16 @@ export interface TreeNode {
   children?: Map<string, TreeNode>
   /** Folders only: an excluded entry or a symlink lies somewhere below; never handled as a whole. */
   hasSkipped?: boolean
+  /** Folders only: names of its excluded entries. */
+  excluded?: string[]
+  /** Local only, see EntryStamp. */
+  fileId?: string
 }
 
 export interface DirLister {
   readonly side: Side
-  list(path: string): Promise<{ path: string; entries: FileEntry[] }>
+  /** Resolves the path with every symlink resolved. */
+  list(path: string): Promise<{ path: string; entries: Array<FileEntry & { fileId?: string }> }>
   join(dir: string, name: string): string
   /** True when the path does not exist (a missing target folder counts as empty). */
   isMissing(path: string): Promise<boolean>
@@ -106,7 +129,7 @@ export function localLister(): DirLister {
   return {
     side: 'local',
     // Strict: an entry that cannot be read fails the comparison instead of looking absent
-    list: (p) => listLocalDir(p, { strict: true }),
+    list: async (p) => ({ ...(await listLocalDir(p, { strict: true })), path: await realpath(p) }),
     join: (dir, name) => join(dir, name),
     isMissing: async (p) =>
       stat(p).then(
@@ -155,9 +178,18 @@ export async function walkTree(
   ctx: WalkContext,
   allowMissing = false
 ): Promise<{ root: TreeNode; path: string } | null> {
-  let first: { path: string; entries: FileEntry[] }
+  const list = async (path: string) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await lister.list(path)
+      } catch (err) {
+        if (!(err instanceof VanishedEntryError) || attempt >= MAX_LIST_ATTEMPTS) throw err
+      }
+    }
+  }
+  let first: Awaited<ReturnType<DirLister['list']>>
   try {
-    first = await lister.list(rootPath)
+    first = await list(rootPath)
   } catch (err) {
     if (allowMissing && (await lister.isMissing(rootPath).catch(() => false))) return null
     throw err
@@ -179,7 +211,7 @@ export async function walkTree(
     else active--
   }
 
-  const fill = async (node: TreeNode, dirPath: string, relDir: string, entries: FileEntry[]): Promise<void> => {
+  const fill = async (node: TreeNode, dirPath: string, relDir: string, entries: typeof first.entries): Promise<void> => {
     if (ctx.signal?.aborted) throw new SyncCancelledError()
     ctx.scanned += entries.length
     if (ctx.scanned > ctx.maxEntries) throw new Error(t('sync.error.tooManyEntries', { count: ctx.maxEntries }))
@@ -193,6 +225,7 @@ export async function walkTree(
       const rel = relDir ? `${relDir}/${e.name}` : e.name
       if (isExcluded(e.name, rel)) {
         node.hasSkipped = true
+        ;(node.excluded ??= []).push(e.name)
         continue
       }
       const child: TreeNode = {
@@ -200,7 +233,8 @@ export async function walkTree(
         isDirectory: e.isDirectory && !e.isSymlink,
         isSymlink: e.isSymlink,
         size: e.isDirectory ? 0 : e.size,
-        mtimeMs: e.mtimeMs
+        mtimeMs: e.mtimeMs,
+        fileId: e.fileId
       }
       if (e.isSymlink) node.hasSkipped = true
       node.children!.set(e.name, child)
@@ -212,13 +246,15 @@ export async function walkTree(
     await Promise.all(
       subdirs.map(async ({ child, path, rel }) => {
         await acquire()
-        let listing: { path: string; entries: FileEntry[] }
+        let listing: typeof first
         try {
           if (ctx.signal?.aborted) throw new SyncCancelledError()
-          listing = await lister.list(path)
+          listing = await list(path)
         } finally {
           release()
         }
+        // Replaced by a symlink since its parent was listed: these are entries of another folder
+        if (listing.path.normalize('NFC') !== path.normalize('NFC')) throw new Error(t('sync.error.folderChanged', { path }))
         await fill(child, path, rel, listing.entries)
         if (child.hasSkipped) node.hasSkipped = true
       })
@@ -235,6 +271,10 @@ export async function walkTree(
 export interface SyncDelete {
   path: string
   isDirectory: boolean
+  /** Where the source would have this entry; one that exists again by now keeps the target's. */
+  sourcePath: string
+  /** The entry as the comparison saw it; only that very entry is deleted. */
+  seen: EntryStamp
 }
 
 export interface SyncPlan {
@@ -252,12 +292,28 @@ export interface SyncPlan {
   deletes: SyncDelete[]
 }
 
-/** A file differs when the sizes differ or the source is newer by at least the tolerance. */
-export function fileDiffers(source: { size: number; mtimeMs: number }, target: { size: number; mtimeMs: number }): boolean {
+/**
+ * A file differs when the sizes or the modification times differ. Transfers keep the source's time, so
+ * a target that is newer was changed there. Only where the target's server does not keep the time a
+ * transfer sets (`targetKeepsMtime` false), a newer target is the normal state after a sync and equal.
+ */
+export function fileDiffers(
+  source: { size: number; mtimeMs: number },
+  target: { size: number; mtimeMs: number },
+  targetKeepsMtime = true
+): boolean {
   if (source.size !== target.size) return true
-  // Copies made by the queue get the copy time as their mtime, so a target that is newer than its
-  // source is the normal state after a sync and does not count as a change.
-  return source.mtimeMs - target.mtimeMs >= MTIME_TOLERANCE_MS
+  const newer = source.mtimeMs - target.mtimeMs
+  return newer >= MTIME_TOLERANCE_MS || (targetKeepsMtime && -newer >= MTIME_TOLERANCE_MS)
+}
+
+function stampOf(node: TreeNode): EntryStamp {
+  return {
+    kind: node.isDirectory ? 'folder' : 'file',
+    size: node.size,
+    mtimeMs: node.mtimeMs,
+    ...(node.fileId === undefined ? {} : { fileId: node.fileId })
+  }
 }
 
 function subtreeFiles(node: TreeNode, relPath: string, out: Array<{ rel: string; node: TreeNode }>): void {
@@ -278,18 +334,14 @@ function byName(a: TreeNode, b: TreeNode): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 }
 
-/** The key under which two names would be the same entry on a case-insensitive file system. */
-function caseKey(name: string): string {
-  return name.normalize('NFC').toLowerCase()
-}
-
 /**
  * Compares two listed trees. `source`/`target` are the listed roots with their paths; a missing
  * target (`null`) is an empty folder at `targetPath`.
  */
 export function buildSyncPlan(
   source: { root: TreeNode; path: string; join: (dir: string, name: string) => string },
-  target: { root: TreeNode | null; path: string; join: (dir: string, name: string) => string }
+  target: { root: TreeNode | null; path: string; join: (dir: string, name: string) => string },
+  targetKeepsMtime = true
 ): SyncPlan {
   const counts: SyncCounts = { new: 0, changed: 0, targetOnly: 0, equal: 0, skipped: 0 }
   const added: SyncChange[] = []
@@ -303,27 +355,33 @@ export function buildSyncPlan(
   let transferBytes = 0
 
   /** Every file of a target-only subtree, then its folders deepest first; symlinks stay. */
-  const collectDeletes = (node: TreeNode, path: string): void => {
+  const collectDeletes = (node: TreeNode, path: string, sourcePath: string): void => {
     if (node.isSymlink) return
+    const entry: SyncDelete = { path, isDirectory: node.isDirectory, sourcePath, seen: stampOf(node) }
     if (!node.isDirectory) {
-      fileDeletes.push({ path, isDirectory: false })
+      fileDeletes.push(entry)
       return
     }
-    for (const c of [...node.children!.values()].sort(byName)) collectDeletes(c, target.join(path, c.name))
-    dirDeletes.push({ path, isDirectory: true })
+    for (const c of [...node.children!.values()].sort(byName)) {
+      collectDeletes(c, target.join(path, c.name), source.join(sourcePath, c.name))
+    }
+    dirDeletes.push(entry)
   }
+  const pinned = { sourceRoot: source.path, targetRoot: target.path }
 
   const visit = (src: TreeNode, dst: TreeNode | null, srcDir: string, dstDir: string, relDir: string): void => {
     const names = new Set<string>([...src.children!.keys(), ...(dst?.children?.keys() ?? [])])
     // Names of this folder (either side) that differ only in case: on a case-insensitive target a
-    // copy and a deletion of such names would hit the same file.
+    // copy and a deletion of such names would hit the same file. An excluded name counts as well: its
+    // other spelling is the entry the user excluded.
     const perKey = new Map<string, number>()
-    for (const name of names) perKey.set(caseKey(name), (perKey.get(caseKey(name)) ?? 0) + 1)
+    const excluded = [...(src.excluded ?? []), ...(dst?.excluded ?? [])]
+    for (const name of new Set([...names, ...excluded])) perKey.set(caseKey(name), (perKey.get(caseKey(name)) ?? 0) + 1)
     for (const name of [...names].sort()) {
       const s = src.children!.get(name) ?? null
       const d = dst?.children?.get(name) ?? null
       const rel = relDir ? `${relDir}/${name}` : name
-      const srcPath = s ? source.join(srcDir, name) : ''
+      const srcPath = source.join(srcDir, name)
       const dstPath = target.join(dstDir, name)
 
       if ((s && s.isSymlink) || (d && d.isSymlink) || (s && d && s.isDirectory !== d.isDirectory)) {
@@ -333,7 +391,7 @@ export function buildSyncPlan(
       if (s && d) {
         if (s.isDirectory) {
           visit(s, d, srcPath, dstPath, rel)
-        } else if (fileDiffers(s, d)) {
+        } else if (fileDiffers(s, d, targetKeepsMtime)) {
           counts.changed++
           changed.push({
             kind: 'changed',
@@ -344,7 +402,14 @@ export function buildSyncPlan(
             targetSize: d.size,
             targetMtimeMs: d.mtimeMs
           })
-          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size })
+          transfers.push({
+            sourcePath: srcPath,
+            targetDir: dstDir,
+            isDirectory: false,
+            name,
+            size: s.size,
+            pinned: { ...pinned, replaces: stampOf(d) }
+          })
           transferFiles++
           transferBytes += s.size
         } else {
@@ -370,7 +435,7 @@ export function buildSyncPlan(
           }
         }
         if (!s.isDirectory) {
-          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size })
+          transfers.push({ sourcePath: srcPath, targetDir: dstDir, isDirectory: false, name, size: s.size, pinned })
         } else if (files.length) {
           // One queue entry for the folder, limited to exactly the entries listed above: excluded
           // entries and whatever appears in the folder after the comparison are never copied.
@@ -380,6 +445,7 @@ export function buildSyncPlan(
             targetDir: dstDir,
             isDirectory: true,
             name,
+            pinned,
             entries: {
               files: files.filter((f) => !f.node.isDirectory).map((f) => inside(f.rel)),
               dirs: files.filter((f) => f.node.isDirectory && f.rel !== rel).map((f) => inside(f.rel))
@@ -414,7 +480,7 @@ export function buildSyncPlan(
             targetMtimeMs: f.node.mtimeMs
           })
         }
-        collectDeletes(d, dstPath)
+        collectDeletes(d, dstPath, srcPath)
       }
     }
   }
@@ -461,18 +527,6 @@ export function previewRows(changes: SyncChange[]): SyncChange[] {
     rows.push(c)
   }
   return rows
-}
-
-/** True when `candidate` lies strictly inside `root` (local: resolved; remote: POSIX-normalized). */
-export function isStrictlyInside(side: Side, root: string, candidate: string): boolean {
-  if (side === 'local') {
-    const rel = relative(resolve(root), resolve(candidate))
-    return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
-  }
-  const r = posix.normalize(root).replace(/\/+$/, '')
-  const c = posix.normalize(candidate)
-  if (!r || r === '.') return false
-  return c.length > r.length + 1 && c.startsWith(`${r}/`) && !c.split('/').includes('..')
 }
 
 // --- Jobs ----------------------------------------------------------------------------------------
@@ -607,27 +661,36 @@ export function shutdownFolderSync(): void {
 }
 
 /**
- * Deletes one planned entry: a file by unlink, a folder by rmdir only. A folder that still holds
- * something (an excluded entry, a symlink, anything the preview did not show) stays; so does an
- * entry that is already gone. Resolves true when the entry was deleted.
+ * Deletes one planned entry: a file by unlink, a folder by rmdir only. 'kept': the entry is no longer
+ * the one the comparison saw, its folder was replaced, or the source has it again. 'left': a folder that
+ * still holds something (an excluded entry, a symlink, anything the preview did not show). Any other
+ * failure rejects. SFTP cannot tie the check to the deletion: an entry replaced in the one round trip
+ * between them is deleted (a folder only when it is empty).
  */
-async function deleteEntry(transport: RemoteTransport | null, entry: SyncDelete): Promise<boolean> {
-  if (entry.isDirectory) {
-    try {
-      if (transport) await transport.rmdir(entry.path)
-      else await rmdir(entry.path)
-      return true
-    } catch {
-      return false
-    }
-  }
+async function deleteEntry(
+  source: EndpointFs,
+  target: EndpointFs,
+  targetRoot: string,
+  entry: SyncDelete
+): Promise<'deleted' | 'gone' | 'kept' | 'left'> {
+  const [redirected, now, inSource] = await Promise.all([
+    assertUnredirected(target, targetRoot, target.dirname(entry.path)).then(
+      () => null,
+      (err: unknown) => err
+    ),
+    target.lstat(entry.path),
+    source.lstat(entry.sourcePath)
+  ])
+  if (now === null) return 'gone'
+  if (redirected) throw redirected
+  if (inSource !== null || !isSameEntry(entry.seen, now)) return 'kept'
   try {
-    if (transport) await transport.unlink(entry.path)
-    else await unlink(entry.path)
-    return true
+    await (entry.isDirectory ? target.rmdir(entry.path) : target.unlink(entry.path))
+    return 'deleted'
   } catch (err) {
-    const code = (err as { code?: unknown })?.code
-    if (code === 'ENOENT' || code === 2) return false
+    // SFTP v3 has no status for "not empty", so look instead of trusting the code
+    if ((await target.lstat(entry.path)) === null) return 'gone'
+    if (entry.isDirectory && !(await target.isEmptyFolder(entry.path))) return 'left'
     throw err
   }
 }
@@ -672,8 +735,21 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     while (previews.size > MAX_STORED_PREVIEWS) previews.delete(previews.keys().next().value as string)
   }
 
-  const listerFor = async (endpoint: SyncEndpoint): Promise<DirLister> =>
-    endpoint.side === 'local' ? localLister() : remoteLister(await deps.resolveTransport(endpoint.hostId))
+  const transportFor = async (endpoint: SyncEndpoint): Promise<RemoteTransport | null> =>
+    endpoint.side === 'local' ? null : deps.resolveTransport(endpoint.hostId)
+
+  /** Whether files a transfer writes there keep the time it sets; what the transfers saw is remembered. */
+  const keepsMtime = async (endpoint: SyncEndpoint): Promise<boolean> => {
+    if (endpoint.side === 'local') return true
+    const raw = await deps.storage.get(STORAGE_NO_MTIME_KEY)
+    const stored = Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
+    const seen = transferManager.keepsMtime(endpoint.hostId)
+    const known = !stored.includes(endpoint.hostId)
+    if (seen === undefined || seen === known) return known
+    const others = stored.filter((id) => id !== endpoint.hostId)
+    await deps.storage.set(STORAGE_NO_MTIME_KEY, seen ? others : [...others, endpoint.hostId])
+    return seen
+  }
 
   const validateEndpoints = (source: SyncEndpoint, target: SyncEndpoint): void => {
     if (!source?.path?.trim() || !target?.path?.trim()) throw new Error(t('sync.error.missingFolder'))
@@ -681,7 +757,7 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     if (source.side === 'remote' && target.side === 'remote' && source.hostId === target.hostId) {
       const a = posix.normalize(source.path)
       const b = posix.normalize(target.path)
-      if (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)) throw new Error(t('sync.error.nested'))
+      if (pathsOverlap(a, b)) throw new Error(t('sync.error.nested'))
     }
   }
 
@@ -691,16 +767,28 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     const jobId = jobs.start(
       async ({ signal, setPhase }) => {
         const ctx = newWalkContext(signal, (n) => setPhase('scanning', n))
-        const [srcLister, dstLister] = await Promise.all([listerFor(source), listerFor(target)])
+        const [srcTransport, dstTransport] = await Promise.all([transportFor(source), transportFor(target)])
+        const srcLister = srcTransport ? remoteLister(srcTransport) : localLister()
+        const dstLister = dstTransport ? remoteLister(dstTransport) : localLister()
         const [src, dst] = await Promise.all([
           walkTree(srcLister, source.path, isExcluded, ctx),
           walkTree(dstLister, target.path, isExcluded, ctx, true)
         ])
         if (!src) throw new Error(t('sync.error.missingFolder'))
-        const targetPath = dst?.path ?? (target.side === 'local' ? resolve(target.path) : posix.normalize(target.path))
+        const targetPath =
+          dst?.path ??
+          (await canonicalPath(
+            endpointFs(dstTransport),
+            target.side === 'local' ? resolve(target.path) : posix.normalize(target.path)
+          ))
+        // The paths as chosen may differ and still lead to one folder through a symlink
+        if (source.side === 'remote' && target.side === 'remote' && source.hostId === target.hostId) {
+          if (pathsOverlap(src.path, targetPath)) throw new Error(t('sync.error.nested'))
+        }
         const plan = buildSyncPlan(
           { root: src.root, path: src.path, join: srcLister.join },
-          { root: dst?.root ?? null, path: targetPath, join: dstLister.join }
+          { root: dst?.root ?? null, path: targetPath, join: dstLister.join },
+          await keepsMtime(target)
         )
         const resolvedSource: SyncEndpoint = { ...source, path: src.path }
         const resolvedTarget: SyncEndpoint = { ...target, path: targetPath }
@@ -735,6 +823,12 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
     // One preview is applied once; a second apply needs a fresh comparison.
     previews.delete(previewId)
     const { source, target, plan } = stored
+    const roots = {
+      source: { fs: endpointFs(await transportFor(source)), root: source.path },
+      target: { fs: endpointFs(await transportFor(target)), root: target.path }
+    }
+    // Two profiles of one server, or a server that is this computer: a copy or deletion could hit the source
+    if (await sharesFolder(roots.source, roots.target)) throw new Error(t('sync.error.nested'))
     const direction = directionOf(source, target)
 
     const deletes = deleteTargetOnly
@@ -787,15 +881,32 @@ export function registerFolderSync(deps: FolderSyncDeps): void {
         }
         if (signal.aborted) throw new SyncCancelledError()
         setPhase('deleting', 0)
-        const transport = target.side === 'remote' ? await deps.resolveTransport(target.hostId) : null
+        // A connection may have been replaced while the transfers ran
+        const [sourceTransport, targetTransport] = [await transportFor(source), await transportFor(target)]
+        const [sourceFs, targetFs] = [endpointFs(sourceTransport), endpointFs(targetTransport)]
+        // A source folder that is gone (e.g. an unmounted disk) says nothing about its entries
+        await assertUnredirected(sourceFs, source.path, source.path)
         let deleted = 0
+        let kept = 0
+        const failures: Array<{ path: string; error: string }> = []
         for (const d of deletes) {
           if (signal.aborted) throw new SyncCancelledError()
           // Checked again right before deleting: nothing outside the target folder, ever.
           if (!isStrictlyInside(target.side, target.path, d.path)) continue
-          if (await deleteEntry(transport, d)) deleted++
+          try {
+            const result = await deleteEntry(sourceFs, targetFs, target.path, d)
+            if (result === 'deleted') deleted++
+            else if (result === 'kept') kept++
+          } catch (err) {
+            failures.push({ path: d.path, error: err instanceof Error ? err.message : String(err) })
+            // Nothing more can be deleted without a connection
+            if ([sourceTransport, targetTransport].some((c) => c && !c.isAlive)) break
+          }
         }
-        return { status: 'done', deleted }
+        if (failures.length) {
+          return { status: 'failed', error: t('sync.error.deleteIncomplete', { count: failures.length, ...failures[0] }) }
+        }
+        return { status: 'done', deleted, ...(kept ? { kept } : {}) }
       },
       { unattendedCancel: false }
     )

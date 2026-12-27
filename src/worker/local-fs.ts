@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import type { BigIntStats, Stats } from 'node:fs'
+import { type BigIntStats, constants, type Stats } from 'node:fs'
 import {
   chmod,
   link,
@@ -12,6 +12,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   unlink,
   writeFile
@@ -48,6 +49,7 @@ import {
 } from './archive-commands.ts'
 import { commandTask, KILL_GRACE_MS, type RunningTask, startLocalCommand } from './running-command.ts'
 import { decodeEditorText } from './editor-text.ts'
+import { localFileId } from './endpoint-fs.ts'
 import { AlreadyExistsError, moveAsideAsBackup } from './no-overwrite.ts'
 import type { TailHandle } from './transport-types.ts'
 
@@ -55,19 +57,28 @@ export function getLocalHome(): string {
   return homedir()
 }
 
+/** An entry vanished between reading its folder and looking at it: the listing is out of date. */
+export class VanishedEntryError extends Error {
+  constructor(path: string) {
+    super(t('sync.error.vanishedEntry', { path }))
+    this.name = 'VanishedEntryError'
+  }
+}
+
 /**
- * Lists a local folder. An entry whose lstat fails is left out, unless `strict`: then an entry that
- * still exists but cannot be read fails the listing (a sync must never treat it as missing).
+ * Lists a local folder. An entry whose lstat fails is left out, unless `strict`: then it fails the
+ * listing (a sync must never treat it as missing), with VanishedEntryError when it is gone, and the
+ * entries carry their `fileId`.
  */
 export async function listLocalDir(
   targetPath?: string,
   options: { strict?: boolean } = {}
-): Promise<{ path: string; entries: FileEntry[] }> {
+): Promise<{ path: string; entries: Array<FileEntry & { fileId?: string }> }> {
   const resolved = resolve(targetPath && targetPath.trim() ? targetPath : homedir())
   const dirents = await readdir(resolved, { withFileTypes: true })
 
   const entries = await Promise.all(
-    dirents.map(async (d): Promise<FileEntry | null> => {
+    dirents.map(async (d): Promise<(FileEntry & { fileId?: string }) | null> => {
       const fullPath = join(resolved, d.name)
       try {
         const lst = await lstat(fullPath)
@@ -105,11 +116,12 @@ export async function listLocalDir(
           isEditableText: !isDirectory && isEditableTextFile(d.name),
           isImage: !isDirectory && isPreviewableImage(d.name),
           isLogFile: !isDirectory && isLogFilename(d.name),
-          isMarkdown: !isDirectory && isMarkdownFile(d.name)
+          isMarkdown: !isDirectory && isMarkdownFile(d.name),
+          ...(options.strict ? { fileId: localFileId(lst) } : {})
         }
       } catch (err) {
-        // Strict: only an entry that vanished since readdir may be left out
-        if (options.strict && errorCode(err) !== 'ENOENT') {
+        if (options.strict) {
+          if (errorCode(err) === 'ENOENT') throw new VanishedEntryError(fullPath)
           throw new Error(t('sync.error.unreadableEntry', { path: fullPath, error: errorCode(err) ?? String(err) }))
         }
         return null
@@ -119,7 +131,7 @@ export async function listLocalDir(
 
   return {
     path: resolved,
-    entries: entries.filter((e): e is FileEntry => e !== null)
+    entries: entries.filter((e) => e !== null)
   }
 }
 
@@ -178,6 +190,8 @@ export interface RenameNoOverwriteHooks {
   beforeClaim?: () => Promise<void>
   /** Hard-link path: runs after the target name was claimed and before the staging name is removed. */
   beforeRelease?: () => Promise<void>
+  /** Fallback path: runs after the new name was found free, right before the plain rename to it. */
+  beforePlainRename?: () => Promise<void>
   /** Behaves as on a volume without hard links, so the fallback path (no hard links, folders) runs. */
   noHardLinks?: boolean
   /**
@@ -326,10 +340,12 @@ async function releaseReservation(staging: string, reservation: BigIntStats, nam
  *
  * Folders, sources that cannot be hard-linked, and symlinks outside Linux (where `link()` may follow
  * them) use `mv -n -T` on Linux with GNU coreutils >= 8.30, which renames with renameat2(RENAME_NOREPLACE)
- * and so never replaces what appears under the new name. Elsewhere, and on file systems without that
- * flag, they keep the 0.5.1 behaviour: check that the new name is free, then rename. Remaining window
- * there: an entry created under the new name between the check and the rename is replaced if it is a
- * file, or an empty folder when a folder is renamed.
+ * and so never replaces what appears under the new name. Elsewhere a folder claims the new name with
+ * mkdir (atomic) and is then renamed over that empty folder, which fails as soon as anything is in it.
+ * Files and symlinks there, and everything on file systems without that flag, keep the 0.5.1 behaviour:
+ * check that the new name is free, then rename. Remaining window: an entry created under the new name
+ * between the check and the rename is replaced if it is a file, or an empty folder when a folder is
+ * renamed.
  */
 export async function renameLocalNoOverwrite(
   oldPath: string,
@@ -455,10 +471,21 @@ export function mvNoReplace(oldPath: string, newPath: string): Promise<NoReplace
   })
 }
 
+/** Linux open(2) flag: refers to the entry itself, without reading it or following a symlink. */
+const O_PATH = 0o10000000
+
+/**
+ * Keeps the inode of `path` in use, so its number cannot be given to another file meanwhile. Only
+ * needed next to a no-replace rename, which exists on Linux only; null where it cannot be opened.
+ */
+async function pinEntry(path: string): Promise<Awaited<ReturnType<typeof open>> | null> {
+  return open(path, O_PATH | constants.O_NOFOLLOW).catch(() => null)
+}
+
 /**
  * Folders, volumes without hard links and symlinks outside Linux: an atomic no-replace rename where the
- * system has one (see hasNoReplaceRename), else the 0.5.1 behaviour: refuse a taken name, then rename
- * (see the window described above).
+ * system has one (see hasNoReplaceRename), else refuse a taken name, then rename (see the window
+ * described above); a folder claims the name in between.
  */
 async function renameCheckThenAct(
   oldPath: string,
@@ -473,12 +500,22 @@ async function renameCheckThenAct(
     hooks.renameNoReplace !== undefined ? hooks.renameNoReplace : (await hasNoReplaceRename()) ? mvNoReplace : null
   // A target that is the source itself (another hard link of it) is refused by a no-replace rename.
   if (noReplace && !existing) {
-    const result = await noReplace(oldPath, newPath)
-    const now = await lstatIfExists(newPath).catch(() => null)
-    // Renamed only when the source itself now is the new name (a rename keeps device and inode). The
-    // exit status alone does not tell: GNU mv -n exits 0 also when it skipped a taken name, and a
-    // source that vanished while another process created the new name is no success.
-    if (now !== null && sameFile(now, source)) return
+    const pin = await pinEntry(oldPath)
+    let result: NoReplaceResult
+    let now: BigIntStats | null
+    let renamed: boolean
+    try {
+      const pinned = await pin?.stat({ bigint: true })
+      result = await noReplace(oldPath, newPath)
+      now = await lstatIfExists(newPath).catch(() => null)
+      // Renamed only when the source itself now is the new name (a rename keeps device and inode). The
+      // exit status alone does not tell: GNU mv -n exits 0 also when it skipped a taken name, and a
+      // source that vanished while another process created the new name is no success.
+      renamed = now !== null && (pinned ? sameEntry(now, pinned) : sameFile(now, source))
+    } finally {
+      await pin?.close()
+    }
+    if (renamed) return
     if (now !== null) throw new AlreadyExistsError(newPath, basename(newPath))
     throw new Error(
       t('worker.error.renameFailed', {
@@ -487,9 +524,21 @@ async function renameCheckThenAct(
       })
     )
   }
+  const claimed = source.isDirectory() && !existing
+  if (claimed) {
+    try {
+      await mkdir(newPath)
+    } catch (err) {
+      if (errorCode(err) === 'EEXIST') throw new AlreadyExistsError(newPath, basename(newPath))
+      throw err
+    }
+  }
   try {
+    await hooks.beforePlainRename?.()
     await rename(oldPath, newPath)
   } catch (err) {
+    // Removes only the empty folder that claimed the name; one that got entries stays
+    if (claimed && (await rmdir(newPath).then(() => true, () => false))) throw err
     if (TARGET_TAKEN.has(errorCode(err) ?? '') && (await lstatIfExists(newPath).catch(() => null))) {
       throw new AlreadyExistsError(newPath, basename(newPath))
     }

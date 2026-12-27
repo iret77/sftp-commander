@@ -128,6 +128,7 @@ interface SftpLike {
   stat(path: string, cb: (err: Error | undefined, stats: SftpAttrs) => void): void
   lstat(path: string, cb: (err: Error | undefined, stats: SftpAttrs) => void): void
   setstat(path: string, attrs: { mode?: number; uid?: number; gid?: number }, cb: (err?: Error) => void): void
+  fsetstat(handle: Buffer, attrs: { atime: number; mtime: number }, cb: (err?: Error) => void): void
   mkdir(path: string, cb: (err?: Error) => void): void
   rmdir(path: string, cb: (err?: Error) => void): void
   unlink(path: string, cb: (err?: Error) => void): void
@@ -1104,6 +1105,19 @@ export class SshSftpTransport implements RemoteTransport {
     })
   }
 
+  async lstat(remotePath: string): Promise<RemoteStat | null> {
+    const st = await this.lstatIfExists(remotePath)
+    return (
+      st && {
+        size: st.size,
+        mtimeMs: st.mtime * 1000,
+        mode: st.mode,
+        isDirectory: isDirMode(st.mode),
+        isSymlink: isLinkMode(st.mode)
+      }
+    )
+  }
+
   async checkListable(remotePath: string): Promise<void> {
     const handle = await new Promise<Buffer>((res, rej) => {
       this.sftp.opendir(remotePath, (err, h) => (err ? rej(err) : res(h)))
@@ -1257,7 +1271,7 @@ export class SshSftpTransport implements RemoteTransport {
   }
 
   /** lstat that resolves null when the server reports "no such file" (other errors propagate). */
-  private lstatIfExists(remotePath: string): Promise<{ mode: number } | null> {
+  private lstatIfExists(remotePath: string): Promise<SftpAttrs | null> {
     return new Promise((res, rej) => {
       this.sftp.lstat(remotePath, (err, st) => {
         if (!err) res(st)
@@ -1415,6 +1429,14 @@ export class SshSftpTransport implements RemoteTransport {
         if (err) rej(err)
         else res()
       })
+    })
+  }
+
+  setMtime(handle: Buffer, mtimeMs: number): Promise<void> {
+    // SFTP v3 carries unsigned 32-bit seconds
+    const seconds = Math.min(0xffffffff, Math.max(0, Math.floor(mtimeMs / 1000)))
+    return new Promise((res, rej) => {
+      this.sftp.fsetstat(handle, { atime: seconds, mtime: seconds }, (err) => (err ? rej(err) : res()))
     })
   }
 
@@ -1593,9 +1615,12 @@ export class SshSftpTransport implements RemoteTransport {
     const handle = await this.openHandle(remotePath, SFTP_OPEN_FLAGS.WRITE_CREATE_TRUNC)
     try {
       await this.writeAll(handle, data)
-    } finally {
+    } catch (err) {
       await this.closeHandle(handle).catch(() => undefined)
+      throw err
     }
+    // A write error the server reports only on CLOSE is a failed save
+    await this.closeHandle(handle)
   }
 
   private async writeAll(handle: Buffer, data: Buffer): Promise<void> {
