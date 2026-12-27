@@ -54,9 +54,9 @@ The same commands are clickable. Copy, move and delete act on visible marks or, 
 
 - **Follows your Orca workspace:** when you switch workspaces in Orca, the panel jumps to that workspace's host and folder: a local workspace in the left pane, an SSH or Remote Orca Server workspace in the right pane. The workspace button (branch icon) next to Home opens the focused workspace's folder in that pane at any time, switching to its host if needed; its arrow menu has "Open automatically on workspace change", which turns the jumping on or off per pane.
 - **Bookmarks per host:** the star in each pane header lists the active workspace's folder, your bookmarks for that host and your saved folder syncs; "Bookmark folder" is also in the context menu.
-- **Folder sync with preview:** "Sync folders" compares the two panes' folders by size and modification time and shows what is new, changed or only on the target before anything moves. Transfers run through the normal queue; deleting files that exist only on the target is off until you turn it on. Syncs can be saved and rerun from the bookmarks.
+- **Folder sync with preview:** "Sync folders" compares the two panes' folders by size and modification time and shows what is new, changed or only on the target before anything moves. Copies keep the source's modification time, and whatever changed after the preview is neither overwritten nor deleted. Transfers run through the normal queue; deleting files that exist only on the target is off until you turn it on. Syncs can be saved and rerun from the bookmarks.
 - **Open terminal here:** opens a terminal in Orca's focused workspace, over SSH directly in the folder you are looking at.
-- **Hand to an agent:** starts an Orca agent in the focused workspace with a task about a file, with its last lines in the prompt, the whole file as a private local copy outside the workspace, or just host and path.
+- **Hand to an agent:** starts an Orca agent in the focused workspace with a task about a file, with its last lines in the prompt, the whole file as a private local copy outside the workspace, or just host and path. For an agent on a Remote Orca Server, the last lines go into a private file there, not into the prompt.
 - **Local ⇄ Remote and Remote A ⇄ Remote B (multi-session):**
   - Opens in **`Local × Remote`** by default; hover over the header of either pane (`LOCAL ⌄` or `REMOTE ⌄`) to switch its source to any other server and transfer files directly **between two remote servers** (SSH, Remote Orca Server via VPN/tunnel or manual, in either direction).
   - **Remote ⇄ Remote** transfers stream directly in memory (64 KB blocks) without temporary files on the local disk, while keeping **exact pause/resume**, **visual diff** and **`.bak` backup**.
@@ -89,7 +89,7 @@ node scripts/sftp-commander-ctl.mjs set --left-host local --left ./build \
 - `--*-host` is `local` or an exact host id from `hosts`; left out, the pane keeps its host. Names and partial ids are refused.
 - Every folder must exist and be a folder; it is resolved to its real path. If one pane's target is refused, neither pane moves, and no pane ever falls back to a home folder.
 - `--open` also shows the panel (`orca plugin open <publisher>.sftp-commander`; the key is looked up in `orca plugin list`, or pass `--plugin-key`).
-- The CLI talks to the plugin over a private Unix socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, else `~/.config/sftp-commander/control.sock`; folder `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` overrides the path). There is no TCP port.
+- The CLI talks to the plugin over a private Unix socket (`$XDG_RUNTIME_DIR/sftp-commander/control.sock`, else `~/.config/sftp-commander/control.sock`; folder `0700`, socket `0600`; `SFTP_COMMANDER_SOCKET` overrides the path; its folder must be yours with mode `0700`). There is no TCP port.
 - Agents on another host, such as a paired Orca server, cannot reach that socket; the CLI fails there with `no_control_socket`. They use a link instead:
 
 ## Links from an agent's chat
