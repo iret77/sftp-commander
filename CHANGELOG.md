@@ -8,16 +8,18 @@
 ### Changed
 - New cover, six screenshots and a shorter description in the plugin directory; the README starts with what the plugin does and how to install it.
 - Transfers keep the source's modification time, and a folder sync now also reports a file that is newer on the target. Files of equal size that an older version synced therefore count as changed once and are copied again.
-- A folder sync writes and deletes only what the preview showed. An entry that changed since then, or a folder replaced by a link, is left alone and reported. Two profiles of the same server are recognised, so a folder is never synced with itself.
-- "Hand to an agent" on a Remote Orca Server puts the file's last lines into a private file on that server (deleted after 24 hours) instead of the command line, where other users of this computer could read them.
+- A folder sync writes and deletes only what the preview showed. An entry that changed since then, or a folder replaced by a link, is left alone and reported. The same folder reached through two profiles of one server or through a second mount is recognised, so a folder is never synced with itself.
+- "Hand to an agent" on a Remote Orca Server puts the file's last lines into a private file on that server (deleted after 24 hours, also when Orca was restarted meanwhile) instead of the command line, where other users of this computer could read them.
 - `SFTP_COMMANDER_SOCKET`: a folder that other users can access is refused; its permissions are no longer changed.
 
 ### Fixed
 - The conflict dialog no longer prints "Destination" over the host name.
-- Transfers: a write error the server reports only when closing the file fails the transfer instead of publishing a damaged file. Part files have a private name and are never written through a link. A paused transfer starts over when its source changed.
+- Transfers: a write error the server reports only when closing the file fails the transfer instead of publishing a damaged file. Part files have a private name and are never written through a link. A paused transfer starts over when its source changed or its part file was replaced.
+- A copy replaces an existing file only if you agreed to that in the conflict dialog: a file that appeared after the check is kept and the transfer reports it. On servers without an atomic replace, the old file is set aside first and put back if the replacement fails.
+- Files dropped into the panel keep their modification time.
 - Moving works for files in a folder reached through a link.
 - Renaming and unpacking leave no moment in which a file created under the new name is overwritten, wherever the system allows that.
-- Host keys: with `StrictHostKeyChecking yes`, a different key pinned for the IP address or a revoked key stops the connection. Paths with spaces in the SSH configuration are found, and a host reached by its address is checked under the same names as with `ssh`.
+- Host keys: with `StrictHostKeyChecking yes`, a different key pinned for the IP address or a revoked key stops the connection. `RevokedHostKeys` is honoured, for key lists and binary revocation lists. Paths with spaces in the SSH configuration are found, and a host reached by its address is checked under the same names as with `ssh`.
 - Hosts with a slow login no longer make commands or "Hand to an agent" time out, and shell traces no longer confuse cancelling.
 - Panes: the newest request always wins when agents, links, workspace changes and your own clicks overlap; an error from a superseded one no longer appears. A session an agent opened stays when Orca connects or disconnects.
 - A missing SSH key file is no longer reported as a missing folder.

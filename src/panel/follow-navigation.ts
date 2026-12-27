@@ -186,9 +186,9 @@ async function showWorkspaceFolder(
     d.notify(t('app.follow.folderMissing', { workspace: next.name }))
   }
   const pane = d.getPane(paneId)
-  const abandoned = sameEndpoint(pane.endpoint, ep) && !pane.listedEndpoint && !pane.loading
+  const abandoned = sameEndpoint(pane.endpoint, ep) && !pane.listedEndpoint && !pane.loading && !pane.error
   if (result === 'stale' && switched && before.listedEndpoint && abandoned) {
-    // Dropped after the switch, and nothing else lists the pane: it goes back to where it was.
+    // Dropped after the switch, and nothing else lists the pane or failed to: it goes back to where it was.
     d.patchPane(paneId, () => ({ ...before, listingToken: 0, loading: false }))
     d.saveEndpoint(paneId, before.endpoint, before.path || undefined)
   }

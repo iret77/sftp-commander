@@ -130,18 +130,20 @@ function folderChanged(path: string): Error {
 
 /**
  * Whether `dir` still is the real folder at that path: `root` was canonical when it was pinned, so a
- * path that now resolves elsewhere, or a symlink among the folders below `root`, means that one of
+ * path that now resolves elsewhere, or a symlink in place of `root` or a folder below it, means that one of
  * them was replaced. The links are looked up as well because some servers' REALPATH only normalises.
  */
 async function isUnredirected(fs: EndpointFs, root: string, dir: string): Promise<boolean> {
   const below: string[] = []
   for (let p = dir; isStrictlyInside(fs.side, root, p); p = fs.dirname(p)) below.push(p)
+  // Above `root`, on the way to creating it, `root` does not exist yet
+  const top = below.length ? root : dir
   const [real, ...stamps] = await Promise.all([
     fs.realpath(dir).catch(async (err: unknown) => {
       if ((await fs.lstat(dir)) === null) return null
       throw err
     }),
-    fs.lstat(dir),
+    fs.lstat(top),
     ...below.map((p) => fs.lstat(p))
   ])
   return real !== null && samePath(real, dir) && stamps.every((st) => st?.kind === 'folder')
@@ -178,40 +180,63 @@ export function pathsOverlap(a: string, b: string): boolean {
   return x.startsWith(y) || y.startsWith(x)
 }
 
+/** `path`, or its nearest parent folder that exists. */
+export async function nearestExisting(fs: EndpointFs, path: string): Promise<{ path: string; stamp: EntryStamp | null }> {
+  let stamp = await fs.lstat(path)
+  while (stamp === null && fs.dirname(path) !== path) {
+    path = fs.dirname(path)
+    stamp = await fs.lstat(path)
+  }
+  return { path, stamp }
+}
+
+/** SFTP reports whole seconds. */
+export function sameSecond(a: number, b: number): boolean {
+  return Math.floor(a / 1000) === Math.floor(b / 1000)
+}
+
 /**
- * Whether two folders with overlapping canonical paths, reached through different connections (two
- * profiles of one server, or a server that is this computer), are in the same place. Looks at the
- * target folder from both sides; only when both see the same folder does a short-lived marker file,
- * created in the target folder, settle it. Rejects when that cannot be told.
+ * Whether one of two folders is the other or lies inside it, under whatever paths they are reached: two
+ * profiles of one server, a server that is this computer, or a folder mounted a second time. Compares
+ * the target folder with the source folder, the folders above it and `folders` (those inside it that
+ * may be the target); only when one looks the same does a short-lived marker file, created in the
+ * target folder, settle it. Rejects when that cannot be told.
  * Two accounts chrooted to different folders of one server see different paths and are not recognised.
  */
 export async function sharesFolder(
-  source: { fs: EndpointFs; root: string },
+  source: { fs: EndpointFs; root: string; folders?: readonly string[] },
   target: { fs: EndpointFs; root: string }
 ): Promise<boolean> {
-  if (!pathsOverlap(caseKey(source.root), caseKey(target.root))) return false
-  let base = target.root
-  let before = await target.fs.lstat(base)
-  while (before === null && target.fs.dirname(base) !== base) {
-    base = target.fs.dirname(base)
-    before = await target.fs.lstat(base)
+  const { path: base, stamp: before } = await nearestExisting(target.fs, target.root)
+  const candidates = new Set([source.root, ...(source.folders ?? [])])
+  if (pathsOverlap(caseKey(source.root), caseKey(target.root))) candidates.add(base)
+  // A target that does not exist yet cannot hold the source; its parent folder may well do
+  if (base === target.root) {
+    for (let p = source.root; source.fs.dirname(p) !== p; ) candidates.add((p = source.fs.dirname(p)))
   }
   const unknown = (cause: unknown): Error => new Error(t('sync.error.sameFolderUnknown', { path: base }), { cause })
-  const seen = await source.fs.lstat(base).catch((err: unknown) => {
-    throw unknown(err)
-  })
-  if (seen === null) return false
-  // SFTP reports whole seconds; a folder that changed between the looks says nothing
   const key = (st: EntryStamp | null): string => (st ? `${st.kind}/${st.size}/${Math.floor(st.mtimeMs / 1000)}` : '')
-  if (key(seen) !== key(before) && key(before) === key(await target.fs.lstat(base))) return false
-  const marker = target.fs.join(base, `.sftpc-${randomBytes(6).toString('hex')}`)
+  const lookalikes: string[] = []
+  for (const path of candidates) {
+    const seen = await source.fs.lstat(path).catch((err: unknown) => {
+      throw unknown(err)
+    })
+    if (seen === null) continue
+    // A folder that changed between the looks says nothing
+    if (key(seen) !== key(before) && key(before) === key(await target.fs.lstat(base))) continue
+    lookalikes.push(path)
+  }
+  if (!lookalikes.length) return false
+  const name = `.sftpc-${randomBytes(6).toString('hex')}`
+  const marker = target.fs.join(base, name)
   try {
     await target.fs.createEmpty(marker)
   } catch (err) {
     throw unknown(err)
   }
   try {
-    return (await source.fs.lstat(marker)) !== null
+    for (const path of lookalikes) if ((await source.fs.lstat(source.fs.join(path, name))) !== null) return true
+    return false
   } finally {
     await target.fs.unlink(marker)
   }

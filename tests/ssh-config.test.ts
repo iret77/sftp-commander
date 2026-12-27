@@ -926,6 +926,8 @@ test('parseSshG: the files on disk tell where an unquoted path ends (#16)', asyn
     await writeFile(join(dir, 'two'), '')
     assert.deepEqual(list(`${one} ${two}`), [one, two])
     assert.deepEqual(list(`${join(dir, 'one')} ${two}`), [join(dir, 'one'), two])
+    // A missing file whose name begins like an existing one is not that file.
+    assert.deepEqual(list(`${join(dir, 'one')} missing`), [`${join(dir, 'one')} missing`])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

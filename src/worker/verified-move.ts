@@ -1,8 +1,9 @@
 import { lstat, mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises'
-import { posix } from 'node:path'
+import { isAbsolute, posix } from 'node:path'
 import { isSafeEntryName } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
 import type { TransferItem } from '../shared/types.ts'
+import { endpointFs, isStrictlyInside } from './endpoint-fs.ts'
 import { listLocalDir } from './local-fs.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -28,7 +29,7 @@ function resolveReal(remote: Endpoint, path: string): Promise<string> {
 
 /** A parent folder may be reached through a stable symlink; everything below uses the real folder. */
 async function pinParent(remote: Endpoint, path: string): Promise<Parent> {
-  const given = posix.dirname(path)
+  const given = endpointFs(remote).dirname(path)
   return { given, real: await resolveReal(remote, given) }
 }
 
@@ -43,20 +44,27 @@ async function inspect(remote: Endpoint, path: string, directory: boolean) {
   }
 }
 
+/** Local paths are those of this computer, on Windows with a drive letter. */
+function isAbsoluteAt(remote: Endpoint, path: string): boolean {
+  return remote ? posix.isAbsolute(path) : isAbsolute(path)
+}
+
 // Only fresh directories. Never merge with an existing tree, follow links or recursively delete.
 export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint, stopped: () => boolean) {
+  const from = endpointFs(src)
+  const to = endpointFs(dst)
   if (
     !isSafeEntryName(item.name) ||
-    posix.basename(item.sourcePath) !== item.name ||
-    !posix.isAbsolute(item.sourcePath) ||
-    !posix.isAbsolute(item.targetPath)
+    from.basename(item.sourcePath) !== item.name ||
+    !isAbsoluteAt(src, item.sourcePath) ||
+    !isAbsoluteAt(dst, item.targetPath)
   )
     unsafe(item.sourcePath)
   const parents = { source: await pinParent(src, item.sourcePath), target: await pinParent(dst, item.targetPath) }
   const plan: MovePlan = { parents, files: [], folders: [], created: 0 }
-  const source = posix.join(parents.source.real, item.name)
-  const target = posix.join(parents.target.real, posix.basename(item.targetPath))
-  if (item.sourceHostId === item.targetHostId && (source === target || target.startsWith(source + '/')))
+  const source = from.join(parents.source.real, item.name)
+  const target = to.join(parents.target.real, to.basename(item.targetPath))
+  if (item.sourceHostId === item.targetHostId && (source === target || isStrictlyInside(to.side, source, target)))
     unsafe(item.targetPath)
   const visit = async (sourcePath: string, targetPath: string, directory: boolean) => {
     if (stopped()) unsafe(sourcePath)
@@ -69,7 +77,7 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
     const { entries } = src ? await src.listDir(sourcePath) : await listLocalDir(sourcePath, { strict: true })
     for (const e of entries) {
       if (e.isSymlink || !isSafeEntryName(e.name)) unsafe(e.path)
-      await visit(posix.join(sourcePath, e.name), posix.join(targetPath, e.name), e.isDirectory)
+      await visit(from.join(sourcePath, e.name), to.join(targetPath, e.name), e.isDirectory)
     }
   }
   await visit(source, target, item.isDirectory)
@@ -80,8 +88,8 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
 export async function createMoveFolders(plan: MovePlan, dst: Endpoint, stopped: () => boolean) {
   while (plan.created < plan.folders.length && !stopped()) {
     const { targetPath } = plan.folders[plan.created]
-    const name = posix.basename(targetPath)
     if (dst) {
+      const name = posix.basename(targetPath)
       if (name.trim() !== name) unsafe(targetPath)
       await dst.mkdir(posix.dirname(targetPath), name)
     } else await mkdir(targetPath)

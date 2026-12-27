@@ -228,12 +228,27 @@ test('workers that replace the same stale socket at once leave one that works, w
       [0, 1, 2].map((i) => startControlServer({ path, ownFolder: true }, { who: async () => i }))
     )
     const servers = starts.map((s) => (s.status === 'fulfilled' ? s.value : null))
+    assert.equal(servers.filter(Boolean).length, 1, 'the others are told that one serves already')
     const serving = (await rpc(path, 'who')).result as number
     for (const [i, server] of servers.entries()) if (i !== serving) await server?.close()
     assert.equal((await rpc(path, 'who')).result, serving, 'the others ending does not remove its socket')
     await servers[serving]!.close()
     assert.deepEqual(await readdir(dirname(path)), [], 'nothing stays behind')
   }
+})
+
+test('a start lock left by a crash does not keep the socket from starting', async () => {
+  const path = useSocket()
+  await mkdir(dirname(path), { mode: 0o700 })
+  const lock = join(dirname(path), '.lock')
+  const dead = createServer()
+  await new Promise<void>((r) => dead.listen(`${path}0`, () => r()))
+  await rename(`${path}0`, lock)
+  await new Promise<void>((r) => dead.close(() => r()))
+  const server = await startControlServer({ path, ownFolder: true }, { who: async () => 1 })
+  assert.equal((await rpc(path, 'who')).result, 1)
+  await server.close()
+  assert.deepEqual(await readdir(dirname(path)), [])
 })
 
 test('a connection is closed over an overlong request or too many waiting ones, and what waits then never runs', async () => {

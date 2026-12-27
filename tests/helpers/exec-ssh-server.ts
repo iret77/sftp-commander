@@ -11,6 +11,14 @@ const require = createRequire(import.meta.url)
 const { Server: Ssh2Server } = require('ssh2') as { Server: typeof Ssh2ServerType }
 const { STATUS_CODE } = require('ssh2/lib/protocol/SFTP.js') as { STATUS_CODE: Record<string, number> }
 
+// One key for all servers of a test file: the system may give a later one the port of an earlier one, and
+// the shared known_hosts would then rightly report a changed key.
+const { privateKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+  publicKeyEncoding: { type: 'pkcs1', format: 'pem' }
+})
+
 /**
  * In-process SSH server whose SFTP subsystem serves the real local file system (read-only subset:
  * stat, list, and reading files; every write is refused)
@@ -24,11 +32,6 @@ const { STATUS_CODE } = require('ssh2/lib/protocol/SFTP.js') as { STATUS_CODE: R
 export async function startExecSshServer(
   options: { setsid?: boolean; writableHome?: string; failFileClose?: () => boolean } = {}
 ): Promise<{ port: number; password: string; close: () => Promise<void> }> {
-  const { privateKey } = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
-    publicKeyEncoding: { type: 'pkcs1', format: 'pem' }
-  })
   const password = 'archive-test-pass'
   const clients = new Set<{ end: () => void }>()
   const toAttrs = (st: { mode: number; size: number; mtimeMs: number }) => ({

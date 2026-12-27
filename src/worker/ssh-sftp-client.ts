@@ -56,6 +56,7 @@ import { decodeEditorText } from './editor-text.ts'
 import { AlreadyExistsError } from './no-overwrite.ts'
 import {
   combinedHostKeyDecision,
+  firstRevocation,
   HostKeyVerificationError,
   type KnownHostsFiles,
   knownHostsName,
@@ -800,6 +801,7 @@ async function createSsh2Session(
       })
     )
   )
+  const revokedKeyFiles = [...new Set([...(aliasConfig?.revokedHostKeys ?? []), ...(own?.revokedHostKeys ?? [])])]
   let hostKeyError: Error | null = null
   // The socket ssh2 runs on, created by the plugin so CheckHostIP sees the peer's address.
   let socket: Socket | undefined
@@ -821,6 +823,7 @@ async function createSsh2Session(
         DEFAULT_SERVER_HOST_KEY as string[]
       ) as ServerHostKeyAlgorithm[]
     },
+    // Returns nothing: ssh2 takes any returned value, also a promise, as the answer.
     hostVerifier: (key: Buffer, verify: (valid: boolean) => void): void => {
       const peerAddress = socket?.remoteAddress
       const verdicts = hostKeyChecks.map((check) => check.verify(key, peerAddress))
@@ -833,7 +836,21 @@ async function createSsh2Session(
         const writes = hostKeyChecks.flatMap((check, i) =>
           check.plannedWrites(decision.record[i], decision.recordIp?.[i] ? verdicts[i].ip?.name : undefined)
         )
-        writeKnownHosts(writes, key).then(() => verify(true))
+        firstRevocation(revokedKeyFiles, key)
+          .then(async (refusal) => {
+            if (refusal) {
+              const values = { host: hostKeyChecks[0].name, file: refusal.file }
+              hostKeyError = new HostKeyVerificationError(
+                refusal.revoked
+                  ? t('worker.ssh.hostKeyRevokedByFile', values)
+                  : t('worker.ssh.revocationUnchecked', values)
+              )
+              return false
+            }
+            await writeKnownHosts(writes, key)
+            return true
+          })
+          .then(verify, () => verify(false))
         return
       }
       const refusedName = hostKeyChecks[decision.index].name
@@ -1368,22 +1385,33 @@ export class SshSftpTransport implements RemoteTransport {
   /**
    * Replacing rename, only for an overwrite the user already confirmed (finalizing a `.part` file).
    * Uses the atomic posix-rename@openssh.com when available. Otherwise a plain SFTP v3 rename fails
-   * when the target exists; the target is then removed only when that is really the reason: the
-   * source still exists and the target is an existing non-directory. Any other failure is reported
-   * with the target untouched.
+   * when the target exists; if the source still exists and the target is an existing non-directory, the
+   * target is set aside under another name for that moment and put back when the rename fails again.
    */
   async renameOverwrite(oldPath: string, newPath: string): Promise<void> {
     if (await this.posixRename(oldPath, newPath)) return
     try {
       await this.plainRename(oldPath, newPath)
     } catch (err) {
+      // Status 3 (permission denied) is no answer to a taken name
+      if ((err as { code?: unknown } | null)?.code === 3) throw err
       const [source, target] = await Promise.all([
         this.lstatIfExists(oldPath).catch(() => null),
         this.lstatIfExists(newPath).catch(() => null)
       ])
       if (!source || !target || isDirMode(target.mode)) throw err
-      await this.unlink(newPath)
-      await this.plainRename(oldPath, newPath)
+      // Set aside rather than deleted: the failure may have another reason, and the next one fails as well
+      const aside = `${newPath}.${randomBytes(6).toString('hex')}.bak`
+      await this.plainRename(newPath, aside)
+      try {
+        await this.plainRename(oldPath, newPath)
+      } catch (failure) {
+        await this.plainRename(aside, newPath).catch(() => {
+          throw new Error(t('worker.error.originalKeptAs', { name: posixBasename(newPath), kept: aside }), { cause: failure })
+        })
+        throw failure
+      }
+      await this.unlink(aside).catch(() => undefined)
     }
   }
 

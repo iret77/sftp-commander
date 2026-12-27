@@ -65,6 +65,10 @@ function sftp(home: string, overrides: Partial<RemoteTransport> = {}): RemoteTra
       const st = await stat(p)
       return { size: st.size, mtimeMs: st.mtimeMs, mode: st.mode, isDirectory: st.isDirectory(), isSymlink: false }
     },
+    lstat: async (p: string) => {
+      const st = await lstat(p).catch(() => null)
+      return st && { size: st.size, mtimeMs: st.mtimeMs, mode: st.mode, isDirectory: st.isDirectory(), isSymlink: st.isSymbolicLink() }
+    },
     listDir: async (p: string) => ({
       path: p,
       entries: await Promise.all(

@@ -78,6 +78,7 @@ export default {
   'worker.error.invalidFileName': 'Nombre de archivo no válido.',
   'worker.error.invalidNewName': 'Nombre nuevo no válido.',
   'worker.error.alreadyExists': '"{name}" ya existe. Elige otro nombre.',
+  'worker.error.originalKeptAs': 'No se pudo reemplazar «{name}». El archivo anterior está ahora en {kept}.',
   'worker.error.renameLeftStaged':
     '"{name}": se dejó el nombre temporal "{path}" porque puede contener tu archivo. No se borró nada.',
   'worker.error.noFreeStagingName': 'No se encontró ningún nombre temporal libre junto a "{name}".',
@@ -120,6 +121,8 @@ export default {
   'worker.ssh.hostKeyChanged':
     'La clave del host {host} ha cambiado y ya no coincide con tu archivo known_hosts. Alguien podría estar interceptando la conexión (ataque man-in-the-middle), así que se rechazó la conexión. Confirma la nueva clave con el administrador del servidor y luego actualiza known_hosts.',
   'worker.ssh.hostKeyRevoked': 'La clave del host {host} está marcada como revocada en tu archivo known_hosts. Se rechazó la conexión.',
+  'worker.ssh.hostKeyRevokedByFile': 'La clave del host {host} está revocada en {file}. Se rechazó la conexión.',
+  'worker.ssh.revocationUnchecked': 'No se pudo comprobar la lista de revocación {file}, por lo que no se aceptó la clave del host {host}.',
   'worker.ssh.hostKeyIpMismatch':
     'La clave del host {host} coincide con tu archivo known_hosts, pero la clave registrada allí para su dirección IP {ip} es otra (CheckHostIP yes). Alguien podría estar desviando la conexión (suplantación de DNS), así que se rechazó la conexión. Confirma la clave con el administrador del servidor y luego corrige la entrada de {ip} en known_hosts.',
   'worker.ssh.hostKeyVerificationFailed': 'No se pudo verificar la clave del host {host}, así que se rechazó la conexión: {detail}',

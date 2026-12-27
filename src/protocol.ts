@@ -174,6 +174,8 @@ declare module 'orca' {
         hostId?: string
         targetDir: string
         name: string
+        /** The dropped file's modification time; the uploaded file gets it. */
+        mtimeMs?: number
         backupBeforeOverwrite?: boolean
         /** The user approved replacing an existing target; without it (or a backup) an existing target is kept. */
         allowOverwrite?: boolean
@@ -345,6 +347,8 @@ declare module 'orca' {
           name: string
           targetName?: string
           backupBeforeOverwrite?: boolean
+          /** The user approved replacing what exists there; without it (or a backup) an existing file is kept. */
+          allowOverwrite?: boolean
           size?: number
         }[]
         priority?: TransferPriority
@@ -461,6 +465,8 @@ declare module 'orca' {
       right?: ResolvedPaneTarget
       /** The pane to bring up in the tabs layout: set when the user opened a link. */
       show?: 'left' | 'right'
+      /** Panes that moved again meanwhile: they stay, and the panel saves them under this revision. */
+      keep?: Array<'left' | 'right'>
     }
   }
 }

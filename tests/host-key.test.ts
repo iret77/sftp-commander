@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -11,6 +12,7 @@ import '../src/protocol.ts'
 import {
   appendKnownHost,
   checkHostKey,
+  firstRevocation,
   hashKnownHostName,
   hostKeyDecision,
   hostMatches,
@@ -693,6 +695,53 @@ test('E2E ssh2: CheckHostIP checks and records the address of the socket the con
     })
   } finally {
     proto._getpeername = real
+    await fakeSsh.clearConfig('default')
+    await srv.close()
+  }
+})
+
+test('RevokedHostKeys: a key list and a binary revocation list forbid their keys, an unreadable file every key', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftp-commander-revoked-'))
+  try {
+    const [bad, good] = [newRsaKey().publicBlob, newRsaKey().publicBlob]
+    const pub = (blob: Buffer) => `ssh-rsa ${blob.toString('base64')} comment\n`
+    const list = join(dir, 'revoked keys')
+    await writeFile(list, `# keys\n\n${pub(bad)}`)
+    await writeFile(join(dir, 'bad.pub'), pub(bad))
+    const krl = join(dir, 'revoked.krl')
+    execFileSync('ssh-keygen', ['-k', '-f', krl, join(dir, 'bad.pub')], { stdio: 'ignore' })
+    for (const file of [list, krl]) {
+      assert.deepEqual(await firstRevocation([file], bad), { file, revoked: true })
+      assert.equal(await firstRevocation([file], good), null)
+    }
+    const missing = join(dir, 'missing')
+    assert.deepEqual(await firstRevocation([list, missing], good), { file: missing, revoked: false })
+    assert.equal(await firstRevocation([], bad), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E2E: ssh2 path refuses a key pinned in known_hosts but listed in RevokedHostKeys, before sending the password', async () => {
+  const srv = await startServer('password')
+  try {
+    await withTempHome(async (home) => {
+      const hosts = join(home, 'known_hosts')
+      const revoked = join(home, 'revoked')
+      await writeFile(hosts, `${line(`[127.0.0.1]:${srv.port}`, srv.hostKey)}\n`)
+      await writeFile(revoked, `ssh-rsa ${srv.hostKey.toString('base64')}\n`)
+      const config = ['user tester', 'stricthostkeychecking true', `userknownhostsfile ${hosts}`]
+      await withWorker(async (worker) => {
+        const hostId = await savePasswordHost(worker, srv.port, srv.password)
+        await fakeSsh.setConfig('default', [...config, `revokedhostkeys ${revoked}`])
+        await assert.rejects(worker.request('connection.connect', { hostId }), /revoked/)
+        assert.equal(srv.authAttempts(), 0)
+        await writeFile(revoked, '')
+        await worker.request('connection.connect', { hostId })
+        assert.ok(srv.authAttempts() > 0)
+      })
+    })
+  } finally {
     await fakeSsh.clearConfig('default')
     await srv.close()
   }

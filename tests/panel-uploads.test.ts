@@ -185,7 +185,7 @@ test('panel uploads: Retry runs the conflict check again and never reuses the ea
 
   // First run: the user chose to overwrite the clashing file with a backup, then cancelled the upload.
   fake.hold()
-  const [id] = queue.add([{ source: source(UPLOAD_CHUNK_BYTES * 4), name: 'report.pdf', allowOverwrite: true }], {
+  const [id] = queue.add([{ source: { ...source(UPLOAD_CHUNK_BYTES * 4), lastModified: 1_700_000_000_000 }, name: 'report.pdf', allowOverwrite: true }], {
     ...target,
     backupBeforeOverwrite: true
   })
@@ -194,7 +194,7 @@ test('panel uploads: Retry runs the conflict check again and never reuses the ea
   fake.release()
   await waitFor(() => queue.list()[0].status === 'cancelled')
   assert.deepEqual(initCalls(), [
-    { hostId: 'h1', targetDir: '/srv/drop', name: 'report.pdf', backupBeforeOverwrite: true, allowOverwrite: true }
+    { hostId: 'h1', targetDir: '/srv/drop', name: 'report.pdf', mtimeMs: 1_700_000_000_000, backupBeforeOverwrite: true, allowOverwrite: true }
   ])
 
   // Retry asks the conflict check first; nothing restarts until it decides.
@@ -213,6 +213,7 @@ test('panel uploads: Retry runs the conflict check again and never reuses the ea
     hostId: 'h1',
     targetDir: '/srv/drop',
     name: 'report (1).pdf',
+    mtimeMs: 1_700_000_000_000,
     backupBeforeOverwrite: false,
     allowOverwrite: false
   })

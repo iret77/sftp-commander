@@ -15,11 +15,13 @@ import {
   walkTree
 } from '../src/worker/folder-sync.ts'
 import { listLocalDir, VanishedEntryError } from '../src/worker/local-fs.ts'
+import { endpointFs, sharesFolder } from '../src/worker/endpoint-fs.ts'
 import { TransferManager } from '../src/worker/transfer-manager.ts'
 import type { RemoteTransport } from '../src/worker/transport-types.ts'
 import { folderTransport, sftpError } from './helpers/folder-transport.ts'
 
-const BASE_SEC = Math.floor(Date.now() / 1000) - 3600
+const NOW_SEC = Math.floor(Date.now() / 1000)
+const BASE_SEC = NOW_SEC - 3600
 
 async function put(root: string, rel: string, content: string, mtimeSec = BASE_SEC): Promise<string> {
   const p = join(root, ...rel.split('/'))
@@ -418,16 +420,20 @@ test('transfers never write through a link planted under the old part-file name'
 async function pausedDownload(
   rig: Rig,
   size: number,
-  meanwhile: (source: string, part: string) => Promise<void>
+  meanwhile: (source: string, part: string) => Promise<void>,
+  mtimeSec = BASE_SEC
 ): Promise<{ target: string; source: string }> {
   const { src, dst, host, manager, items } = rig
   const source = join(src, 'big.bin')
   await writeFile(source, Buffer.alloc(size, 1))
-  await utimes(source, BASE_SEC, BASE_SEC)
+  await utimes(source, mtimeSec, mtimeSec)
   const srv = host('srv')
   const { readChunk } = srv
+  // The later chunks come only after the pause, however slow this computer is
+  let pausedNow = (): void => undefined
+  const pause = new Promise<void>((r) => (pausedNow = r))
   srv.readChunk = async (...args) => {
-    if (args[4] >= 128 * 1024) await new Promise((r) => setTimeout(r, 100))
+    if (args[4] >= 128 * 1024) await pause
     return readChunk(...args)
   }
   const { id } = manager.enqueue({
@@ -438,6 +444,7 @@ async function pausedDownload(
   }).items[0]
   while (items()[0].bytesTransferred < 64 * 1024) await new Promise((r) => setTimeout(r, 2))
   manager.pause(id)
+  pausedNow()
   await new Promise((r) => setTimeout(r, 250))
   assert.ok(items()[0].bytesTransferred > 0 && items()[0].bytesTransferred < size, 'paused half-way')
   const part = (await readdir(dst)).find((name) => name.endsWith('.part'))!
@@ -456,6 +463,48 @@ test('a paused transfer starts over when its source changed, instead of mixing t
     })
     assert.ok((await readFile(target)).equals(await readFile(source)))
     assert.deepEqual(await readdir(rig.dst), ['big.bin'])
+  })
+})
+
+test('a paused transfer starts over when its source changed within the second it was read in', async () => {
+  await withRig(async (rig) => {
+    const { target, source } = await pausedDownload(rig, 400 * 1024, async (path) => {
+      await writeFile(path, Buffer.alloc(400 * 1024, 2))
+      await utimes(path, NOW_SEC, NOW_SEC)
+    }, NOW_SEC)
+    assert.ok((await readFile(target)).equals(await readFile(source)))
+  })
+})
+
+test('a paused remote part file replaced by a longer file is not resumed into', async () => {
+  await withRig(async ({ src, dst, host, manager, items }) => {
+    const size = 400 * 1024
+    await put(src, 'big.bin', 'x'.repeat(size))
+    const srv = host('srv')
+    const { writeChunk } = srv
+    let pausedNow = (): void => undefined
+    const pause = new Promise<void>((r) => (pausedNow = r))
+    srv.writeChunk = async (...args) => {
+      if (args[4] >= 128 * 1024) await pause
+      return writeChunk(...args)
+    }
+    const { id } = manager.enqueue({
+      hostId: 'srv',
+      hostName: 'srv',
+      direction: 'upload',
+      items: [{ sourcePath: join(src, 'big.bin'), targetDir: dst, isDirectory: false, name: 'big.bin' }]
+    }).items[0]
+    while (items()[0].bytesTransferred < 64 * 1024) await new Promise((r) => setTimeout(r, 2))
+    manager.pause(id)
+    pausedNow()
+    await new Promise((r) => setTimeout(r, 250))
+    const part = (await readdir(dst)).find((name) => name.endsWith('.part'))!
+    await rm(join(dst, part))
+    await writeFile(join(dst, part), Buffer.alloc(450 * 1024, 9))
+    srv.writeChunk = writeChunk
+    manager.resume(id)
+    for (let i = 0; i < 1000 && items()[0].status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 5))
+    assert.equal(await text(dst, 'big.bin'), 'x'.repeat(size))
   })
 })
 
@@ -540,3 +589,133 @@ for (const side of ['source', 'target'] as const) {
     })
   })
 }
+
+// ---- Findings of the review before 1.1.2 ----
+
+test('a server that never answers the request for the file time holds up no transfer', async () => {
+  await withRig(async ({ src, dst, host, manager, items }) => {
+    await put(src, 'a.txt', 'payload')
+    host('srv').setMtime = () => new Promise(() => undefined)
+    manager.enqueue({
+      hostId: 'srv',
+      hostName: 'srv',
+      direction: 'upload',
+      items: [{ sourcePath: join(src, 'a.txt'), targetDir: dst, isDirectory: false, name: 'a.txt' }]
+    })
+    for (let i = 0; i < 800 && items()[0].status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(items()[0].status, 'completed')
+    assert.equal(await text(dst, 'a.txt'), 'payload')
+  })
+})
+
+test('sync: a pause while the server confirms the final rename does not make the sync refuse its own file', async () => {
+  await withRig(async ({ src, dst, host, manager, preview, apply, items }) => {
+    await put(src, 'a.txt', 'new content')
+    await put(dst, 'a.txt', 'old')
+    await put(dst, 'extra.txt', 'x')
+    const srv = host('srv')
+    const { renameOverwrite } = srv
+    srv.renameOverwrite = async (from, to) => {
+      await renameOverwrite(from, to)
+      manager.pause(items()[0].id)
+      setTimeout(() => manager.resume(items()[0].id), 50)
+    }
+    const state = await apply(await preview(local(src), remote(dst)))
+    assert.equal(items()[0].status, 'completed', items()[0].error)
+    assert.equal(state.status, 'done')
+    assert.equal(await exists(join(dst, 'extra.txt')), false, 'the pending deletion ran')
+  })
+})
+
+test('sync: a source file replaced, or a target file deleted, after the preview is left alone and reported', async () => {
+  for (const inFolder of [false, true]) {
+    await withRig(async ({ src, dst, preview, apply, items }) => {
+      const name = inFolder ? 'new/a.txt' : 'a.txt'
+      await put(src, name, 'compared')
+      const seen = await preview(local(src), remote(dst))
+      await put(src, name, 'something else', BASE_SEC + 60)
+      await apply(seen)
+      assert.equal(items()[0].status, 'error')
+      assert.equal(await exists(join(dst, ...name.split('/'))), false)
+    })
+  }
+  await withRig(async ({ src, dst, preview, apply, items }) => {
+    await put(src, 'a.txt', 'new content')
+    await put(dst, 'a.txt', 'old')
+    const seen = await preview(local(src), remote(dst))
+    await rm(join(dst, 'a.txt'))
+    await apply(seen)
+    assert.equal(items()[0].status, 'error')
+    assert.deepEqual(await readdir(dst), [])
+  })
+})
+
+test('sync: the target folder itself replaced by a link is noticed below it too, where REALPATH only normalises', async () => {
+  await withRig(async ({ root, src, dst, host, preview, apply }) => {
+    await put(src, 'sub/a.txt', 'new content')
+    await put(dst, 'sub/a.txt', 'old')
+    host('srv').realpath = async (p) => p
+    const seen = await preview(local(src), remote(dst))
+    const outside = join(root, 'outside')
+    await rename(dst, outside)
+    await symlink(outside, dst)
+    await apply(seen)
+    assert.equal(await text(outside, 'sub', 'a.txt'), 'old')
+  })
+})
+
+test('sharesFolder finds a folder mounted a second time under an unrelated path', async () => {
+  await withRig(async ({ root, host }) => {
+    const real = join(root, 'real')
+    await put(real, 'site/index', 'x')
+    await mkdir(join(real, 'site', 'deep'))
+    await mkdir(join(root, 'unrelated'))
+    // `/alias` is a bind mount of the folder `real`
+    const mounted = (mount: string) => {
+      const map = (p: string) => (p === '/alias' || p.startsWith('/alias/') ? mount + p.slice(6) : p)
+      const fs = endpointFs(host('srv'))
+      return {
+        ...fs,
+        lstat: (p: string) => fs.lstat(map(p)),
+        createEmpty: (p: string) => fs.createEmpty(map(p)),
+        unlink: (p: string) => fs.unlink(map(p))
+      }
+    }
+    const source = { fs: endpointFs(host('srv')), root: join(real, 'site') }
+    assert.equal(await sharesFolder(source, { fs: mounted(real), root: '/alias' }), true, 'the target holds the source')
+    assert.equal(await sharesFolder(source, { fs: mounted(source.root), root: '/alias' }), true, 'the same folder')
+    const deep = join(source.root, 'deep')
+    assert.equal(
+      await sharesFolder({ ...source, folders: [deep] }, { fs: mounted(deep), root: '/alias' }),
+      true,
+      'the target lies inside the source'
+    )
+    assert.equal(await sharesFolder(source, { fs: mounted(join(root, 'unrelated')), root: '/alias' }), false)
+    assert.deepEqual((await readdir(real)).concat(await readdir(source.root)).sort(), ['deep', 'index', 'site'], 'no marker left')
+  })
+})
+
+test('a copy replaces a file that appeared after the conflict check only when overwriting was approved', async () => {
+  await withRig(async ({ src, dst, manager, items }) => {
+    await put(src, 'a.txt', 'mine')
+    const copy = async (direction: 'upload' | 'download', allowOverwrite?: boolean) => {
+      await put(dst, 'a.txt', 'appeared')
+      const { items: queued } = manager.enqueue({
+        hostId: 'srv',
+        hostName: 'srv',
+        direction,
+        items: [{ sourcePath: join(src, 'a.txt'), targetDir: dst, isDirectory: false, name: 'a.txt', allowOverwrite }]
+      })
+      const id = queued.map((i) => i.id).find((i) => !done.has(i))!
+      done.add(id)
+      const item = () => items().find((i) => i.id === id)!
+      for (let i = 0; i < 1000 && !['completed', 'error'].includes(item().status); i++) await new Promise((r) => setTimeout(r, 5))
+      return [item().status, await text(dst, 'a.txt')]
+    }
+    const done = new Set<string>()
+    for (const direction of ['upload', 'download'] as const) {
+      assert.deepEqual(await copy(direction), ['error', 'appeared'])
+      assert.deepEqual(await copy(direction, true), ['completed', 'mine'])
+    }
+  })
+})

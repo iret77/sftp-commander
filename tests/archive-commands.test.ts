@@ -266,6 +266,14 @@ test('zip without unzip: python3 lists the archive and "keep" leaves existing fi
     execFileSync('/bin/sh', ['-c', buildExtractCommand(join(work, 'a.zip'), work, false, { mode: 'keep' }).command], { env })
     assert.equal(await readFile(join(work, 'pkg', 'keep.txt'), 'utf8'), 'local')
     assert.equal(await readFile(join(work, 'pkg', 'new.txt'), 'utf8'), 'new')
+
+    // A file that appears after the check for it, right before the archived one is written
+    await rm(join(work, 'pkg', 'new.txt'))
+    const command = buildExtractCommand(join(work, 'a.zip'), work, false, { mode: 'keep' }).command
+    const racing = command.replace('import os, shutil', `import os\nseen = os.path.lexists\ndef lexists(p):\n    r = seen(p)\n    if p.endswith("new.txt") and not r: open(p, "w").write("appeared")\n    return r\nos.path.lexists = lexists\nimport os, shutil`)
+    assert.notEqual(racing, command)
+    execFileSync('/bin/sh', ['-c', racing], { env })
+    assert.equal(await readFile(join(work, 'pkg', 'new.txt'), 'utf8'), 'appeared')
     execFileSync('/bin/sh', ['-c', buildExtractCommand(join(work, 'a.zip'), work, false, { mode: 'overwrite' }).command], { env })
     assert.equal(await readFile(join(work, 'pkg', 'keep.txt'), 'utf8'), 'archived')
   })
