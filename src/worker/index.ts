@@ -79,7 +79,7 @@ import type { RunningTask } from './running-command.ts'
 import { TailSessions } from './tail-sessions.ts'
 import { resolveTerminalSshRoute } from './ssh-sftp-client.ts'
 import { deactivateTerminalAgent, registerTerminalAgent } from './terminal-agent.ts'
-import { stagingPath, timeSetAnswer, TransferManager } from './transfer-manager.ts'
+import { requestRemoteTime, stagingPath, timeSetAnswer, TransferManager } from './transfer-manager.ts'
 import type { TailHandle } from './transport-types.ts'
 
 const STORAGE_HOSTS_KEY = 'sftp.savedHosts.v1'
@@ -1293,7 +1293,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       handle: handleBuf,
       tempPath,
       targetPath,
-      mtimeMs: typeof mtimeMs === 'number' && mtimeMs > 0 ? mtimeMs : null,
+      mtimeMs: typeof mtimeMs === 'number' && mtimeMs >= 0 ? mtimeMs : null,
       backupBeforeOverwrite: Boolean(backupBeforeOverwrite),
       allowOverwrite: Boolean(allowOverwrite)
     })
@@ -1316,13 +1316,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const timeSet =
       cancel || up.mtimeMs === null
         ? null
-        : up.transport.setMtime(up.handle, up.mtimeMs).then(
-            () => true,
-            () => false
-          )
+        : requestRemoteTime(up.transport, up.handle, up.mtimeMs)
     try {
       await up.transport.closeHandle(up.handle)
-      if (timeSet) await timeSetAnswer(timeSet)
+      if (timeSet) await timeSetAnswer(up.transport, timeSet)
     } catch (err) {
       // The server may report a failed write only now: never publish that file
       if (!cancel) {

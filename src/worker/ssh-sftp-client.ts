@@ -51,6 +51,7 @@ import {
   type RemoteCommandOptions,
   startRemoteCommand
 } from './remote-exec.ts'
+import { privateSibling } from './endpoint-fs.ts'
 import { commandTask, type RunningCommand, type RunningTask } from './running-command.ts'
 import { decodeEditorText } from './editor-text.ts'
 import { AlreadyExistsError } from './no-overwrite.ts'
@@ -1401,7 +1402,7 @@ export class SshSftpTransport implements RemoteTransport {
       ])
       if (!source || !target || isDirMode(target.mode)) throw err
       // Set aside rather than deleted: the failure may have another reason, and the next one fails as well
-      const aside = `${newPath}.${randomBytes(6).toString('hex')}.bak`
+      const aside = privateSibling(newPath, '.bak')
       await this.plainRename(newPath, aside)
       try {
         await this.plainRename(oldPath, newPath)

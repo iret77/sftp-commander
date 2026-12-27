@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, link, lstat, mkdir, rename, unlink } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname, isAbsolute, join } from 'node:path'
 
@@ -193,17 +193,26 @@ async function withStartLock<T>(dir: string, task: () => Promise<T>): Promise<T>
 }
 
 /** Gives the socket at `ownPath` the name `path`, which `checkSocketPath` found free or stale. */
-async function publishSocket(ownPath: string, path: string): Promise<void> {
+export async function publishSocket(ownPath: string, path: string, linkFile: typeof link = link): Promise<void> {
   const stale = await lstat(path).catch(() => null)
   if (stale?.isSocket()) await unlink(path)
   try {
     // Unlike a rename, a link never replaces what took the name meanwhile
-    await link(ownPath, path)
+    await linkFile(ownPath, path)
   } catch (err) {
-    if (errnoCode(err) === 'EEXIST') throw new ControlSocketError('unsafe', `${path} was created by something else meanwhile`)
-    // No hard links to sockets here
-    if (await lstat(path).catch(() => null)) throw err
-    await rename(ownPath, path)
+    const taken = new ControlSocketError('unsafe', `${path} was created by something else meanwhile`)
+    if (errnoCode(err) === 'EEXIST') throw taken
+    // No hard links to sockets here: claim the name with an empty file, which fails when it is taken
+    const claim = await open(path, 'wx').catch((cause: unknown) => {
+      throw errnoCode(cause) === 'EEXIST' ? taken : cause
+    })
+    await claim.close()
+    try {
+      await rename(ownPath, path)
+    } catch (cause) {
+      await unlink(path).catch(() => undefined)
+      throw cause
+    }
     return
   }
   await unlink(ownPath).catch(() => undefined)

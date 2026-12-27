@@ -926,6 +926,9 @@ test('parseSshG: the files on disk tell where an unquoted path ends (#16)', asyn
     await writeFile(join(dir, 'two'), '')
     assert.deepEqual(list(`${one} ${two}`), [one, two])
     assert.deepEqual(list(`${join(dir, 'one')} ${two}`), [join(dir, 'one'), two])
+    // ... unless a word may as well be the rest of the name before it, also when it names a file.
+    const known = (path: string) => [join(dir, 'one'), 'hosts'].includes(path)
+    assert.deepEqual(parseSshG(`userknownhostsfile ${join(dir, 'one')} hosts`, known).userKnownHostsFiles, [`${join(dir, 'one')} hosts`])
     // A missing file whose name begins like an existing one is not that file.
     assert.deepEqual(list(`${join(dir, 'one')} missing`), [`${join(dir, 'one')} missing`])
   } finally {

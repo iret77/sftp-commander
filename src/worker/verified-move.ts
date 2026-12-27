@@ -1,9 +1,8 @@
 import { lstat, mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises'
 import { isAbsolute, posix } from 'node:path'
-import { isSafeEntryName } from '../shared/file-utils.ts'
 import { t } from '../shared/i18n/index.ts'
 import type { TransferItem } from '../shared/types.ts'
-import { endpointFs, isStrictlyInside } from './endpoint-fs.ts'
+import { endpointFs, isEntryNameAt, isStrictlyInside } from './endpoint-fs.ts'
 import { listLocalDir } from './local-fs.ts'
 import { type RemoteTransport, SFTP_OPEN_FLAGS } from './transport-types.ts'
 
@@ -54,7 +53,7 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
   const from = endpointFs(src)
   const to = endpointFs(dst)
   if (
-    !isSafeEntryName(item.name) ||
+    !isEntryNameAt(to, to.dirname(item.targetPath), item.name) ||
     from.basename(item.sourcePath) !== item.name ||
     !isAbsoluteAt(src, item.sourcePath) ||
     !isAbsoluteAt(dst, item.targetPath)
@@ -76,7 +75,7 @@ export async function planMove(item: TransferItem, src: Endpoint, dst: Endpoint,
     plan.folders.push({ sourcePath, targetPath })
     const { entries } = src ? await src.listDir(sourcePath) : await listLocalDir(sourcePath, { strict: true })
     for (const e of entries) {
-      if (e.isSymlink || !isSafeEntryName(e.name)) unsafe(e.path)
+      if (e.isSymlink || !isEntryNameAt(to, targetPath, e.name)) unsafe(e.path)
       await visit(from.join(sourcePath, e.name), to.join(targetPath, e.name), e.isDirectory)
     }
   }

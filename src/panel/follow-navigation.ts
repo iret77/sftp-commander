@@ -162,6 +162,9 @@ async function movePaneToWorkspace(
   await showWorkspaceFolder(paneId, ep, next, token, d.remoteHome(hostId), still, d)
 }
 
+/** Per pane, the latest workspace move whose folder could not be listed: the pane stays where that one left it. */
+const failedMoves = new WeakMap<PaneNavTokens, Partial<PaneNavTokens>>()
+
 async function showWorkspaceFolder(
   paneId: PaneId,
   ep: PaneEndpoint,
@@ -182,12 +185,14 @@ async function showWorkspaceFolder(
   // The same check when the listing is here, as long as the pane has something else to show.
   const commitIf = before.listedEndpoint ? () => still.current() && still.wanted() : undefined
   const result = await d.loadPaneDirectory(paneId, ep, next.path, { quiet: true, commitIf })
+  if (result === 'failed') failedMoves.set(d.navTokens, { ...failedMoves.get(d.navTokens), [paneId]: token })
   if (result === 'failed' && still.current()) {
     d.notify(t('app.follow.folderMissing', { workspace: next.name }))
   }
   const pane = d.getPane(paneId)
   const abandoned = sameEndpoint(pane.endpoint, ep) && !pane.listedEndpoint && !pane.loading && !pane.error
-  if (result === 'stale' && switched && before.listedEndpoint && abandoned) {
+  const newerFailed = (failedMoves.get(d.navTokens)?.[paneId] ?? 0) > token
+  if (result === 'stale' && switched && before.listedEndpoint && abandoned && !newerFailed) {
     // Dropped after the switch, and nothing else lists the pane or failed to: it goes back to where it was.
     d.patchPane(paneId, () => ({ ...before, listingToken: 0, loading: false }))
     d.saveEndpoint(paneId, before.endpoint, before.path || undefined)

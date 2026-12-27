@@ -383,6 +383,27 @@ test('a dropped workspace jump does not take the pane back over a newer navigati
   assert.ok(h.panes.right.error, 'and keeps saying why it shows nothing')
 })
 
+test('a workspace jump overtaken by one to a missing folder does not take the pane back', async () => {
+  const h = harness()
+  await h.connect('y')
+  const connecting = h.navigate(1, 'right', Y, '/first')
+  await h.settle()
+  await h.connect('y')
+  h.lists.find((l) => l.path === '/first')!.answer(['f'])
+  await connecting
+  h.panes.right = { ...h.panes.right, endpoint: X, listedEndpoint: X, path: '/srv/old', error: null }
+
+  const older = h.followJump(Y, '/slow')
+  await h.settle()
+  const newer = h.followJump(Y, '/gone')
+  await h.settle()
+  h.lists.find((l) => l.path === '/gone')!.fail('No such file')
+  await newer
+  h.lists.find((l) => l.path === '/slow')!.answer(['s'])
+  await older
+  assert.deepEqual(h.panes.right.endpoint, Y, 'the pane stays where the newest jump went')
+})
+
 test('a pane that moved on while the worker stored a navigation stays, and is saved under its revision', async () => {
   const h = harness()
   await h.keep(4, 'right')

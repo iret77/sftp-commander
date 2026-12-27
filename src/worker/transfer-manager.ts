@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open as openLocalFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -16,8 +15,11 @@ import {
   endpointFs,
   ensureUnredirectedFolder,
   type EntryStamp,
+  isEntryNameAt,
   isSameEntry,
-  localFileId
+  localEndpointFs,
+  localFileId,
+  privateSibling
 } from './endpoint-fs.ts'
 import { createMoveFolders, finishMove, planMove, type MovePlan } from './verified-move.ts'
 import { backupLocalBeforeOverwrite, renameLocalNoOverwrite } from './local-fs.ts'
@@ -253,8 +255,6 @@ const SMALL_FILE_THRESHOLD = 512 * 1024
 const SMALL_FILE_CONCURRENCY = 2
 const PIPELINE_CONCURRENCY = 24
 const PART_SUFFIX = '.orca-sftp.part'
-/** Longest file name common file systems take, in bytes. */
-const MAX_NAME_BYTES = 255
 /** How long a server gets to answer the request that sets a file's time once it has closed the file. */
 const SET_TIME_TIMEOUT_MS = 5_000
 /** SFTP reports whole seconds; the margin covers a server clock that differs a little from ours. */
@@ -266,11 +266,7 @@ const FRESH_SOURCE_MS = 60_000
  * that would get too long is shortened.
  */
 export function stagingPath(targetPath: string): string {
-  const cut = Math.max(targetPath.lastIndexOf(sep), targetPath.lastIndexOf('/')) + 1
-  const suffix = `.${randomBytes(6).toString('hex')}${PART_SUFFIX}`
-  let name = targetPath.slice(cut)
-  if (Buffer.byteLength(name + suffix) > MAX_NAME_BYTES) name = [...name].slice(0, 50).join('')
-  return `${targetPath.slice(0, cut)}${name}${suffix}`
+  return privateSibling(targetPath, PART_SUFFIX)
 }
 
 type LocalFileHandle = Awaited<ReturnType<typeof openLocalFile>>
@@ -278,26 +274,44 @@ type LocalFileHandle = Awaited<ReturnType<typeof openLocalFile>>
 /** A part file that is open for writing; `remote` is null for a local one. */
 interface OpenStaging {
   remote: RemoteTransport | null
-  setMtime(mtimeMs: number): Promise<void>
+  /** Best effort; null when there is no use in asking. */
+  setMtime(mtimeMs: number): Promise<boolean> | null
   close(): Promise<void>
 }
 
 function localStaging(fd: LocalFileHandle): OpenStaging {
-  return { remote: null, setMtime: (ms) => fd.utimes(ms / 1000, ms / 1000), close: () => fd.close() }
+  return { remote: null, setMtime: (ms) => fd.utimes(ms / 1000, ms / 1000).then(() => true, () => false), close: () => fd.close() }
 }
 
 function remoteStaging(remote: RemoteTransport, handle: Buffer): OpenStaging {
-  return { remote, setMtime: (ms) => remote.setMtime(handle, ms), close: () => remote.closeHandle(handle) }
+  return { remote, setMtime: (ms) => requestRemoteTime(remote, handle, ms), close: () => remote.closeHandle(handle) }
 }
 
-/** The answer to a request that sets a file's time; null when the server gives none, so it holds nothing up. */
-export async function timeSetAnswer(request: Promise<boolean>): Promise<boolean | null> {
+/** Connections whose server left a request to set a file's time unanswered; they get no further one. */
+const timeUnanswered = new WeakSet<RemoteTransport>()
+
+/**
+ * Asks a server to set an open file's time, best effort: false when it refuses, null when it does not
+ * answer. Returns at once; send it along with the close and wait for it with `timeSetAnswer`.
+ */
+export function requestRemoteTime(remote: RemoteTransport, handle: Buffer, mtimeMs: number): Promise<boolean> | null {
+  if (timeUnanswered.has(remote)) return null
+  return remote.setMtime(handle, mtimeMs).then(
+    () => true,
+    () => false
+  )
+}
+
+/** The answer to `requestRemoteTime`; a server that gives none holds nothing up. */
+export async function timeSetAnswer(remote: RemoteTransport, request: Promise<boolean>): Promise<boolean | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const unanswered = new Promise<null>((done) => {
     timer = setTimeout(() => done(null), SET_TIME_TIMEOUT_MS)
   })
   try {
-    return await Promise.race([request, unanswered])
+    const answer = await Promise.race([request, unanswered])
+    if (answer === null) timeUnanswered.add(remote)
+    return answer
   } finally {
     clearTimeout(timer)
   }
@@ -328,7 +342,8 @@ function isInsideRoot(side: Side, root: string, candidate: string): boolean {
  */
 function joinTargetChild(side: Side, root: string, parentDir: string, name: string): string {
   const candidate = side === 'remote' ? posixJoin(parentDir, name) : join(parentDir, name)
-  if (!isSafeEntryName(name) || !isInsideRoot(side, root, candidate)) {
+  const single = side === 'remote' ? isSafeEntryName(name) : isEntryNameAt(localEndpointFs, parentDir, name)
+  if (!single || !isInsideRoot(side, root, candidate)) {
     throw new Error(t('worker.error.unsafeTargetName', { name }))
   }
   return candidate
@@ -1008,9 +1023,11 @@ export class TransferManager {
         if (isProbe) probeInFlight = true
         // Send the probe together with the last planned chunk, so it costs no extra round trip.
         if (idx === plannedChunks - 1) startProbe()
-        task.writtenEnd = Math.max(task.writtenEnd, offset + len)
+        // A probe usually finds nothing to write
+        if (!isProbe) task.writtenEnd = Math.max(task.writtenEnd, offset + len)
         try {
           const moved = await transferChunk(slotBuf, offset, len)
+          if (moved > 0) task.writtenEnd = Math.max(task.writtenEnd, offset + moved)
           if (entry.abortReason) break
           // transferChunk only returns short when it hit the source's EOF.
           if (moved < len) eofAt = Math.min(eofAt, offset + moved)
@@ -1188,12 +1205,22 @@ export class TransferManager {
       throw st.reason
     }
     const { size, mtimeMs } = st.value
-    this.noteSource(entry, task, { size, mtimeMs, fresh: mtimeMs > Date.now() - FRESH_SOURCE_MS })
+    try {
+      this.noteSource(entry, task, { size, mtimeMs, fresh: mtimeMs > Date.now() - FRESH_SOURCE_MS })
+    } catch (err) {
+      await source.closeHandle(handle.value).catch(() => undefined)
+      throw err
+    }
     return handle.value
   }
 
   /** A paused file whose source changed since starts over: its part file holds bytes of the old version. */
   private noteSource(entry: InternalTransfer, task: FileTask, now: SourceVersion): void {
+    const { expected } = task
+    // What was opened is what gets copied; it may have changed since assertPinnedSource looked
+    if (expected && (expected.size !== now.size || expected.mtimeMs !== now.mtimeMs)) {
+      throw new Error(t('worker.error.plannedEntryChanged', { path: task.sourcePath }))
+    }
     const before = task.source
     task.source = now
     if (!before || task.bytesDone <= 0) return
@@ -1277,10 +1304,7 @@ export class TransferManager {
       if (!entry.abortReason && task.source) {
         const { mtimeMs } = task.source
         // Best effort (a server may refuse it); sent along with the close, it costs no round trip
-        timeSet = staging.setMtime(mtimeMs).then(
-          () => true,
-          () => false
-        )
+        timeSet = staging.setMtime(mtimeMs)
         if (!remote) await timeSet
       }
     } catch (error) {
@@ -1296,7 +1320,7 @@ export class TransferManager {
     }
     if (failure) throw failure.error
     if (remote && timeSet) {
-      const accepted = await timeSetAnswer(timeSet)
+      const accepted = await timeSetAnswer(remote, timeSet)
       if (accepted !== null) await this.learnMtimeSupport(entry, task, remote, accepted)
     }
   }

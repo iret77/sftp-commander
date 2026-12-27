@@ -16,6 +16,7 @@
 - The conflict dialog no longer prints "Destination" over the host name.
 - Transfers: a write error the server reports only when closing the file fails the transfer instead of publishing a damaged file. Part files have a private name and are never written through a link. A paused transfer starts over when its source changed or its part file was replaced.
 - A copy replaces an existing file only if you agreed to that in the conflict dialog: a file that appeared after the check is kept and the transfer reports it. On servers without an atomic replace, the old file is set aside first and put back if the replacement fails.
+- Moving a folder from a server to Windows refuses entry names that Windows would read as a path, so nothing lands outside the target folder.
 - Files dropped into the panel keep their modification time.
 - Moving works for files in a folder reached through a link.
 - Renaming and unpacking leave no moment in which a file created under the new name is overwritten, wherever the system allows that.

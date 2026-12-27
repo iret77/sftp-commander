@@ -8,7 +8,7 @@ import { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import '../src/protocol.ts'
-import { resolveControlSocket, startControlServer } from '../src/worker/control-socket.ts'
+import { publishSocket, resolveControlSocket, startControlServer } from '../src/worker/control-socket.ts'
 import { newWorker, type Worker } from './helpers/worker.ts'
 
 const CTL = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'sftp-commander-ctl.mjs')
@@ -210,6 +210,28 @@ test("only the plugin's own folder is made private; a folder the user chose keep
     assert.equal(await isSocket(chosen), false)
   } finally {
     await worker.deactivate()
+  }
+})
+
+test('where sockets take no hard link, a file that appeared under the socket name is not replaced', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftp-commander-nolink-'))
+  const server = createServer()
+  try {
+    const [own, path] = [join(dir, 'own'), join(dir, 'control.sock')]
+    await new Promise<void>((r) => server.listen(own, r))
+    const noLink = (appears: boolean) => async () => {
+      if (appears) await writeFile(path, 'mine')
+      throw Object.assign(new Error('not supported'), { code: 'EPERM' })
+    }
+    await assert.rejects(() => publishSocket(own, path, noLink(true)), /something else/)
+    assert.equal(await readFile(path, 'utf8'), 'mine')
+    await rm(path)
+    await publishSocket(own, path, noLink(false))
+    assert.ok((await lstat(path)).isSocket())
+    assert.deepEqual(await readdir(dir), ['control.sock'])
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

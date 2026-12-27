@@ -225,6 +225,7 @@ async function startTestSftpServer(): Promise<{
             const f = files.get(o)
             if (!f) return fail(reqId)
             if (lockedNames.has(n)) return fail(reqId, lockedNames.get(n))
+            if (Buffer.byteLength(n.slice(n.lastIndexOf('/') + 1)) > 255) return fail(reqId, STATUS_CODE.FAILURE)
             // SFTP v3 (draft-02 6.5) and OpenSSH: renaming onto an existing name is an error
             if (files.has(n) || dirs.has(n)) return fail(reqId, STATUS_CODE.FAILURE)
             files.set(n, f)
@@ -886,6 +887,14 @@ test('E2E: finalizing an upload deletes the existing target only when it really 
     srv.files.delete(part[0])
     await assert.rejects(() => worker.request('fs.uploadChunkFinish', { uploadId: up.uploadId }))
     assert.equal(srv.files.get('/root/target.txt')?.data.toString('utf8'), 'keep-me')
+
+    // The name for the file set aside stays within what file systems take
+    const long = `${'n'.repeat(236)}.gz`
+    srv.files.set(`/root/${long}`, memFile('old'))
+    const replaced = await worker.request('fs.uploadChunkInit', { targetDir: '/root', name: long, allowOverwrite: true })
+    await worker.request('fs.uploadChunkWrite', { uploadId: replaced.uploadId, offset: 0, dataBase64: Buffer.from('new').toString('base64') })
+    await worker.request('fs.uploadChunkFinish', { uploadId: replaced.uploadId })
+    assert.equal(srv.files.get(`/root/${long}`)?.data.toString('utf8'), 'new')
 
     // The rename onto the name is refused for another reason than the existing file, both times
     for (const [status, message] of [[STATUS_CODE.PERMISSION_DENIED, /denied/i], [STATUS_CODE.FAILURE, /previous file is now at/]] as const) {

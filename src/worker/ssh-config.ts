@@ -84,8 +84,8 @@ function expandTilde(path: string): string {
  * output of OpenSSH keeps the boundaries. The files on disk tell them: from each word on, the longest
  * run of words that names an existing file is one entry (relative paths count from the working
  * directory, which `ssh` shares). So a file that holds pins or revocations is found under its real
- * name. A word that neither names a file nor starts a path (`/` or `~`) continues the previous one, also one
- * that exists: `/keys/known hosts` is one missing file even next to a file `/keys/known`.
+ * name. A further word that does not start a path (`/`, `~`, `./` or `../`) continues the previous one, also
+ * one that exists: `/keys/known hosts` is one missing file even next to files `/keys/known` and `hosts`.
  */
 function fileList(value: string | undefined, exists: (path: string) => boolean): string[] {
   if (!value) return []
@@ -93,6 +93,10 @@ function fileList(value: string | undefined, exists: (path: string) => boolean):
   const files: string[] = []
   let open = false
   for (let i = 0; i < words.length; ) {
+    if (open && !/^(?:[/~]|\.\.?\/)/.test(words[i])) {
+      files[files.length - 1] += ` ${words[i++]}`
+      continue
+    }
     let end = words.length
     while (end > i && !(words[i] && exists(expandTilde(words.slice(i, end).join(' '))))) end--
     if (end > i) {
@@ -101,8 +105,7 @@ function fileList(value: string | undefined, exists: (path: string) => boolean):
       i = end
       continue
     }
-    if (open && !/^[/~]/.test(words[i])) files[files.length - 1] += ` ${words[i]}`
-    else if (words[i]) {
+    if (words[i]) {
       files.push(words[i])
       open = true
     }
