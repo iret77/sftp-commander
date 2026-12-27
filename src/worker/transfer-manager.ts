@@ -1245,9 +1245,12 @@ export class TransferManager {
         fs.lstat(task.targetPath),
         assertUnredirected(fs, pinned.targetRoot, fs.dirname(task.targetPath))
       ])
-      // Another spelling of a file this sync wrote, on a case-insensitive target, is taken as well
-      if (now && !pinned.replaces) throw new AlreadyExistsError(task.targetPath, fs.basename(task.targetPath))
-      if (now && pinned.replaces && !isSameEntry(pinned.replaces, now)) {
+      if (now && (!pinned.replaces || !isSameEntry(pinned.replaces, now))) {
+        // A retry of this sync is refused as well, so nothing needs the part file any more
+        await fs.unlink(task.tempTargetPath).catch(() => undefined)
+        this.restartFile(entry, task)
+        // Another spelling of a file this sync wrote, on a case-insensitive target, is taken as well
+        if (!pinned.replaces) throw new AlreadyExistsError(task.targetPath, fs.basename(task.targetPath))
         throw new Error(t('sync.error.entryChanged', { path: task.targetPath }))
       }
       replaces = now !== null

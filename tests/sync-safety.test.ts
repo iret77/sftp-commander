@@ -171,6 +171,7 @@ for (const [label, target] of [['server', remote], ['local', local]] as const) {
         items().filter((i) => i.status === 'error').map((i) => i.name).sort(),
         ['file.txt', 'fresh.txt']
       )
+      assert.deepEqual((await readdir(dst)).filter((name) => name.endsWith('.part')), [])
     })
   })
 }
