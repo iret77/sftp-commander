@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after } from 'node:test'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { Server as Ssh2ServerType, utils as Ssh2Utils } from 'ssh2'
@@ -354,7 +354,7 @@ test('E2E OpenSSH: StrictHostKeyChecking yes refusing an unknown host reports ho
         (err: unknown) =>
           err instanceof Error &&
           err.message.includes('StrictHostKeyChecking yes') &&
-          err.message.includes(`ssh -o StrictHostKeyChecking=ask -p ${port} tester@127.0.0.1`)
+          err.message.includes(`ssh -o StrictHostKeyChecking=ask -p ${port} -- tester@127.0.0.1`)
       )
     })
   })
@@ -381,7 +381,7 @@ test('E2E ssh2: StrictHostKeyChecking yes rejects an unknown host before authent
           (err: unknown) =>
             err instanceof Error &&
             err.message.includes(`[127.0.0.1]:${srv.port}`) &&
-            err.message.includes(`ssh -o StrictHostKeyChecking=ask -p ${srv.port} tester@127.0.0.1`)
+            err.message.includes(`ssh -o StrictHostKeyChecking=ask -p ${srv.port} -- tester@127.0.0.1`)
         )
         assert.equal(srv.authAttempts(), 0, 'no credentials reach an unverified host')
         await assert.rejects(() => stat(join(home, '.ssh')), /ENOENT/)
@@ -910,6 +910,44 @@ test('parseSshG restores known_hosts paths that contain spaces (ssh -G prints th
   assert.deepEqual(parsed.globalKnownHostsFiles, ['/etc/ssh/ssh known'])
 })
 
+test('parseSshG: the files on disk tell where an unquoted path ends (#16)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sftp-commander-paths-'))
+  try {
+    const list = (value: string) => parseSshG(`revokedhostkeys ${value}`).revokedHostKeys
+    // One file whose name holds a space and a slash after it.
+    const odd = join(dir, 'a ', dir, 'revoked  keys')
+    await mkdir(join(odd, '..'), { recursive: true })
+    await writeFile(odd, '')
+    assert.deepEqual(list(odd), [odd])
+    assert.deepEqual(list(`/none/x y ${odd} /none/z`), ['/none/x y', odd, '/none/z'])
+    // Relative files are two entries, not one name with a space.
+    const [one, two] = ['one', 'two'].map((name) => relative(process.cwd(), join(dir, name)))
+    await writeFile(join(dir, 'one'), '')
+    await writeFile(join(dir, 'two'), '')
+    assert.deepEqual(list(`${one} ${two}`), [one, two])
+    assert.deepEqual(list(`${join(dir, 'one')} ${two}`), [join(dir, 'one'), two])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('combinedHostKeyDecision (#16): a conflict in the port-less retry is not overridden by a match under another identity', async () => {
+  const { combinedHostKeyDecision } = await import('../src/worker/known-hosts.ts')
+  const match = { verdict: { status: 'match' as const, line: 1 }, canRecord: true }
+  const ipConflict = { status: 'unknown' as const, ipChangedWithoutPort: { line: 1, ip: '192.0.2.24' } }
+  const revoked = { status: 'unknown' as const, revokedWithoutPort: { line: 1 } }
+  for (const [verdict, reason] of [
+    [ipConflict, 'ipChanged'],
+    [revoked, 'revoked']
+  ] as const) {
+    const refused = { accept: false, reason, index: 0 }
+    assert.deepEqual(combinedHostKeyDecision([{ verdict, canRecord: true }, match], 'yes', false), refused)
+    assert.deepEqual(combinedHostKeyDecision([{ verdict, canRecord: false }, match], 'accept-new', false), refused)
+    // Under accept-new OpenSSH takes the host as new.
+    assert.equal(combinedHostKeyDecision([{ verdict, canRecord: true }, match], 'accept-new', false).accept, true)
+  }
+})
+
 test('combinedHostKeyDecision: a pin under any identity is honoured; a key known under one identity is enough', async () => {
   const { combinedHostKeyDecision } = await import('../src/worker/known-hosts.ts')
   const match = { status: 'match' as const, line: 1 }
@@ -1378,4 +1416,96 @@ test('E2E OpenSSH (#8): a refusal because the IP address lists another key is re
       )
     })
   })
+})
+
+// ---------------------------------------------------------------- #16: the real OpenSSH client on the address route
+
+/** Connects a host with an alias at 127.0.0.1 through the real `ssh`, reading only `config`; the alias itself is unreachable. */
+async function connectWithRealSsh(home: string, port: number, config: string[]): Promise<{ mode?: string; error?: string }> {
+  const ssh = await realSsh()
+  assert.ok(ssh, 'the real OpenSSH client is installed')
+  const bin = join(home, 'bin')
+  await mkdir(bin)
+  await writeFile(join(home, 'ssh_config'), `${config.join('\n')}\n`)
+  await writeFile(join(bin, 'ssh'), `#!/bin/sh\nexec '${ssh}' -F '${join(home, 'ssh_config')}' "$@"\n`)
+  await chmod(join(bin, 'ssh'), 0o755)
+  process.env.PATH = `${bin}:${process.env.PATH}`
+  let result: { mode?: string; error?: string } = {}
+  await withWorker(async (worker) => {
+    const saved = await worker.request('hosts.save', {
+      name: 'Real ssh',
+      hostname: '127.0.0.1',
+      port,
+      username: 'tester',
+      sshAlias: 'deploy-real',
+      authMethod: 'agent'
+    })
+    result = await worker.request('connection.connect', { hostId: saved.host.id }).then(
+      (res) => ({ mode: res.connection.transportMode }),
+      (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) })
+    )
+  })
+  return result
+}
+
+const realSshConfig = (kh: string, extra: string[] = []): string[] => [
+  'Host deploy-real',
+  '  HostName deploy.invalid',
+  '  Port 2222',
+  ...extra.map((line) => `  ${line}`),
+  'Host *',
+  '  StrictHostKeyChecking yes',
+  `  UserKnownHostsFile ${kh}`,
+  '  GlobalKnownHostsFile none',
+  '  IdentityFile none',
+  '  IdentityAgent none'
+]
+
+test('E2E OpenSSH (#16): a key pinned under the alias\'s plain host name is accepted at its address too, like by OpenSSH\'s port-less retry', async () => {
+  const srv = await startServer('any')
+  const other = await startServer('any')
+  try {
+    const attempt = async (lines: string[]): Promise<{ mode?: string; error?: string }> => {
+      let result: { mode?: string; error?: string } = {}
+      await withEnv({}, async (home) => {
+        const kh = join(home, 'kh')
+        await writeFile(kh, `${lines.join('\n')}\n`)
+        result = await connectWithRealSsh(home, srv.port, realSshConfig(kh))
+        assert.equal(await readFile(kh, 'utf8'), `${lines.join('\n')}\n`, 'nothing is recorded')
+      })
+      return result
+    }
+    const plain = srv.hostKeyLine('deploy.invalid')
+    assert.equal((await attempt([plain])).mode, 'openssh-sftp')
+    assert.equal((await attempt([srv.hostKeyLine('[deploy.invalid]:2222')])).mode, 'openssh-sftp')
+    // Fails closed: a foreign key, and a line for [host]:port, which decides alone.
+    const before = srv.authAttempts()
+    assert.ok((await attempt([other.hostKeyLine('deploy.invalid')])).error)
+    assert.ok((await attempt([plain, other.hostKeyLine('[deploy.invalid]:2222')])).error)
+    assert.ok((await attempt([plain, `@revoked ${srv.hostKeyLine('[deploy.invalid]:2222')}`])).error)
+    assert.equal(srv.authAttempts(), before, 'refused before any login')
+  } finally {
+    await srv.close()
+    await other.close()
+  }
+})
+
+test('E2E OpenSSH (#16): KnownHostsCommand sees the alias\'s host and port, not the address it is reached at', async () => {
+  const srv = await startServer('any')
+  try {
+    await withEnv({}, async (home) => {
+      const pins = join(home, 'pins')
+      const log = join(home, 'pins.log')
+      await writeFile(pins, `#!/bin/sh\necho "$*" >> '${log}'\necho '${srv.hostKeyLine('[deploy.invalid]:2222')}'\n`)
+      await chmod(pins, 0o755)
+      const kh = join(home, 'kh')
+      await writeFile(kh, '')
+      const extra = [`KnownHostsCommand ${pins} %h %p %k %n %%h`]
+      assert.equal((await connectWithRealSsh(home, srv.port, realSshConfig(kh, extra))).mode, 'openssh-sftp')
+      const seen = new Set((await readFile(log, 'utf8')).trim().split('\n'))
+      assert.deepEqual([...seen], ['deploy.invalid 2222 deploy-real deploy-real %h'])
+    })
+  } finally {
+    await srv.close()
+  }
 })
