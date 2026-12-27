@@ -629,7 +629,10 @@ for (const window of [
     const shell = shellOpener(window.opts)
     mock.timers.enable({ apis: ['setTimeout'] })
     try {
-      const run = startRemoteCommand(shell.open, window.command(out), { tempPaths: [out] })
+      const run = startRemoteCommand(shell.open, window.command(out), {
+        // (not `out`: the cancel's cleanup would remove the proof that the command ran)
+        tempPaths: [join(root, 'temp')]
+      })
       await within(
         (async () => {
           while (!shell.shells.length) await settle()
